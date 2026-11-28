@@ -137,6 +137,8 @@ pub enum Demo {
     Events,
     /// That chat in its colour, on its wallpaper, the picker open.
     ChatStyle,
+    /// Our safety number with Ana over that chat.
+    SafetyNumber,
     /// The chat, a row's right-click menu open.
     ChatMenu,
     /// A message request open: its answers in place of the composer.
@@ -195,6 +197,7 @@ fn snapshot(dir: std::path::PathBuf) {
                 ("link-preview", Demo::LinkPreview),
                 ("events", Demo::Events),
                 ("chat-style", Demo::ChatStyle),
+                ("safety-number", Demo::SafetyNumber),
                 ("chat-menu", Demo::ChatMenu),
                 ("request", Demo::Request),
                 ("archive", Demo::Archive),

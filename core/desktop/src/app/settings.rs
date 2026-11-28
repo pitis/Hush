@@ -213,6 +213,7 @@ impl Hush {
     pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let over = self.dialog.is_some()
             || self.group.is_some()
+            || self.safety.showing()
             || self.view_once.showing()
             || self.stories.showing()
             || self.backup.showing();
