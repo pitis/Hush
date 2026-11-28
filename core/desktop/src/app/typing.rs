@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::f32::consts::TAU;
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::component::h_flex;
@@ -115,8 +116,10 @@ impl Hush {
     /// give the timeline a row of its own for it if typing in empty chats matters.
     pub(super) fn typing_bubble(&self, c: &Conversation) -> Option<Bubble> {
         let who = self.typing.typer(&c.id)?;
+        let group = c.kind == ConversationKind::Group;
         Some(Bubble {
-            typer: (c.kind == ConversationKind::Group).then(|| (format!("c:{who}"), self.name(who))),
+            typer: group.then(|| (format!("c:{who}"), self.name(who))),
+            picture: group.then(|| self.person_picture(who)).flatten(),
         })
     }
 
@@ -154,8 +157,15 @@ impl Hush {
 
 #[cfg(feature = "snapshot")]
 impl Hush {
-    /// `--snapshot`'s Family group with Bogdan typing in it, and Ana typing in hers.
+    /// `--snapshot`'s Family group with Bogdan, who has a picture, typing in it, and Ana typing in
+    /// hers.
     pub(super) fn demo_typing(&mut self, cx: &mut Context<Self>) {
+        let bogdan = format!("c:{}", crate::demo::BOGDAN);
+        if let Some(c) = self.chats.iter_mut().find(|c| c.id == bogdan) {
+            c.avatar = Some("demo-bogdan".into());
+        }
+        let picture = Image::from_bytes(ImageFormat::Png, crate::demo::picture());
+        self.pictures.insert("demo-bogdan".into(), Some(Arc::new(picture)));
         self.typing_event("g:01".into(), crate::demo::BOGDAN.into(), true, cx);
         let ana = crate::demo::ANA;
         self.typing_event(format!("c:{ana}"), ana.into(), true, cx);
@@ -168,6 +178,8 @@ impl Hush {
 pub(super) struct Bubble {
     /// Who, in a group: their chat's id and their name.
     typer: Option<(String, String)>,
+    /// Their picture, in a group.
+    picture: Option<Arc<Image>>,
 }
 
 impl RenderOnce for Bubble {
@@ -200,7 +212,7 @@ impl RenderOnce for Bubble {
             .gap(px(8.))
             .pt(px(6.))
             .pr(px(80.))
-            .children(self.typer.map(|(id, name)| avatar(&id, &name, None, 28.)))
+            .children(self.typer.map(|(id, name)| avatar(&id, &name, self.picture, 28.)))
             .child(
                 h_flex()
                     .gap(px(4.))
@@ -276,11 +288,16 @@ mod tests {
 mod window_tests {
     use std::cell::Cell;
     use std::rc::Rc;
+    use std::sync::Arc;
 
-    use gpui_kit::{gpui, AnyWindowHandle, AppContext as _, Context, Entity, TestAppContext, Window, WindowOptions};
+    use gpui_kit::{
+        gpui, AnyWindowHandle, AppContext as _, Context, Entity, Image, ImageFormat, TestAppContext, Window,
+        WindowOptions,
+    };
     use sig_core::CoreEvent;
 
     use super::super::attach::window_tests::with_core;
+    use super::super::view::Gutter;
     use super::super::Hush;
     use super::TIMEOUT;
     use crate::demo::{ANA, BOGDAN};
@@ -391,6 +408,53 @@ mod window_tests {
         cx.run_until_parked();
         assert_eq!(typer(&hush, "g:01", cx), None, "no stop came");
         assert!(drawn.get(), "the window shows it gone");
+    }
+
+    #[gpui::test]
+    fn a_group_senders_picture_shows_beside_their_messages_and_their_typing(cx: &mut TestAppContext) {
+        let (_, hush) = open(cx);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let bogdan = format!("c:{BOGDAN}");
+        hush.update(cx, |app, _| {
+            let chat = app.chats.iter_mut().find(|c| c.id == bogdan).unwrap();
+            chat.avatar = Some("bogdan.png".into());
+            let picture = Image::from_bytes(ImageFormat::Png, crate::demo::picture());
+            app.pictures.insert("bogdan.png".into(), Some(Arc::new(picture)));
+        });
+        typing(&hush, "g:01", BOGDAN, true, cx);
+        // whether the last message of each of his runs has his picture beside it, and whether his
+        // typing bubble has it
+        let shown = |hush: &Entity<Hush>, cx: &mut TestAppContext| {
+            hush.read_with(cx, |app, _| {
+                let family = app.chats.iter().find(|c| c.id == "g:01").unwrap();
+                let now = chrono::Local::now();
+                let rows: Vec<_> = (0..app.messages.len())
+                    .filter_map(|i| app.row(family, i, now))
+                    .collect();
+                let beside: Vec<bool> = rows
+                    .iter()
+                    .filter_map(|r| match &r.gutter {
+                        Gutter::Avatar { id, picture, .. } if *id == bogdan => Some(picture.is_some()),
+                        _ => None,
+                    })
+                    .collect();
+                let typing = rows.last().and_then(|r| r.typing.as_ref()).map(|b| b.picture.is_some());
+                (beside, typing)
+            })
+        };
+        assert_eq!(shown(&hush, cx), (vec![true, true], Some(true)));
+
+        // blocked, or a request: not shown, a stranger may have chosen it
+        let set = |hush: &Entity<Hush>, cx: &mut TestAppContext, blocked: bool, request: bool| {
+            hush.update(cx, |app, _| {
+                let chat = app.chats.iter_mut().find(|c| c.id == bogdan).unwrap();
+                (chat.blocked, chat.message_request) = (blocked, request);
+            })
+        };
+        set(&hush, cx, true, false);
+        assert_eq!(shown(&hush, cx), (vec![false, false], Some(false)));
+        set(&hush, cx, false, true);
+        assert_eq!(shown(&hush, cx), (vec![false, false], Some(false)));
     }
 
     #[gpui::test]

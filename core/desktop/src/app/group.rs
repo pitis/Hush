@@ -255,6 +255,9 @@ impl Hush {
         let Some(g) = &mut self.group else { return };
         if let Some(link) = g.info.as_ref().and_then(|i| i.link.clone()) {
             cx.write_to_clipboard(ClipboardItem::new_string(link));
+            // shortcut: GPUI's write returns nothing, so a failed copy (a clipboard another app
+            // holds on Windows) still says "Copied" where the Mac says "Couldn't copy the link";
+            // read the clipboard back if that's seen (not on Wayland, whose write lands later)
             g.copied = true;
             cx.notify();
         }
@@ -564,7 +567,8 @@ mod window_tests {
     use std::path::PathBuf;
 
     use gpui_kit::{
-        gpui, AnyWindowHandle, AppContext as _, Context, Entity, Focusable as _, TestAppContext, Window, WindowOptions,
+        gpui, point, px, AnyWindowHandle, AppContext as _, Context, Entity, Focusable as _, KeyUpEvent, Keystroke,
+        Modifiers, MouseButton, TestAppContext, VisualTestContext, Window, WindowOptions,
     };
 
     use super::super::{attach, navigate, Hush};
@@ -643,6 +647,46 @@ mod window_tests {
             hush.read_with(cx, |app, _| app.selected.clone()).as_deref(),
             Some("g:01")
         );
+    }
+
+    #[gpui::test]
+    fn return_closes_the_panel_as_done_does_unless_a_control_has_the_keys(cx: &mut TestAppContext) {
+        let (window, hush) = open(Demo::GroupInfo, cx);
+        // Tab to Edit Name and Description…: Return presses it (on its release), as Space would
+        cx.simulate_keystrokes(window, "tab enter");
+        let mut vcx = VisualTestContext::from_window(window, cx);
+        let keystroke = Keystroke::parse("enter").unwrap();
+        vcx.simulate_event(KeyUpEvent { keystroke });
+        let (panel, sheet) = hush.read_with(cx, |app, _| {
+            (
+                app.group.is_some(),
+                app.group.as_ref().is_some_and(|g| g.sheet.is_some()),
+            )
+        });
+        assert!(panel && sheet, "the button was pressed");
+
+        let (window, hush) = open(Demo::GroupInfo, cx);
+        cx.simulate_keystrokes(window, "shift-enter");
+        assert!(hush.read_with(cx, |app, _| app.group.is_some()), "only Return itself");
+        cx.simulate_keystrokes(window, "enter");
+        assert!(hush.read_with(cx, |app, _| app.group.is_none()));
+    }
+
+    #[gpui::test]
+    fn the_groups_name_can_be_selected_and_copied(cx: &mut TestAppContext) {
+        let (window, _) = open(Demo::GroupInfo, cx);
+        let mut cx = VisualTestContext::from_window(window, cx);
+        let name = cx.debug_bounds("group-title").expect("the name is drawn");
+        let (from, to) = (
+            name.origin + point(px(1.), px(4.)),
+            name.top_right() + point(px(-1.), px(4.)),
+        );
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        cx.simulate_keystrokes("secondary-c");
+        let copied = cx.read_from_clipboard().and_then(|c| c.text());
+        assert_eq!(copied.as_deref(), Some("Family"));
     }
 
     #[gpui::test]

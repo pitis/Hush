@@ -40,7 +40,7 @@ pub(super) struct Row {
     first: bool,
     /// Above the first of a run in a group: the sender's name, in their colour.
     sender: Option<(String, Hsla)>,
-    gutter: Gutter,
+    pub(super) gutter: Gutter,
     pub(super) text: String,
     /// Its styles (`text::styled`).
     runs: text::Runs,
@@ -79,10 +79,14 @@ pub(super) struct Row {
 }
 
 /// The space beside incoming messages in a group: the sender's picture by the last of a run.
-enum Gutter {
+pub(super) enum Gutter {
     None,
     Blank,
-    Avatar { id: String, name: String },
+    Avatar {
+        id: String,
+        name: String,
+        picture: Option<Arc<Image>>,
+    },
 }
 
 impl Hush {
@@ -145,6 +149,7 @@ impl Hush {
                 _ if last => Gutter::Avatar {
                     id: person,
                     name: name.clone(),
+                    picture: self.person_picture(&m.author),
                 },
                 _ => Gutter::Blank,
             },
@@ -1073,7 +1078,7 @@ fn render_row(row: &Row, out_fill: &Background, act: &ActionCx, this: &WeakEntit
     let gutter = match &row.gutter {
         Gutter::None => None,
         Gutter::Blank => Some(div().size(px(28.)).flex_none()),
-        Gutter::Avatar { id, name } => Some(avatar(id, name, None, 28.)),
+        Gutter::Avatar { id, name, picture } => Some(avatar(id, name, picture.clone(), 28.)),
     };
     v_flex()
         .id(row.actions.id.clone())
@@ -1171,7 +1176,8 @@ pub(super) fn avatar(id: &str, name: &str, picture: Option<Arc<Image>>, size: f3
         .items_center()
         .justify_center();
     match picture {
-        Some(image) => circle.child(img(image).size_full().object_fit(ObjectFit::Cover)),
+        // rounded itself: the circle's `overflow_hidden` clips to its square
+        Some(image) => circle.child(img(image).size_full().rounded_full().object_fit(ObjectFit::Cover)),
         None => circle
             .bg(linear_gradient(
                 180.,

@@ -141,6 +141,9 @@ pub enum Demo {
     ChatStyle,
     /// Our safety number with Ana over that chat.
     SafetyNumber,
+    /// Ana's chat (as in `Events`), its Chat Options menu open, the note written about her on the
+    /// phone at its foot.
+    ChatOptions,
     /// The chat, a row's right-click menu open.
     ChatMenu,
     /// A message request open: its answers in place of the composer.
@@ -203,6 +206,7 @@ fn snapshot(dir: std::path::PathBuf) {
                 ("events", Demo::Events),
                 ("chat-style", Demo::ChatStyle),
                 ("safety-number", Demo::SafetyNumber),
+                ("chat-options", Demo::ChatOptions),
                 ("chat-menu", Demo::ChatMenu),
                 ("request", Demo::Request),
                 ("archive", Demo::Archive),
@@ -250,6 +254,10 @@ fn snapshot(dir: std::path::PathBuf) {
                                     Demo::ChatMenu if frame == 1 => right_click(ana_row(), window, cx),
                                     // our photo, the newest message, above the files waiting
                                     Demo::FileMenu if frame == 1 => right_click(point(px(800.), px(460.)), window, cx),
+                                    // the toolbar's ⓘ, at the window's top right
+                                    Demo::ChatOptions if frame == 1 => {
+                                        click(point(px(974.), px(26.)), MouseButton::Left, window, cx)
+                                    }
                                     _ => {}
                                 }
                                 window.refresh();
@@ -281,6 +289,12 @@ pub fn ana_row() -> Point<Pixels> {
 /// A right-click at `at` (after a frame has laid the window out).
 #[cfg(feature = "snapshot")]
 fn right_click(at: Point<Pixels>, window: &mut Window, cx: &mut App) {
+    click(at, MouseButton::Right, window, cx);
+}
+
+/// A click of `button` at `at` (after a frame has laid the window out).
+#[cfg(feature = "snapshot")]
+fn click(at: Point<Pixels>, button: MouseButton, window: &mut Window, cx: &mut App) {
     let modifiers = Modifiers::default();
     let events = [
         PlatformInput::MouseMove(MouseMoveEvent {
@@ -289,14 +303,14 @@ fn right_click(at: Point<Pixels>, window: &mut Window, cx: &mut App) {
             modifiers,
         }),
         PlatformInput::MouseDown(MouseDownEvent {
-            button: MouseButton::Right,
+            button,
             position: at,
             modifiers,
             click_count: 1,
             first_mouse: false,
         }),
         PlatformInput::MouseUp(MouseUpEvent {
-            button: MouseButton::Right,
+            button,
             position: at,
             modifiers,
             click_count: 1,
