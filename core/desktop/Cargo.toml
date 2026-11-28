@@ -33,6 +33,10 @@ mime_guess = { version = "2", default-features = false }
 tracing = "0.1"
 # links parsed as the core and the browser parse them (already the core's)
 url = "2"
+# a picked reaction's characters and whether it shows as an emoji (the Mac app's `isReaction`);
+# already GPUI's
+unicode-segmentation = "1"
+unicode-properties = { version = "0.1", default-features = false, features = ["emoji"] }
 # only for `snapshot`: GPUI's offscreen rendering is test support (gpui-kit's own test-support
 # would also pull in a second GPUI)
 gpui-pre-platform = { version = "=0.3.11", optional = true }

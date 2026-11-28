@@ -47,6 +47,9 @@ fn main() {
                     MenuItem::separator(),
                     MenuItem::action("Quit Hush", Quit),
                 ]),
+                // macOS adds Emoji & Symbols (⌃⌘Space) to the menu named Edit, as to the Mac app's:
+                // the palette types into the focused field, the composer say
+                Menu::new("Edit"),
                 Menu::new("Chats").items(chats_menu()),
             ]);
             // closed for good only with no core open (`app::running`): nothing runs, so Hush quits
