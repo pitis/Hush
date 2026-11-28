@@ -10,6 +10,7 @@ use gpui_kit::component::input::{Escape, Input, InputState, MoveDown, MoveUp};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::message_scroller::MessageScroller;
 use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex, Disableable, FocusTrapElement, Icon, Sizable};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -313,6 +314,7 @@ impl Hush {
                     .children(archive.then(|| self.render_archive_back(p, cx)))
                     .child(
                         h_flex()
+                            .debug_selector(|| "search-field".into())
                             .flex_1()
                             .h(px(30.))
                             .px(px(8.))
@@ -331,6 +333,8 @@ impl Hush {
                             .child(
                                 Input::new(&self.search)
                                     .appearance(false)
+                                    // its ✕ empties the field, as typing it away does
+                                    .cleanable(true)
                                     .aria_label("Search")
                                     .text_size(px(13.))
                                     .flex_1(),
@@ -898,6 +902,11 @@ impl Hush {
                             .id("send")
                             .role(Role::Button)
                             .aria_label(if editing { "Save edit" } else { "Send" })
+                            .tooltip(move |window, cx| {
+                                let key = if cfg!(target_os = "macos") { "↩" } else { "Enter" };
+                                let tip = if editing { "Save the edit" } else { "Send" };
+                                Tooltip::new(format!("{tip} ({key})")).build(window, cx)
+                            })
                             .h(px(35.))
                             .flex()
                             .items_center()
@@ -1329,6 +1338,14 @@ impl Render for Hush {
                     .child(empty_state("octagon-alert", "Hush couldn't start", e.clone(), p))
             }
         };
+        // the chat list has it by its search; no menu bar shows the Hush menu off macOS
+        let gear = matches!(self.screen, Screen::Link { .. } | Screen::Unlinked | Screen::Failed(_)).then(|| {
+            div()
+                .absolute()
+                .top(px(12.))
+                .right(px(12.))
+                .child(self.render_settings_button(p, cx))
+        });
         let history = match self.screen {
             Screen::Chats => self.history.map(|h| self.render_history(h, p, cx)),
             _ => None,
@@ -1351,6 +1368,7 @@ impl Render for Hush {
             .child(div().track_focus(&self.focus));
         self.menu_actions(root, cx)
             .child(screen)
+            .children(gear)
             .children(history)
             .children(dialog)
             .children(group)

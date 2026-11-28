@@ -10,7 +10,7 @@
 use std::ops::Range;
 
 use async_compat::Compat;
-use gpui_kit::component::input::{InlineToken, InputContent, InputEditsEvent};
+use gpui_kit::component::input::{Enter, InlineToken, InputContent, InputEditsEvent};
 use gpui_kit::*;
 use sig_core::projection::{BodyRange, TextStyle};
 
@@ -22,7 +22,8 @@ pub(super) mod view;
 gpui_kit::actions!(compose, [Bold, Italic, Strikethrough, Monospace, Spoiler]);
 
 /// Desktop's shortcuts (`ComposerText.style(forKey:)`): ⌘B, ⌘I, ⇧⌘X, ⌘E, ⇧⌘B; Ctrl off macOS.
-pub fn keys() -> [KeyBinding; 5] {
+/// And ⌥↩ (Alt-Enter) adds a line, as ⇧↩ does (`Composer.action(for:)`).
+pub fn keys() -> [KeyBinding; 6] {
     // not `secondary-`: `KeyBinding::new` doesn't know the system and panics on it
     let keys = if cfg!(target_os = "macos") {
         ["cmd-b", "cmd-i", "cmd-shift-x", "cmd-e", "cmd-shift-b"]
@@ -35,6 +36,14 @@ pub fn keys() -> [KeyBinding; 5] {
         KeyBinding::new(keys[2], Strikethrough, Some("Input")),
         KeyBinding::new(keys[3], Monospace, Some("Input")),
         KeyBinding::new(keys[4], Spoiler, Some("Input")),
+        KeyBinding::new(
+            "alt-enter",
+            Enter {
+                secondary: false,
+                shift: true,
+            },
+            Some("Input"),
+        ),
     ]
 }
 
@@ -888,6 +897,17 @@ mod window_tests {
                 "{back:?}"
             );
         }
+    }
+
+    #[gpui::test]
+    fn option_return_adds_a_line_as_shift_return_does(cx: &mut TestAppContext) {
+        let (window, hush) = open(Demo::Chat, cx);
+        cx.simulate_input(window, "a");
+        cx.simulate_keystrokes(window, "alt-enter");
+        cx.simulate_input(window, "b");
+        cx.simulate_keystrokes(window, "shift-enter");
+        cx.simulate_input(window, "c");
+        assert_eq!(hush.read_with(cx, |app, cx| app.typed(cx).words()), "a\nb\nc");
     }
 
     #[gpui::test]

@@ -6,6 +6,7 @@
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Sizable};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -221,7 +222,8 @@ fn swatches(
         div()
             .id(("swatch", i))
             .role(Role::Button)
-            .aria_label(name)
+            .aria_label(name.clone())
+            .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
             .aria_selected(chosen)
             .size(px(38.))
             .rounded_full()

@@ -6,6 +6,7 @@ use std::sync::Arc;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::popover::Popover;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex, Disableable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -72,11 +73,12 @@ impl Hush {
                 firsts.reverse();
                 let tabs = packs.iter().zip(firsts).enumerate().map(|(i, (each, picture))| {
                     let chosen = each.id == pack.id;
-                    let id = each.id.clone();
+                    let (id, title) = (each.id.clone(), each.title.clone());
                     div()
                         .id(("sticker-pack", i))
                         .role(Role::Tab)
                         .aria_label(each.title.clone())
+                        .tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx))
                         .aria_selected(chosen)
                         .flex_none()
                         .p(px(4.))
@@ -93,6 +95,9 @@ impl Hush {
                         .id(("sticker", s.id as u64))
                         .role(Role::Button)
                         .aria_label(name)
+                        .when_some(s.emoji.clone(), |cell, emoji| {
+                            cell.tooltip(move |window, cx| Tooltip::new(emoji.clone()).build(window, cx))
+                        })
                         .flex_none()
                         .cursor_pointer()
                         .child(sticker(picture, 72.))
