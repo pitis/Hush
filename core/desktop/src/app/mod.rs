@@ -834,6 +834,8 @@ impl Hush {
     }
 
     fn select(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        // a notification's or the tray's click: the keys go to the chat, not under the sheet
+        self.safety = Default::default();
         if self.selected.as_ref() == Some(&id) {
             // from a dialog, whose field had the focus
             self.composer.update(cx, |input, cx| input.focus(window, cx));

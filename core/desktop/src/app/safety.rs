@@ -94,7 +94,7 @@ impl Hush {
         cx.notify();
     }
 
-    /// Done or Esc: back to the chat's composer.
+    /// Done, Esc or Return: back to the chat's composer.
     pub(super) fn close_safety_number(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.safety.sheet.take().is_some() {
             self.composer.update(cx, |input, cx| input.focus(window, cx));
@@ -237,10 +237,10 @@ mod tests {
 /// The sheet in a real (headless) window: `cargo test -p hush-desktop --features snapshot`.
 #[cfg(all(test, feature = "snapshot"))]
 mod window_tests {
-    use gpui_kit::{gpui, AnyWindowHandle, AppContext as _, Entity, TestAppContext, WindowOptions};
+    use gpui_kit::{gpui, AnyWindowHandle, AppContext as _, Entity, Focusable as _, TestAppContext, WindowOptions};
 
     use super::super::attach::window_tests::with_core;
-    use super::super::Hush;
+    use super::super::{navigate, settings, Hush};
     use super::Read;
     use crate::demo::ANA;
     use crate::Demo;
@@ -248,10 +248,14 @@ mod window_tests {
     fn open(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Hush>) {
         let opened = cx.update(|cx| {
             gpui_kit::init(cx);
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+            cx.bind_keys(crate::key_bindings());
+            let (window, hush) = gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
                 cx.new(|cx| Hush::demo(Demo::Events, window, cx))
             })
-            .expect("the window opens")
+            .expect("the window opens");
+            navigate::shortcuts(window, hush.downgrade(), cx);
+            settings::shortcut(window, hush.downgrade(), cx);
+            (window, hush)
         });
         cx.run_until_parked();
         opened
@@ -289,18 +293,44 @@ mod window_tests {
 
         let data = std::env::temp_dir().join(format!("hush-desktop-safety-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&data);
-        // not linked: it reads nothing
+        // a core not linked yet: it refuses, and the sheet says why
         with_core(&hush, &data, cx);
         view(window, cx);
         let Some(Read::Failed(why)) = read(&hush, cx) else {
             panic!("it says why")
         };
         assert!(why.starts_with("Couldn't read the safety number: "), "{why}");
-        // the chat's shortcuts wait for it; Esc closes it
-        assert!(!hush.read_with(cx, |app, _| app.can_search()));
+        // the chat behind waits for it, and Settings; Esc closes it
+        assert!(!hush.read_with(cx, |app, _| app.can_search() || app.can_attach()));
+        let ana = Some(format!("c:{ANA}"));
+        cx.simulate_keystrokes(window, "alt-down secondary-,");
+        assert_eq!(hush.read_with(cx, |app, _| app.selected.clone()), ana);
+        assert!(!hush.read_with(cx, |app, _| app.settings_open()));
         cx.simulate_keystrokes(window, "escape");
         assert_eq!(read(&hush, cx), None);
+        let composer = window
+            .update(cx, |_, window, cx| {
+                hush.read(cx).composer.focus_handle(cx).is_focused(window)
+            })
+            .unwrap();
+        assert!(composer, "the keys go back to the chat");
         assert!(hush.read_with(cx, |app, _| app.can_search()));
         let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[gpui::test]
+    fn a_chat_opened_from_a_notification_closes_the_sheet(cx: &mut TestAppContext) {
+        let (window, hush) = open(cx);
+        // the chat open, whose composer would get the keys, and another
+        for chat in [format!("c:{ANA}"), "g:01".into()] {
+            act(window, &hush, cx, |app, window, cx| {
+                app.open_safety_number(ANA.into(), "Ana Popescu".into(), window, cx)
+            });
+            assert!(read(&hush, cx).is_some());
+            act(window, &hush, cx, |app, window, cx| {
+                app.select(chat.clone(), window, cx)
+            });
+            assert_eq!(read(&hush, cx), None, "{chat}");
+        }
     }
 }
