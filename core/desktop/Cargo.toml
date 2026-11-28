@@ -53,20 +53,24 @@ libc = "0.2"
 # the Dock's unread badge (GPUI has none); already GPUI's
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSResponder"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }
+# and the locale's short time, for its 12/24-hour clock
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSFormatter", "NSDateFormatter"] }
 # the network monitor's handler (Network.framework takes a block); already GPUI's
 block2 = "0.6"
 
 [target.'cfg(windows)'.dependencies]
 # Hush in the Run key, to open at login; already GPUI's
 windows-registry = "0.6"
-# the network's connectivity changes; already in the tree (tokio's, and gpui-kit's through smol)
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_System_LibraryLoader"] }
+# the network's connectivity changes and the short time format; already in the tree (tokio's, and
+# gpui-kit's through smol)
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_System_LibraryLoader"] }
 
 [target.'cfg(not(any(target_os = "macos", windows)))'.dependencies]
 # the launcher's unread count and NetworkManager's state over D-Bus (GPUI has none); already the
 # keyring's Secret Service
 zbus = "5"
+# the locale's time format, for its 12/24-hour clock; already in the tree
+libc = "0.2"
 
 [features]
 # `--snapshot <folder>`: renders made-up screens to PNGs

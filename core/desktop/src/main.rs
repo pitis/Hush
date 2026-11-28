@@ -1,6 +1,7 @@
 //! Hush for Windows, Linux and macOS: a GPUI window over the same core as the Mac app.
 
 mod app;
+mod clock;
 #[cfg(feature = "snapshot")]
 mod demo;
 mod key;
