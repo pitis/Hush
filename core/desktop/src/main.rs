@@ -31,7 +31,8 @@ fn main() {
     // the whole Lucide set: the default one lacks icons used here (the clock, for one)
     gpui_kit::application()
         .with_assets(gpui_kit::assets::AllAssets)
-        // quits only through `app::quit` (Windows and Linux would quit as the window closes)
+        // never on its own as the last window closes (GPUI's default on Windows and Linux):
+        // `app::running` decides, then `app::quit`
         .with_quit_mode(QuitMode::Explicit)
         .run(|cx: &mut App| {
             gpui_kit::init(cx);

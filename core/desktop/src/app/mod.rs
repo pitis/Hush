@@ -219,7 +219,8 @@ struct Home {
 
 impl Global for Home {}
 
-/// The open core and the draft writes on their way, for `quit`.
+/// The open core and the draft writes on their way, for `stop`; while it's set, closing the window
+/// only puts it out of sight (`running`).
 struct Core(Arc<Client>, drafts::Writer);
 
 impl Global for Core {}
@@ -235,8 +236,8 @@ pub fn quit(cx: &mut App) {
 }
 
 /// Writes the drafts typed, then stops the core (a few seconds at most): it first handles what it
-/// has already received, which the server counts as delivered and never sends again. Once
-/// stopped, ends at once.
+/// has already received, which the server counts as delivered and never sends again. Run again
+/// once stopped (GPUI's quit after `quit`), it ends at once.
 fn stop(cx: &App) -> impl Future<Output = ()> {
     let core = cx
         .try_global::<Core>()
@@ -244,6 +245,9 @@ fn stop(cx: &App) -> impl Future<Output = ()> {
     let folder = cx.try_global::<Home>().map(|home| home.folder.clone());
     async move {
         let Some((client, written)) = core else { return };
+        if let Some(folder) = &folder {
+            running::forget(folder);
+        }
         // the last thing typed is kept
         written.await;
         Compat::new(client.stop()).await;

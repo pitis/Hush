@@ -15,21 +15,41 @@ use gpui_kit::*;
 
 use super::{stop, Core, Home};
 
-/// In the data folder: the running Hush's port on the loopback, and the token it answers to.
+/// In the data folder while Hush runs (a crash leaves it): its port on the loopback, and the token
+/// it answers to.
 const FILE: &str = "running";
 /// The running Hush's answer to a later launch.
 const SHOWN: &str = "shown\n";
 /// How long a launch waits for the running Hush, and the running Hush for a launch to speak.
 const WITHIN: Duration = Duration::from_secs(2);
 
-/// Keeps Hush running with `window` closed: closing hides it while the core is open, quitting from
-/// the Dock or at logout still stops the core, and later launches bring the window back.
+/// Keeps Hush running with `window` closed: closing puts it out of sight while the core is open,
+/// quitting from the Dock or at logout still keeps the drafts typed (and stops the core if time
+/// allows), and later launches bring the window back.
 pub fn start(window: AnyWindowHandle, cx: &mut App) {
-    // the close button's path, which Close Window takes too
+    // the system's close: the close button, Alt+F4, a taskbar's Close. A Close Window of our own
+    // must close through it too, not `remove_window`.
     let _ = window.update(cx, |_, window, cx| window.on_window_should_close(cx, closing));
-    // the Dock's Quit and logging out end Hush without `quit`: GPUI gives this 200 ms, enough for
-    // the drafts typed, maybe not for the core to stop
+    // the Dock's Quit (macOS) and logging out (macOS, Windows) end Hush without `quit`: GPUI gives
+    // this 200 ms, enough for the drafts typed, maybe not for the core to stop. After `quit` it
+    // finds the core stopped.
+    // shortcut: Linux's logout ends Hush unasked (GPUI catches no signal), the last draft and a
+    // clean stop with it; catch SIGTERM and call `quit` if that matters there.
     cx.on_app_quit(|cx| stop(cx)).detach();
+    // only once the core opened: a launch refused the data (two at once) mustn't take later
+    // launches from the Hush that has it
+    let mut listening = false;
+    cx.observe_global::<Core>(move |cx| {
+        if !listening && cx.has_global::<Core>() {
+            listening = true;
+            answer_launches(window, cx);
+        }
+    })
+    .detach();
+}
+
+/// Later launches bring the window up.
+fn answer_launches(window: AnyWindowHandle, cx: &mut App) {
     let Some(folder) = cx.try_global::<Home>().map(|home| home.folder.clone()) else {
         return;
     };
@@ -47,8 +67,8 @@ pub fn start(window: AnyWindowHandle, cx: &mut App) {
     .detach();
 }
 
-/// The close button, or Close Window: with the core open the window only goes out of sight and
-/// Hush runs on; without one (it couldn't open: nothing runs) it closes, and Hush quits with it.
+/// The system's close: with the core open the window only goes out of sight and Hush runs on;
+/// without one (not open yet, or it couldn't open: nothing runs) it closes, and Hush quits with it.
 fn closing(window: &mut Window, cx: &mut App) -> bool {
     if !cx.has_global::<Core>() {
         return true;
@@ -94,7 +114,8 @@ fn unhide() {
     }
 }
 
-/// A launch: asks the Hush running over `folder` to show its window; true once it said it did.
+/// A launch: asks the Hush running over `folder` to show its window; true once it answered (it
+/// brings the window up as it can).
 /// False with none running or one that can't be reached: this launch goes on, and says so if the
 /// data is open already.
 pub fn show_running(folder: &Path) -> bool {
@@ -139,6 +160,17 @@ fn listen(folder: &Path) -> io::Result<UnboundedReceiver<()>> {
             }
         })?;
     Ok(launches)
+}
+
+/// Quitting: later launches stop looking for this Hush (on Windows a closed port takes seconds to
+/// refuse them); they find the data open until the core has stopped.
+pub(super) fn forget(folder: &Path) {
+    match std::fs::remove_file(folder.join(FILE)) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => {
+            tracing::warn!(error = %e, "later launches may still look for this Hush")
+        }
+        _ => {}
+    }
 }
 
 /// Whether a launch sent our token.
@@ -237,7 +269,8 @@ mod window_tests {
     use gpui_kit::{gpui, AnyWindowHandle, AppContext as _, Entity, TestAppContext, VisualTestContext, WindowOptions};
     use sig_core::Client;
 
-    use super::super::{Core, Hush};
+    use super::super::{Core, Home, Hush};
+    use super::{show_running, FILE};
     use crate::demo::ANA;
     use crate::Demo;
 
@@ -251,10 +284,19 @@ mod window_tests {
         Client::open(dir.to_str().unwrap().into(), "ab".repeat(32), Arc::new(Quiet)).unwrap()
     }
 
-    /// The demo's chat (Family) kept running by `start`, its composer focused.
-    fn open(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Hush>) {
+    /// The demo's chat (Family) kept running by `start` over a data folder of its own (removed by
+    /// the caller), its composer focused.
+    fn open(name: &str, cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Hush>, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("hush-desktop-running-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
         let (window, hush) = cx.update(|cx| {
             gpui_kit::init(cx);
+            cx.set_global(Home {
+                folder: dir.clone(),
+                key: || Err("not opened again in a test".into()),
+                forget_key: || Ok(()),
+            });
             let (window, hush) = gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
                 cx.new(|cx| Hush::demo(Demo::Chat, window, cx))
             })
@@ -268,32 +310,36 @@ mod window_tests {
             })
             .unwrap();
         cx.run_until_parked();
-        (window, hush)
+        (window, hush, dir)
     }
 
-    /// The app's core, over a folder of its own with Ana's draft from the last launch, once its
-    /// drafts are read: that folder, and the core.
-    fn with_core(name: &str, hush: &Entity<Hush>, cx: &mut TestAppContext) -> (PathBuf, Arc<Client>) {
-        let dir = std::env::temp_dir().join(format!("hush-desktop-running-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let client = reopen(&dir);
+    /// The app's core over `dir`, with Ana's draft from the last launch, once its drafts are read.
+    fn with_core(dir: &Path, hush: &Entity<Hush>, cx: &mut TestAppContext) -> Arc<Client> {
+        let client = reopen(dir);
         // never dropped: a database still closing as the test binary exits crashes it
         std::mem::forget(client.clone());
         let set = client.set_draft(format!("c:{ANA}"), "for ana".into());
         futures::executor::block_on(Compat::new(set)).unwrap();
         let writer = hush.update(cx, |app, cx| app.load_drafts(client.clone(), cx));
         cx.update(|cx| cx.set_global(Core(client.clone(), writer)));
-        // the core answers from its own threads
+        until("the drafts read", cx, |cx| {
+            hush.read_with(cx, |app, _| app.listed_draft(&format!("c:{ANA}")).is_some())
+        });
+        client
+    }
+
+    /// Runs the window's tasks until `done`, letting the core and later launches answer from
+    /// their own threads.
+    fn until(what: &str, cx: &mut TestAppContext, mut done: impl FnMut(&mut TestAppContext) -> bool) {
         cx.executor().allow_parking();
         for _ in 0..500 {
             cx.run_until_parked();
-            if hush.read_with(cx, |app, _| app.listed_draft(&format!("c:{ANA}")).is_some()) {
-                return (dir, client);
+            if done(cx) {
+                return;
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        panic!("the drafts weren't read in 5 s");
+        panic!("{what}: not in 5 s");
     }
 
     /// Stops the core and lets it go, so the test's end has none to stop.
@@ -305,13 +351,16 @@ mod window_tests {
 
     #[gpui::test]
     fn closing_the_window_keeps_hush_running_once_its_core_is_open(cx: &mut TestAppContext) {
-        let (window, hush) = open(cx);
+        let (window, hush, dir) = open("close", cx);
         let close = |cx: &mut TestAppContext| VisualTestContext::from_window(window, cx).simulate_close();
-        assert!(close(cx), "no core (it couldn't open): nothing runs, so it closes");
+        assert!(
+            close(cx),
+            "no core (not open yet, or it couldn't open): nothing runs, so it closes"
+        );
 
-        let (dir, client) = with_core("close", &hush, cx);
+        let client = with_core(&dir, &hush, cx);
         assert!(!close(cx), "out of sight, still running");
-        // the tray's Open Hush, a later launch
+        // the tray's Open Hush
         VisualTestContext::from_window(window, cx).deactivate_window();
         window
             .update(cx, |_, window, cx| super::show(window, cx))
@@ -322,14 +371,31 @@ mod window_tests {
     }
 
     #[gpui::test]
+    fn a_later_launch_brings_up_the_window_once_this_hush_has_the_data(cx: &mut TestAppContext) {
+        let (window, hush, dir) = open("launch", cx);
+        // its core not open (another Hush has the data): that one answers later launches
+        assert!(!dir.join(FILE).exists());
+
+        let client = with_core(&dir, &hush, cx);
+        for _ in 0..2 {
+            VisualTestContext::from_window(window, cx).deactivate_window();
+            assert!(show_running(&dir));
+            until("brought up", cx, |cx| hush.read_with(cx, |app, _| app.window_active));
+        }
+        stop(client, &dir, cx);
+    }
+
+    #[gpui::test]
     fn quitting_from_the_dock_or_at_logout_keeps_the_draft_and_stops_the_core(cx: &mut TestAppContext) {
-        let (window, hush) = open(cx);
-        let (dir, client) = with_core("quit", &hush, cx);
+        let (window, hush, dir) = open("quit", cx);
+        let client = with_core(&dir, &hush, cx);
+        assert!(dir.join(FILE).exists(), "later launches find it");
         cx.simulate_input(window, "half");
         // GPUI's own quit, not `quit`: its 200 ms run in real time
         cx.executor().set_block_on_ticks(usize::MAX..=usize::MAX);
         cx.quit();
         drop((hush, client));
+        assert!(!dir.join(FILE).exists(), "later launches look for it no more");
         // stopped: the data opens again
         let again = reopen(&dir);
         let kept = futures::executor::block_on(Compat::new(again.drafts())).unwrap();

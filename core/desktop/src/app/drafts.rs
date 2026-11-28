@@ -59,7 +59,7 @@ impl Drafts {
     }
 }
 
-/// The draft writes on their way, for `quit`.
+/// The draft writes on their way, for `stop`.
 pub(super) struct Writer {
     queue: UnboundedSender<Change>,
     done: Shared<Task<()>>,
@@ -102,13 +102,14 @@ impl Hush {
         // off the main thread, which quitting from the Dock or at logout blocks while it waits
         let done = cx.background_spawn(async move {
             write(&client, queued, |e| {
+                // here: the main thread may be blocked for good (quitting from the Dock)
+                tracing::warn!(error = %e, "a draft couldn't be kept");
                 let _ = failures.unbounded_send(e);
             })
             .await
         });
         cx.spawn(async move |this, cx| {
             while let Some(e) = failed.next().await {
-                tracing::warn!(error = %e, "a draft couldn't be kept");
                 // the window may be gone (quitting): the writes go on
                 let _ = this.update(cx, |app, cx| {
                     app.error = Some(format!("Couldn't keep the draft: {}", describe(&e)));
