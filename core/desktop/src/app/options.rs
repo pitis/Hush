@@ -1,6 +1,7 @@
 //! The open chat's options (the Mac app's Chat Options menu, `ConversationChrome`): a direct
 //! chat's disappearing-message timer (a group's is in Group Info), its colour and wallpaper
-//! (`ChatStylePicker`), which are this computer's only, and a group's info.
+//! (`ChatStylePicker`), which are this computer's only, a group's info, and a contact's safety
+//! number.
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
@@ -36,6 +37,8 @@ impl Hush {
         let this = cx.entity().downgrade();
         let (id, current, timer) = (c.id.clone(), c.expire_timer, can_set_timer(c));
         let group = c.kind == ConversationKind::Group;
+        let me = self.own_aci.as_deref();
+        let safety = contact_aci(c, me).map(|aci| (aci.to_owned(), text::title(c, me)));
         let menu = {
             let this = this.clone();
             Button::new("chat-options")
@@ -71,6 +74,19 @@ impl Hush {
                             });
                         }),
                     );
+                    let menu = match safety.clone() {
+                        Some((aci, name)) => {
+                            let this = this.clone();
+                            menu.item(
+                                PopupMenuItem::new("View Safety Number…").on_click(move |_, window, cx| {
+                                    let _ = this.update(cx, |app, cx| {
+                                        app.open_safety_number(aci.clone(), name.clone(), window, cx)
+                                    });
+                                }),
+                            )
+                        }
+                        None => menu,
+                    };
                     if !group {
                         return menu;
                     }
@@ -263,12 +279,27 @@ fn can_set_timer(c: &Conversation) -> bool {
     c.kind == ConversationKind::Direct && !c.blocked && !c.message_request && !c.id.starts_with("c:PNI:")
 }
 
+/// A contact's ACI, for their safety number: not a phone number's chat, nor Note to Self
+/// (`contactAci`).
+fn contact_aci<'a>(c: &'a Conversation, own_aci: Option<&str>) -> Option<&'a str> {
+    let aci = c.id.strip_prefix("c:")?;
+    (c.kind == ConversationKind::Direct && !aci.starts_with("PNI:") && Some(aci) != own_aci).then_some(aci)
+}
+
 #[cfg(test)]
 mod tests {
     use sig_core::projection::Conversation;
 
     use super::super::tests::chat;
-    use super::{can_set_timer, timer_choice, timer_choices};
+    use super::{can_set_timer, contact_aci, timer_choice, timer_choices};
+
+    #[test]
+    fn a_contacts_chat_offers_their_safety_number() {
+        assert_eq!(contact_aci(&chat("c:ana", "Ana"), Some("me")), Some("ana"));
+        assert_eq!(contact_aci(&chat("c:me", "Me"), Some("me")), None, "Note to Self");
+        assert_eq!(contact_aci(&chat("c:PNI:p", "By number"), Some("me")), None);
+        assert_eq!(contact_aci(&chat("g:01", "Family"), Some("me")), None);
+    }
 
     #[test]
     fn the_timers_offered_are_desktops_with_the_one_set_on_the_phone() {

@@ -1340,6 +1340,7 @@ impl Render for Hush {
             .children(history)
             .children(dialog)
             .children(group)
+            .children(self.render_safety_number(p, cx))
             .children(self.render_stories(p, cx))
             .children(self.render_view_once(p, cx))
             .children(self.render_settings(p, cx))

@@ -83,6 +83,7 @@ impl Hush {
         matches!(self.screen, Screen::Chats)
             && self.dialog.is_none()
             && self.group.is_none()
+            && !self.safety.showing()
             && !self.view_once.showing()
             && !self.settings_open()
             && !self.stories.showing()
