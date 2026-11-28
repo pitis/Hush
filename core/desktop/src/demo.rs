@@ -753,3 +753,36 @@ pub fn stories() -> (Vec<Story>, Attachment) {
     beach.file = Some(file(&beach, 202, "video/mp4", Some("Beach.mp4")));
     (vec![beach, ours, family, terrace, photo], picture)
 }
+
+/// Ana's chat, answering `stories` (the last day's): her reply to ours, our reply to her photo and
+/// our reaction to her words, and her reaction to a story of ours from yesterday, gone since.
+pub fn story_replies(stories: &[Story]) -> Vec<Message> {
+    let of = |author: &str, photo: bool| {
+        let s = stories.iter().find(|s| s.author == author && s.file.is_some() == photo);
+        s.map(|s| MessageKey {
+            author: s.author.clone(),
+            sent_at: s.sent_at,
+        })
+    };
+    let answer = |author: &str, ago_minutes: i64, body: Option<&str>, story: Option<MessageKey>| {
+        let mut m = message(author, ago_minutes, body.unwrap_or_default());
+        m.conversation_id = format!("c:{ANA}");
+        m.body = body.map(Into::into);
+        m.story = story;
+        m
+    };
+    let mut hearts = answer(ME, 40, None, of(ANA, false));
+    hearts.kind = MessageKind::StoryReaction { emoji: "❤️".into() };
+    let yesterday = MessageKey {
+        author: ME.into(),
+        sent_at: chrono::Utc::now().timestamp_millis() - 30 * HOUR,
+    };
+    let mut fire = answer(ANA, 20, None, Some(yesterday));
+    fire.kind = MessageKind::StoryReaction { emoji: "🔥".into() };
+    vec![
+        answer(ANA, 150, Some("Save me a plate!"), of(ME, false)),
+        answer(ME, 50, Some("Where is this?"), of(ANA, true)),
+        hearts,
+        fire,
+    ]
+}

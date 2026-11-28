@@ -13,13 +13,14 @@ use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{h_flex, v_flex, Disableable, FocusTrapElement, Icon, Sizable};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use sig_core::projection::{Conversation, ConversationKind, MessageStatus};
+use sig_core::projection::{Conversation, ConversationKind, MessageKind, MessageStatus};
 use sig_core::{ConnectionState, HistoryStage};
 
 use super::actions::{self, view::ActionCx};
 use super::options::{self, backed};
 use super::{
-    events, files, join_step, matching, polls, previews, typing, view_once, Dialog, DialogKind, Hush, JoinStep, Screen,
+    events, files, join_step, matching, polls, previews, stories, typing, view_once, Dialog, DialogKind, Hush,
+    JoinStep, Screen,
 };
 use crate::style::{self, Palette};
 use crate::{qr, text};
@@ -52,6 +53,8 @@ pub(super) struct Row {
     pub(super) sticker: Option<files::Sticker>,
     /// Under the files.
     preview: Option<previews::Card>,
+    /// What story it replies or reacts to, above its files and text.
+    pub(super) story: Option<stories::Quote>,
     // a poll's card or view-once media's button, in place of its words
     poll: Option<polls::Card>,
     view_once: Option<view_once::State>,
@@ -115,9 +118,15 @@ impl Hush {
             _ => body.clone(),
         };
         let (poll, view_once, sticker) = (self.poll_card(m), self.view_once_state(m), self.files.sticker(m));
-        // its card, button or picture stands for its words (still read out)
+        let story = self.story_quote(m);
+        // a reaction to a story is its header alone, read out in its place
+        let reacted = story
+            .as_ref()
+            .filter(|_| matches!(m.kind, MessageKind::StoryReaction { .. }));
+        let spoken = reacted.map_or(spoken, |q| q.header.clone());
+        // its card, button, picture or story header stands for its words (what it says is still read out)
         let pictured = matches!(sticker, Some(files::Sticker::Picture(_)));
-        let (body, runs) = match poll.is_some() || view_once.is_some() || pictured {
+        let (body, runs) = match poll.is_some() || view_once.is_some() || pictured || reacted.is_some() {
             true => (String::new(), vec![]),
             false => (body, runs),
         };
@@ -144,6 +153,7 @@ impl Hush {
             files,
             sticker,
             preview: self.preview_card(m),
+            story,
             poll,
             view_once,
             runs,
@@ -1042,8 +1052,10 @@ fn render_row(row: &Row, out_fill: &Background, act: &ActionCx, this: &WeakEntit
         .when(!lone, |this| this.bg(fill))
         .text_color(color)
         .children(actions::view::quote(&row.actions, act, p, behind))
-        // files without a caption: the time sits under them on the right
-        .when(row.text.is_empty(), |this| this.items_end())
+        .children(row.story.as_ref().map(stories::view::quote))
+        // files without a caption: the time sits under them on the right (a reaction's, as the
+        // Mac's, under its story on the left)
+        .when(row.text.is_empty() && row.story.is_none(), |this| this.items_end())
         .children(files::render(&row.files, this, &row.actions, act, color, behind))
         .children(previews::card(&row.preview, this, color))
         .child(line)

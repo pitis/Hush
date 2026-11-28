@@ -555,6 +555,12 @@ impl Hush {
                 app.set_messages(crate::demo::messages(), cx);
                 app.demo_stories(steps, window, cx);
             }
+            crate::Demo::StoryReplies => {
+                app.screen = Screen::Chats;
+                app.chats = crate::demo::chats();
+                app.selected = Some(format!("c:{}", crate::demo::ANA));
+                app.demo_story_replies(cx);
+            }
             crate::Demo::Stickers | crate::Demo::StickerPicker => {
                 app.screen = Screen::Chats;
                 app.chats = crate::demo::chats();
