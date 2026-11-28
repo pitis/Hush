@@ -1,5 +1,6 @@
 //! How a message's files are drawn in its bubble (`AttachmentViews.swift`'s sizes).
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
@@ -10,18 +11,28 @@ use gpui_kit::*;
 use sig_core::projection::{Attachment, AttachmentState};
 
 use super::{byte_count, clock, display_size, openable, Audio, Look, Shown, Sticker, TRACK};
+use crate::app::actions::view::{build_menu, ActionCx};
+use crate::app::actions::RowActions;
 use crate::app::view::icon;
 use crate::app::Hush;
 
-/// A message's files, one under the other. `color` is the bubble's words', `behind` its fill.
-pub fn render(files: &[Shown], this: &WeakEntity<Hush>, color: Hsla, behind: Hsla) -> Option<Div> {
+/// A message's files, one under the other. `color` is the bubble's words', `behind` its fill;
+/// `row` and `act` give a file's menu its message's items.
+pub fn render(
+    files: &[Shown],
+    this: &WeakEntity<Hush>,
+    row: &Rc<RowActions>,
+    act: &ActionCx,
+    color: Hsla,
+    behind: Hsla,
+) -> Option<Div> {
     if files.is_empty() {
         return None;
     }
     let shown = files.iter().map(|f| match &f.look {
-        Look::Picture(thumb) => picture(&f.file, thumb.clone(), this, color, behind),
-        Look::Audio(audio) => recording(&f.file, audio, this, color, behind),
-        Look::File => file_row(&f.file, this, color, behind),
+        Look::Picture(thumb) => picture(&f.file, thumb.clone(), this, row, act, color, behind),
+        Look::Audio(audio) => recording(&f.file, audio, this, row, act, color, behind),
+        Look::File => file_row(&f.file, this, row, act, color, behind),
     });
     Some(v_flex().gap(px(4.)).children(shown))
 }
@@ -30,12 +41,16 @@ fn picture(
     a: &Attachment,
     thumb: Option<Arc<RenderImage>>,
     this: &WeakEntity<Hush>,
+    row: &Rc<RowActions>,
+    act: &ActionCx,
     color: Hsla,
     behind: Hsla,
 ) -> AnyElement {
     let (w, h) = display_size(a.width, a.height);
     let frame = div()
         .id(("file", a.id as u64))
+        // where a window test right-clicks it (recorded only in debug builds with `snapshot`)
+        .debug_selector(|| format!("file-{}", a.id))
         .w(px(w))
         .h(px(h))
         .flex_none()
@@ -49,7 +64,7 @@ fn picture(
             // GPUI clips children to a rectangle: the picture rounds its own corners
             .child(img(thumb).size_full().rounded(px(12.)).object_fit(ObjectFit::Cover))
             .on_click(on(this, a, Hush::open_file))
-            .context_menu(menu(this, a))
+            .context_menu(menu(this, a, row, act))
             .into_any_element(),
         None => frame
             .role(Role::Image)
@@ -92,27 +107,35 @@ pub fn sticker(s: &Sticker, this: &WeakEntity<Hush>, color: Hsla, behind: Hsla) 
 }
 
 /// Voice notes and audio files: play/pause, how far, how long.
-fn recording(a: &Attachment, audio: &Audio, this: &WeakEntity<Hush>, color: Hsla, behind: Hsla) -> AnyElement {
+fn recording(
+    a: &Attachment,
+    audio: &Audio,
+    this: &WeakEntity<Hush>,
+    row: &Rc<RowActions>,
+    act: &ActionCx,
+    color: Hsla,
+    behind: Hsla,
+) -> AnyElement {
     let name = match &a.file_name {
         _ if a.is_voice_note => "Voice message".to_string(),
         Some(name) => name.clone(),
         None => "Audio".into(),
     };
-    let row = h_flex()
+    let line = h_flex()
         .id(("file", a.id as u64))
         .role(Role::Group)
         .aria_label(name)
         .gap(px(10.));
     // one this can't play still opens in the system's player, from its menu
-    let row = if audio.unplayable {
-        row.child(icon("triangle-alert", 14., orange()))
+    let line = if audio.unplayable {
+        line.child(icon("triangle-alert", 14., orange()))
             .child(div().text_size(px(12.)).child("This recording can't be played"))
     } else {
-        playable(row, a, audio, this, color, behind)
+        playable(line, a, audio, this, color, behind)
     };
     match a.state {
-        AttachmentState::Ready => row.context_menu(menu(this, a)).into_any_element(),
-        _ => row.into_any_element(),
+        AttachmentState::Ready => line.context_menu(menu(this, a, row, act)).into_any_element(),
+        _ => line.into_any_element(),
     }
 }
 
@@ -172,9 +195,16 @@ fn playable(
 }
 
 /// Any other file: its icon, name and size; a click opens it, or downloads it.
-fn file_row(a: &Attachment, this: &WeakEntity<Hush>, color: Hsla, behind: Hsla) -> AnyElement {
+fn file_row(
+    a: &Attachment,
+    this: &WeakEntity<Hush>,
+    row: &Rc<RowActions>,
+    act: &ActionCx,
+    color: Hsla,
+    behind: Hsla,
+) -> AnyElement {
     let name = a.file_name.clone().unwrap_or_else(|| "File".into());
-    let row = h_flex()
+    let line = h_flex()
         .id(("file", a.id as u64))
         .role(Role::Button)
         .aria_label(format!("{name}, {}", byte_count(a.size)))
@@ -202,16 +232,16 @@ fn file_row(a: &Attachment, this: &WeakEntity<Hush>, color: Hsla, behind: Hsla) 
         )
         .children(download_state(a, color, behind).map(|state| div().pl(px(8.)).child(state)));
     match a.state {
-        AttachmentState::Ready => row
+        AttachmentState::Ready => line
             .cursor_pointer()
             .on_click(on(this, a, Hush::open_file))
-            .context_menu(menu(this, a))
+            .context_menu(menu(this, a, row, act))
             .into_any_element(),
-        _ if wants_download(a) => row
+        _ if wants_download(a) => line
             .cursor_pointer()
             .on_click(on(this, a, Hush::download))
             .into_any_element(),
-        _ => row.into_any_element(),
+        _ => line.into_any_element(),
     }
 }
 
@@ -280,17 +310,23 @@ fn file_icon(content_type: &str) -> &'static str {
     }
 }
 
-/// A file's Open and Save As… on right-click; a program or a script has Save As… only.
+/// A file's right-click menu: its Open and Save As… (a program or a script has Save As… only),
+/// then its message's, as a right-click elsewhere on the message gives.
 fn menu(
     this: &WeakEntity<Hush>,
     a: &Attachment,
+    row: &Rc<RowActions>,
+    act: &ActionCx,
 ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
-    let (this, a) = (this.clone(), a.clone());
-    move |menu, _, _| {
-        menu.when(openable(&a), |menu| {
-            menu.item(PopupMenuItem::new("Open").on_click(on(&this, &a, Hush::open_file)))
-        })
-        .item(PopupMenuItem::new("Save As…").on_click(on(&this, &a, Hush::save_file)))
+    let (this, a, row, act) = (this.clone(), a.clone(), row.clone(), act.clone());
+    move |menu, window, cx| {
+        let menu = menu
+            .when(openable(&a), |menu| {
+                menu.item(PopupMenuItem::new("Open").on_click(on(&this, &a, Hush::open_file)))
+            })
+            .item(PopupMenuItem::new("Save As…").on_click(on(&this, &a, Hush::save_file)))
+            .separator();
+        build_menu(menu, &row, &act, window, cx)
     }
 }
 

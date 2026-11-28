@@ -561,7 +561,7 @@ impl Hush {
                 app.selected = Some("g:01".into());
                 app.demo_stickers(matches!(screen, crate::Demo::StickerPicker), window, cx);
             }
-            crate::Demo::Files => {
+            crate::Demo::Files | crate::Demo::FileMenu => {
                 app.screen = Screen::Chats;
                 app.chats = crate::demo::chats();
                 app.selected = Some(format!("c:{}", crate::demo::BOGDAN));

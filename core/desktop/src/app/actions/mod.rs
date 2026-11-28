@@ -316,8 +316,9 @@ impl Hush {
     }
 
     /// The open chat's messages were loaded again: the details of the rows that `came` in are
-    /// read, the rows that went take theirs with them, and a reply to or an edit of one deleted
-    /// meanwhile (here or on the phone) ends.
+    /// read, the rows that went take theirs with them, and a reply to one deleted meanwhile (here
+    /// or on the phone), or an edit of one deleted elsewhere, ends (`confirm_delete` ends an edit
+    /// of one deleted here).
     pub(super) fn messages_loaded(&mut self, came: Vec<Key>, cx: &mut Context<Self>) {
         if self.actions.reply_to.as_ref().is_some_and(|r| gone(r, &self.messages)) {
             self.actions.reply_to = None;
@@ -589,13 +590,22 @@ impl Hush {
             &["Delete for Everyone", "Cancel"],
             cx,
         );
-        let target = m.key();
-        cx.spawn(async move |this, cx| {
+        let (k, target) = (key(m), m.key());
+        cx.spawn_in(window, async move |this, cx| {
             if answer.await != Ok(0) {
                 return;
             }
-            let client = this.update(cx, |app, _| app.client.clone()).ok().flatten();
-            let Some(client) = client else { return };
+            let client = this.update_in(cx, |app, window, cx| {
+                // deleted here: its edit ends now, quietly, as the Mac app's (even if the delete then
+                // fails); the reload the delete brings can't tell it from one on the phone, which
+                // `edit_gone` tells the user about
+                if app.actions.editing.as_ref().is_some_and(|e| key(e) == k) {
+                    app.stop_editing(window, cx);
+                    cx.notify();
+                }
+                app.client.clone()
+            });
+            let Ok(Some(client)) = client else { return };
             if let Err(e) = Compat::new(client.delete_for_everyone(target)).await {
                 let _ = this.update(cx, |app, cx| {
                     app.error = Some(format!("Couldn't delete the message: {e}"));
@@ -881,8 +891,9 @@ mod tests {
 /// The actions in a real (headless) window: `cargo test -p hush-desktop --features snapshot`.
 #[cfg(all(test, feature = "snapshot"))]
 mod window_tests {
-    use gpui_kit::{gpui, AppContext as _, TestAppContext, WindowOptions};
+    use gpui_kit::{gpui, AppContext as _, Context, TestAppContext, Window, WindowOptions};
 
+    use super::super::compose::Typed;
     use super::super::Hush;
     use crate::Demo;
 
@@ -904,5 +915,73 @@ mod window_tests {
         });
         cx.run_until_parked();
         assert_eq!(hush.read_with(cx, |app, _| app.actions.reactions.len()), 0);
+    }
+
+    #[gpui::test]
+    fn deleting_the_message_being_edited_ends_the_edit_quietly(cx: &mut TestAppContext) {
+        let (window, hush) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| Hush::demo(Demo::Chat, window, cx))
+            })
+            .expect("the window opens")
+        });
+        cx.run_until_parked();
+        let now = chrono::Utc::now().timestamp_millis();
+        let (page, m) = hush.read_with(cx, |app, _| {
+            let m = super::last_editable(&app.messages, app.own_aci.as_deref(), now).cloned();
+            (app.messages.clone(), m.expect("one of ours"))
+        });
+        let act = |cx: &mut TestAppContext, f: &dyn Fn(&mut Hush, &mut Window, &mut Context<Hush>)| {
+            window
+                .update(cx, |_, window, cx| hush.update(cx, |app, cx| f(app, window, cx)))
+                .expect("the window is open");
+            cx.run_until_parked();
+        };
+        // the core reloads the chat with it deleted
+        let deleted = |cx: &mut TestAppContext| {
+            hush.update(cx, |app, cx| {
+                let mut page = app.messages.clone();
+                let gone = page.iter_mut().find(|p| p.key() == m.key()).expect("loaded");
+                (gone.deleted, gone.body) = (true, None);
+                app.set_messages(page, cx);
+            });
+            cx.run_until_parked();
+        };
+        let composer =
+            |cx: &mut TestAppContext| hush.read_with(cx, |app, cx| app.composer.read(cx).value().to_string());
+        let start = |app: &mut Hush, window: &mut Window, cx: &mut Context<Hush>| {
+            app.set_typed(Typed::plain("a draft".into()), window, cx);
+            app.start_editing(&m, window, cx);
+        };
+
+        // deleted elsewhere (the phone): the edit ends, and says why
+        act(cx, &start);
+        deleted(cx);
+        let said = hush.update(cx, |app, _| app.error.take());
+        assert!(said.is_some_and(|e| e.contains("edit wasn't sent")));
+        assert!(!hush.read_with(cx, |app, _| app.actions.editing()));
+        assert_eq!(composer(cx), "a draft");
+
+        // deleted here (the demo has no core: the reload stands in for the delete): not on Cancel,
+        // nor for another message; on Delete for Everyone the edit ends with no notice
+        let other = page.iter().find(|p| p.key() != m.key()).cloned().expect("another");
+        hush.update(cx, |app, cx| app.set_messages(page, cx));
+        act(cx, &start);
+        act(cx, &|app, window, cx| app.confirm_delete(&m, window, cx));
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        act(cx, &|app, window, cx| app.confirm_delete(&other, window, cx));
+        cx.simulate_prompt_answer("Delete for Everyone");
+        cx.run_until_parked();
+        assert!(hush.read_with(cx, |app, _| app.actions.editing()));
+        assert_eq!(composer(cx), m.body.clone().unwrap());
+        act(cx, &|app, window, cx| app.confirm_delete(&m, window, cx));
+        cx.simulate_prompt_answer("Delete for Everyone");
+        cx.run_until_parked();
+        deleted(cx);
+        assert_eq!(hush.read_with(cx, |app, _| app.error.clone()), None);
+        assert!(!hush.read_with(cx, |app, _| app.actions.editing()));
+        assert_eq!(composer(cx), "a draft");
     }
 }
