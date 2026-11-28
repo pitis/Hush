@@ -7,6 +7,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::core_log::OpenCoreLog;
+use super::running;
 use super::view::{card, label, modal};
 use super::Hush;
 use crate::style::Palette;
@@ -44,7 +45,16 @@ impl Hush {
         self.chats_actions(root, cx)
             .on_action(|_: &Minimize, window, _| window.minimize_window())
             .on_action(|_: &Zoom, window, _| window.zoom_window())
-            .on_action(cx.listener(|app, _: &CloseWindow, window, cx| app.close_window(window, cx)))
+            .on_action({
+                let hush = cx.entity().downgrade();
+                // the window closes as from its close button: out of sight while the core is open
+                move |_: &CloseWindow, window, cx| {
+                    let closes = hush.update(cx, |app, cx| app.close_top(window, cx)).unwrap_or(false);
+                    if closes && running::closing(&hush, window, cx) {
+                        window.remove_window();
+                    }
+                }
+            })
             .on_action(cx.listener(|app, _: &About, window, cx| app.show_sheet(Sheet::About, window, cx)))
             .on_action(cx.listener(|app, _: &OpenCoreLog, window, cx| app.show_sheet(Sheet::CoreLog, window, cx)))
     }
@@ -63,24 +73,20 @@ impl Hush {
         cx.notify();
     }
 
-    /// ⌘W, as in the Mac app, where About, the Core Log and Settings are windows of their own: the
-    /// one on top closes. The window itself goes with `remove_window`, where its close button
-    /// ends too (GPUI's `on_close`).
+    /// ⌘W, as in the Mac app, where About, the Core Log and Settings are windows of their own:
+    /// closes the one on top, or says the window itself closes.
     /// shortcut: a dialog over the chats doesn't hold the window as a sheet does on the Mac; make
     /// ⌘W wait for it too if closing the window under one loses something typed.
-    fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn close_top(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.sheets.showing() {
-            return self.hide_sheet(window, cx);
-        }
-        // Back Up or Restore: a sheet on its window there, which holds it
-        if self.backup.showing() {
-            return;
-        }
-        if self.settings_open() {
+            self.hide_sheet(window, cx);
+        } else if self.settings_open() && !self.backup.showing() {
             self.close_settings(window, cx);
         } else {
-            window.remove_window();
+            // Back Up or Restore: a sheet on its window there, which holds it
+            return !self.backup.showing();
         }
+        false
     }
 
     /// Done, Esc or Return. What had the keys may have gone meanwhile: Hush's root takes them then.
