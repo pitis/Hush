@@ -260,9 +260,16 @@ pub fn list_time(ms: i64, now: Local) -> String {
     }
 }
 
-/// The time inside a bubble.
+/// The time inside a bubble, on the system's 12- or 24-hour clock (`Formatting.bubbleTime`).
 pub fn bubble_time(ms: i64) -> String {
-    local(ms).map(|at| at.format("%H:%M").to_string()).unwrap_or_default()
+    local(ms)
+        .map(|at| time_of_day(at, *crate::clock::TWELVE_HOUR))
+        .unwrap_or_default()
+}
+
+/// "9:05 AM" on a 12-hour clock, else "09:05".
+fn time_of_day(at: Local, twelve_hour: bool) -> String {
+    at.format(if twelve_hour { "%-I:%M %p" } else { "%H:%M" }).to_string()
 }
 
 /// A day separator (`Formatting.daySeparator`): "Today", "Yesterday", "Mon, Oct 12", or
@@ -671,6 +678,16 @@ mod tests {
         assert_eq!(list_time(ms(at(2026, 10, 12, 9, 5)), now), "Oct 12");
         assert_eq!(list_time(ms(at(2025, 10, 12, 9, 5)), now), "10/12/25");
         assert_eq!(list_time(0, now), "");
+    }
+
+    #[test]
+    fn bubble_times_read_on_the_clock_chosen() {
+        assert_eq!(time_of_day(at(2026, 11, 9, 9, 5), true), "9:05 AM");
+        assert_eq!(time_of_day(at(2026, 11, 9, 14, 30), true), "2:30 PM");
+        assert_eq!(time_of_day(at(2026, 11, 9, 0, 0), true), "12:00 AM");
+        assert_eq!(time_of_day(at(2026, 11, 9, 12, 15), true), "12:15 PM");
+        assert_eq!(time_of_day(at(2026, 11, 9, 9, 5), false), "09:05");
+        assert_eq!(time_of_day(at(2026, 11, 9, 14, 30), false), "14:30");
     }
 
     #[test]
