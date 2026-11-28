@@ -90,9 +90,14 @@ impl Hush {
                 .border_1()
                 .border_color(p.separator)
                 .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
-                    // Done is the default button (an open menu's Enter picks its item instead)
-                    if let "escape" | "enter" = e.keystroke.key.as_str() {
-                        this.close_group_info(window, cx);
+                    let own = this.group.as_ref().is_some_and(|g| g.focus.is_focused(window));
+                    match e.keystroke.key.as_str() {
+                        "escape" => this.close_group_info(window, cx),
+                        // Done is the default button, as on the Mac; a control reached with Tab
+                        // keeps its Return, as Windows and Linux press the focused button (an
+                        // open menu's takes it before this)
+                        "enter" if own && !e.keystroke.modifiers.modified() => this.close_group_info(window, cx),
+                        _ => {}
                     }
                 }))
                 .child(body)

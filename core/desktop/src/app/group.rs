@@ -255,6 +255,9 @@ impl Hush {
         let Some(g) = &mut self.group else { return };
         if let Some(link) = g.info.as_ref().and_then(|i| i.link.clone()) {
             cx.write_to_clipboard(ClipboardItem::new_string(link));
+            // shortcut: GPUI's write returns nothing, so a failed copy (a clipboard another app
+            // holds on Windows) still says "Copied" where the Mac says "Couldn't copy the link";
+            // read the clipboard back if that's seen (not on Wayland, whose write lands later)
             g.copied = true;
             cx.notify();
         }
@@ -564,8 +567,8 @@ mod window_tests {
     use std::path::PathBuf;
 
     use gpui_kit::{
-        gpui, point, px, AnyWindowHandle, AppContext as _, Context, Entity, Focusable as _, Modifiers, MouseButton,
-        TestAppContext, VisualTestContext, Window, WindowOptions,
+        gpui, point, px, AnyWindowHandle, AppContext as _, Context, Entity, Focusable as _, KeyUpEvent, Keystroke,
+        Modifiers, MouseButton, TestAppContext, VisualTestContext, Window, WindowOptions,
     };
 
     use super::super::{attach, navigate, Hush};
@@ -647,8 +650,24 @@ mod window_tests {
     }
 
     #[gpui::test]
-    fn return_closes_the_panel_as_done_does(cx: &mut TestAppContext) {
+    fn return_closes_the_panel_as_done_does_unless_a_control_has_the_keys(cx: &mut TestAppContext) {
         let (window, hush) = open(Demo::GroupInfo, cx);
+        // Tab to Edit Name and Description…: Return presses it (on its release), as Space would
+        cx.simulate_keystrokes(window, "tab enter");
+        let mut vcx = VisualTestContext::from_window(window, cx);
+        let keystroke = Keystroke::parse("enter").unwrap();
+        vcx.simulate_event(KeyUpEvent { keystroke });
+        let (panel, sheet) = hush.read_with(cx, |app, _| {
+            (
+                app.group.is_some(),
+                app.group.as_ref().is_some_and(|g| g.sheet.is_some()),
+            )
+        });
+        assert!(panel && sheet, "the button was pressed");
+
+        let (window, hush) = open(Demo::GroupInfo, cx);
+        cx.simulate_keystrokes(window, "shift-enter");
+        assert!(hush.read_with(cx, |app, _| app.group.is_some()), "only Return itself");
         cx.simulate_keystrokes(window, "enter");
         assert!(hush.read_with(cx, |app, _| app.group.is_none()));
     }

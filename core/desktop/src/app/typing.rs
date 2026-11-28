@@ -422,7 +422,8 @@ mod window_tests {
             app.pictures.insert("bogdan.png".into(), Some(Arc::new(picture)));
         });
         typing(&hush, "g:01", BOGDAN, true, cx);
-        // whether each of his runs ends by his picture, and whether his typing bubble has it
+        // whether the last message of each of his runs has his picture beside it, and whether his
+        // typing bubble has it
         let shown = |hush: &Entity<Hush>, cx: &mut TestAppContext| {
             hush.read_with(cx, |app, _| {
                 let family = app.chats.iter().find(|c| c.id == "g:01").unwrap();
@@ -443,10 +444,16 @@ mod window_tests {
         };
         assert_eq!(shown(&hush, cx), (vec![true, true], Some(true)));
 
-        // blocked (or a request): not shown, a stranger may have chosen it
-        hush.update(cx, |app, _| {
-            app.chats.iter_mut().find(|c| c.id == bogdan).unwrap().blocked = true
-        });
+        // blocked, or a request: not shown, a stranger may have chosen it
+        let set = |hush: &Entity<Hush>, cx: &mut TestAppContext, blocked: bool, request: bool| {
+            hush.update(cx, |app, _| {
+                let chat = app.chats.iter_mut().find(|c| c.id == bogdan).unwrap();
+                (chat.blocked, chat.message_request) = (blocked, request);
+            })
+        };
+        set(&hush, cx, true, false);
+        assert_eq!(shown(&hush, cx), (vec![false, false], Some(false)));
+        set(&hush, cx, false, true);
         assert_eq!(shown(&hush, cx), (vec![false, false], Some(false)));
     }
 

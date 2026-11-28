@@ -1,7 +1,7 @@
 //! The open chat's options (the Mac app's Chat Options menu, `ConversationChrome`): a direct
 //! chat's disappearing-message timer (a group's is in Group Info), its colour and wallpaper
-//! (`ChatStylePicker`), which are this computer's only, Search in Chat, a group's info, and the
-//! note written about a contact on the phone.
+//! (`ChatStylePicker`, this computer's only), Search in Chat, a group's info, and the note
+//! written about a contact on the phone.
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
@@ -81,13 +81,15 @@ impl Hush {
                             let _ = this.update(cx, |app, cx| app.open_group_info(id.clone(), window, cx));
                         }))
                     })
-                    // the note written about them on the phone; wrapped (a menu's label stays on one
-                    // line, past the menu's edge), greyed as one
+                    // the note written about them on the phone, greyed and skipped by the arrows
+                    // (disabled), as the Mac app's; an element of its own to wrap, as a menu's label
+                    // stays on one line, past the menu's edge
                     .when_some(note.as_ref(), |menu, note| {
                         let note = SharedString::from(format!("Note: {note}"));
                         let shown = move |_: &mut Window, _: &mut App| {
                             div()
                                 .id("note")
+                                .debug_selector(|| "note".into())
                                 .role(Role::Label)
                                 .aria_label(note.clone())
                                 .max_w(px(320.))
@@ -324,19 +326,21 @@ mod tests {
 /// The options in a real (headless) window: `cargo test -p hush-desktop --features snapshot`.
 #[cfg(all(test, feature = "snapshot"))]
 mod window_tests {
-    use gpui_kit::{gpui, AppContext as _, Modifiers, TestAppContext, VisualTestContext, WindowOptions};
+    use gpui_kit::{
+        gpui, px, AppContext as _, Entity, Focusable as _, Modifiers, TestAppContext, VisualTestContext, WindowOptions,
+    };
 
     use super::super::attach::window_tests::with_core;
     use super::super::{search, Hush};
     use crate::Demo;
 
-    #[gpui::test]
-    fn search_in_chat_is_offered_in_the_menu(cx: &mut TestAppContext) {
+    /// `screen`'s open chat with its Chat Options menu open.
+    fn open_menu(screen: Demo, cx: &mut TestAppContext) -> (VisualTestContext, Entity<Hush>) {
         let (window, hush) = cx.update(|cx| {
             gpui_kit::init(cx);
             cx.bind_keys(crate::key_bindings());
             let (window, hush) = gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| Hush::demo(Demo::Chat, window, cx))
+                cx.new(|cx| Hush::demo(screen, window, cx))
             })
             .expect("the window opens");
             search::shortcuts(window, hush.downgrade(), cx);
@@ -346,11 +350,29 @@ mod window_tests {
         cx.run_until_parked();
         let button = cx.debug_bounds("chat-options").expect("the button is drawn");
         cx.simulate_click(button.center(), Modifiers::none());
+        (cx, hush)
+    }
+
+    #[gpui::test]
+    fn search_in_chat_is_offered_in_the_menu(cx: &mut TestAppContext) {
+        let (mut cx, hush) = open_menu(Demo::Chat, cx);
+        assert_eq!(cx.debug_bounds("note"), None, "a group has no note");
         // the Family group's: Chat Colour and Wallpaper…, Search in Chat, Group Info…
         cx.simulate_keystrokes("down down enter");
         let (scope, group) = hush.read_with(&cx, |app, _| (app.find.scope.clone(), app.group.is_some()));
         assert_eq!(scope.as_deref(), Some("g:01"));
         assert!(!group);
+        let field = cx.update(|window, cx| hush.read(cx).search.focus_handle(cx).is_focused(window));
+        assert!(field, "the search field has the keys");
+    }
+
+    #[gpui::test]
+    fn a_contacts_note_ends_the_menu_wrapped(cx: &mut TestAppContext) {
+        // Ana's chat, whose note is longer than the line it wraps at
+        let (mut cx, _) = open_menu(Demo::Events, cx);
+        let note = cx.debug_bounds("note").expect("the note is drawn");
+        assert!(note.size.width <= px(320.), "{note:?}");
+        assert!(note.size.height > px(30.), "on two lines: {note:?}");
     }
 
     #[gpui::test]

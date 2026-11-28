@@ -137,7 +137,8 @@ pub enum Demo {
     Events,
     /// That chat in its colour, on its wallpaper, the picker open.
     ChatStyle,
-    /// That chat's Chat Options menu open, with the note written about Ana on the phone.
+    /// Ana's chat (as in `Events`), its Chat Options menu open, the note written about her on the
+    /// phone at its foot.
     ChatOptions,
     /// The chat, a row's right-click menu open.
     ChatMenu,
