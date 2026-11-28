@@ -87,13 +87,14 @@ pub fn chats() -> Vec<Conversation> {
     );
     family.unread_count = 3;
     family.pinned_order = Some(0);
-    let ana = chat(
+    let mut ana = chat(
         &format!("c:{ANA}"),
         ConversationKind::Direct,
         "Ana Popescu",
         1,
         "See you tomorrow!",
     );
+    ana.note = Some("Met at the climbing gym. Allergic to peanuts: no satay when she comes over".into());
     let mut bogdan = chat(
         &format!("c:{BOGDAN}"),
         ConversationKind::Direct,

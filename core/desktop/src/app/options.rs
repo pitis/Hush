@@ -1,6 +1,7 @@
 //! The open chat's options (the Mac app's Chat Options menu, `ConversationChrome`): a direct
 //! chat's disappearing-message timer (a group's is in Group Info), its colour and wallpaper
-//! (`ChatStylePicker`), which are this computer's only, and a group's info.
+//! (`ChatStylePicker`), which are this computer's only, Search in Chat, a group's info, and the
+//! note written about a contact on the phone.
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
@@ -12,6 +13,7 @@ use sig_core::projection::{ChatColor, Conversation, ConversationKind};
 use sig_core::GroupChange;
 
 use super::actions::view::Trigger;
+use super::search::SearchInChat;
 use super::view::icon;
 use super::Hush;
 use crate::style::{self, Palette};
@@ -35,10 +37,11 @@ impl Hush {
     pub(super) fn render_options(&self, c: &Conversation, p: Palette, cx: &mut Context<Self>) -> Div {
         let this = cx.entity().downgrade();
         let (id, current, timer) = (c.id.clone(), c.expire_timer, can_set_timer(c));
-        let group = c.kind == ConversationKind::Group;
+        let (group, note) = (c.kind == ConversationKind::Group, c.note.clone());
         let menu = {
             let this = this.clone();
             Button::new("chat-options")
+                .debug_selector(|| "chat-options".into())
                 .ghost()
                 .icon(icon("info", 16., p.secondary))
                 .accessibility_label("Chat Options")
@@ -63,21 +66,35 @@ impl Hush {
                         false => menu,
                     };
                     let style = this.clone();
-                    let menu = menu.item(
+                    let (this, id) = (this.clone(), id.clone());
+                    menu.item(
                         PopupMenuItem::new("Chat Colour and Wallpaper…").on_click(move |_, _, cx| {
                             let _ = style.update(cx, |app, cx| {
                                 app.options.styling = Some(app.generation);
                                 cx.notify();
                             });
                         }),
-                    );
-                    if !group {
-                        return menu;
-                    }
-                    let (this, id) = (this.clone(), id.clone());
-                    menu.item(PopupMenuItem::new("Group Info…").on_click(move |_, window, cx| {
-                        let _ = this.update(cx, |app, cx| app.open_group_info(id.clone(), window, cx));
-                    }))
+                    )
+                    .menu("Search in Chat", Box::new(SearchInChat))
+                    .when(group, |menu| {
+                        menu.item(PopupMenuItem::new("Group Info…").on_click(move |_, window, cx| {
+                            let _ = this.update(cx, |app, cx| app.open_group_info(id.clone(), window, cx));
+                        }))
+                    })
+                    // the note written about them on the phone; wrapped (a menu's label stays on one
+                    // line, past the menu's edge), greyed as one
+                    .when_some(note.as_ref(), |menu, note| {
+                        let note = SharedString::from(format!("Note: {note}"));
+                        let shown = move |_: &mut Window, _: &mut App| {
+                            div()
+                                .id("note")
+                                .role(Role::Label)
+                                .aria_label(note.clone())
+                                .max_w(px(320.))
+                                .child(note.clone())
+                        };
+                        menu.separator().item(PopupMenuItem::element(shown).disabled(true))
+                    })
                 })
         };
         let (id, color, wallpaper) = (c.id.clone(), c.chat_color.clone(), c.wallpaper.clone());
@@ -307,11 +324,34 @@ mod tests {
 /// The options in a real (headless) window: `cargo test -p hush-desktop --features snapshot`.
 #[cfg(all(test, feature = "snapshot"))]
 mod window_tests {
-    use gpui_kit::{gpui, AppContext as _, TestAppContext, WindowOptions};
+    use gpui_kit::{gpui, AppContext as _, Modifiers, TestAppContext, VisualTestContext, WindowOptions};
 
     use super::super::attach::window_tests::with_core;
-    use super::super::Hush;
+    use super::super::{search, Hush};
     use crate::Demo;
+
+    #[gpui::test]
+    fn search_in_chat_is_offered_in_the_menu(cx: &mut TestAppContext) {
+        let (window, hush) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.bind_keys(crate::key_bindings());
+            let (window, hush) = gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| Hush::demo(Demo::Chat, window, cx))
+            })
+            .expect("the window opens");
+            search::shortcuts(window, hush.downgrade(), cx);
+            (window, hush)
+        });
+        let mut cx = VisualTestContext::from_window(window, cx);
+        cx.run_until_parked();
+        let button = cx.debug_bounds("chat-options").expect("the button is drawn");
+        cx.simulate_click(button.center(), Modifiers::none());
+        // the Family group's: Chat Colour and Wallpaper…, Search in Chat, Group Info…
+        cx.simulate_keystrokes("down down enter");
+        let (scope, group) = hush.read_with(&cx, |app, _| (app.find.scope.clone(), app.group.is_some()));
+        assert_eq!(scope.as_deref(), Some("g:01"));
+        assert!(!group);
+    }
 
     #[gpui::test]
     fn a_change_the_core_refuses_is_said(cx: &mut TestAppContext) {

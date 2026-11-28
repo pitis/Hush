@@ -512,7 +512,7 @@ impl Hush {
                     _ => {}
                 }
             }
-            crate::Demo::Events | crate::Demo::ChatStyle => {
+            crate::Demo::Events | crate::Demo::ChatStyle | crate::Demo::ChatOptions => {
                 app.screen = Screen::Chats;
                 app.chats = crate::demo::chats();
                 app.demo_events(cx);
@@ -823,6 +823,16 @@ impl Hush {
     /// The decrypted picture of a chat whose picture is `path`, once read.
     pub(crate) fn picture(&self, path: &str) -> Option<Arc<Image>> {
         self.pictures.get(path).cloned().flatten()
+    }
+
+    /// A person's picture: their chat's, unless it's blocked or a request (a stranger chose it).
+    fn person_picture(&self, aci: &str) -> Option<Arc<Image>> {
+        let chat = format!("c:{aci}");
+        self.chats
+            .iter()
+            .find(|c| c.id == chat && !c.blocked && !c.message_request)
+            .and_then(|c| c.avatar.as_deref())
+            .and_then(|path| self.picture(path))
     }
 
     fn select(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {

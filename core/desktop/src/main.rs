@@ -137,6 +137,8 @@ pub enum Demo {
     Events,
     /// That chat in its colour, on its wallpaper, the picker open.
     ChatStyle,
+    /// That chat's Chat Options menu open, with the note written about Ana on the phone.
+    ChatOptions,
     /// The chat, a row's right-click menu open.
     ChatMenu,
     /// A message request open: its answers in place of the composer.
@@ -195,6 +197,7 @@ fn snapshot(dir: std::path::PathBuf) {
                 ("link-preview", Demo::LinkPreview),
                 ("events", Demo::Events),
                 ("chat-style", Demo::ChatStyle),
+                ("chat-options", Demo::ChatOptions),
                 ("chat-menu", Demo::ChatMenu),
                 ("request", Demo::Request),
                 ("archive", Demo::Archive),
@@ -237,8 +240,10 @@ fn snapshot(dir: std::path::PathBuf) {
                                 .timer(std::time::Duration::from_millis(150))
                                 .await;
                             let _ = window.update(cx, |_, window, cx| {
-                                if frame == 1 && matches!(screen, Demo::ChatMenu) {
-                                    right_click_ana(window, cx);
+                                match screen {
+                                    Demo::ChatMenu if frame == 1 => right_click_ana(window, cx),
+                                    Demo::ChatOptions if frame == 1 => click_chat_options(window, cx),
+                                    _ => {}
                                 }
                                 window.refresh();
                                 let _ = window.draw(cx);
@@ -264,6 +269,17 @@ fn snapshot(dir: std::path::PathBuf) {
 #[cfg(feature = "snapshot")]
 fn right_click_ana(window: &mut Window, cx: &mut App) {
     let at = point(px(120.), px(if cfg!(target_os = "macos") { 238. } else { 194. }));
+    click(at, MouseButton::Right, window, cx);
+}
+
+/// A click on the toolbar's ⓘ, at the window's top right.
+#[cfg(feature = "snapshot")]
+fn click_chat_options(window: &mut Window, cx: &mut App) {
+    click(point(px(974.), px(26.)), MouseButton::Left, window, cx);
+}
+
+#[cfg(feature = "snapshot")]
+fn click(at: Point<Pixels>, button: MouseButton, window: &mut Window, cx: &mut App) {
     let modifiers = Modifiers::default();
     let events = [
         PlatformInput::MouseMove(MouseMoveEvent {
@@ -272,14 +288,14 @@ fn right_click_ana(window: &mut Window, cx: &mut App) {
             modifiers,
         }),
         PlatformInput::MouseDown(MouseDownEvent {
-            button: MouseButton::Right,
+            button,
             position: at,
             modifiers,
             click_count: 1,
             first_mouse: false,
         }),
         PlatformInput::MouseUp(MouseUpEvent {
-            button: MouseButton::Right,
+            button,
             position: at,
             modifiers,
             click_count: 1,

@@ -564,7 +564,8 @@ mod window_tests {
     use std::path::PathBuf;
 
     use gpui_kit::{
-        gpui, AnyWindowHandle, AppContext as _, Context, Entity, Focusable as _, TestAppContext, Window, WindowOptions,
+        gpui, point, px, AnyWindowHandle, AppContext as _, Context, Entity, Focusable as _, Modifiers, MouseButton,
+        TestAppContext, VisualTestContext, Window, WindowOptions,
     };
 
     use super::super::{attach, navigate, Hush};
@@ -643,6 +644,30 @@ mod window_tests {
             hush.read_with(cx, |app, _| app.selected.clone()).as_deref(),
             Some("g:01")
         );
+    }
+
+    #[gpui::test]
+    fn return_closes_the_panel_as_done_does(cx: &mut TestAppContext) {
+        let (window, hush) = open(Demo::GroupInfo, cx);
+        cx.simulate_keystrokes(window, "enter");
+        assert!(hush.read_with(cx, |app, _| app.group.is_none()));
+    }
+
+    #[gpui::test]
+    fn the_groups_name_can_be_selected_and_copied(cx: &mut TestAppContext) {
+        let (window, _) = open(Demo::GroupInfo, cx);
+        let mut cx = VisualTestContext::from_window(window, cx);
+        let name = cx.debug_bounds("group-title").expect("the name is drawn");
+        let (from, to) = (
+            name.origin + point(px(1.), px(4.)),
+            name.top_right() + point(px(-1.), px(4.)),
+        );
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        cx.simulate_keystrokes("secondary-c");
+        let copied = cx.read_from_clipboard().and_then(|c| c.text());
+        assert_eq!(copied.as_deref(), Some("Family"));
     }
 
     #[gpui::test]

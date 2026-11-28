@@ -1,6 +1,7 @@
 //! What Group Info draws: the Mac app's sheet (`GroupInfo.swift`) over the window, and the sheets
 //! over it.
 
+use gpui_kit::base::SelectableText;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, Textarea};
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
@@ -89,7 +90,8 @@ impl Hush {
                 .border_1()
                 .border_color(p.separator)
                 .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
-                    if e.keystroke.key == "escape" {
+                    // Done is the default button (an open menu's Enter picks its item instead)
+                    if let "escape" | "enter" = e.keystroke.key.as_str() {
                         this.close_group_info(window, cx);
                     }
                 }))
@@ -123,14 +125,14 @@ impl Hush {
                     .min_w_0()
                     .gap(px(4.))
                     .child(
-                        label("group-title", Role::Heading, title.to_string())
+                        selectable("group-title", Role::Heading, title.to_string())
                             .aria_level(1)
                             .text_size(px(17.))
                             .font_weight(FontWeight::SEMIBOLD),
                     )
                     .when(!info.description.is_empty(), |this| {
                         this.child(
-                            label("group-description", Role::Label, info.description.clone())
+                            selectable("group-description", Role::Label, info.description.clone())
                                 .text_size(px(12.))
                                 .text_color(p.secondary),
                         )
@@ -370,13 +372,7 @@ impl Hush {
     fn person(&self, id: impl Into<ElementId>, aci: &str, admin: bool, p: Palette) -> Stateful<Div> {
         let name = self.name(aci);
         let chat = format!("c:{aci}");
-        // a blocked chat's or a request's picture isn't shown (a stranger chose it)
-        let picture = self
-            .chats
-            .iter()
-            .find(|c| c.id == chat && !c.blocked && !c.message_request)
-            .and_then(|c| c.avatar.as_deref())
-            .and_then(|path| self.picture(path));
+        let picture = self.person_picture(aci);
         h_flex()
             .id(id)
             .role(Role::ListItem)
@@ -462,6 +458,17 @@ impl Hush {
                 .focus_trap("group-sheet", &g.sheet_focus),
         )
     }
+}
+
+/// A `label` whose words can be selected and copied, as the Mac app's group name and description.
+fn selectable(id: &'static str, role: Role, text: String) -> Stateful<Div> {
+    let text = SharedString::from(text);
+    div()
+        .id(id)
+        .debug_selector(|| id.into())
+        .role(role)
+        .aria_label(text.clone())
+        .child(SelectableText::new(id, text))
 }
 
 /// A section's title.
