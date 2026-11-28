@@ -582,8 +582,8 @@ impl Hush {
         .detach();
     }
 
-    /// Starts over with a fresh core, all that showed forgotten but the Core Log and the tray icon
-    /// (`AppStore.restart`); the key and the notifications shown go with the data they belong to,
+    /// Starts over with a fresh core, all that showed forgotten but the Core Log, the tray icon and
+    /// the window's layout (`AppStore.restart`); the key and the notifications shown go with the data they belong to,
     /// unless relinking or a restore kept that.
     pub(super) fn restart(&mut self, forget_key: bool, window: &mut Window, cx: &mut Context<Self>) {
         // the old core is stopped: quitting has nothing of it to wait for
@@ -593,7 +593,10 @@ impl Hush {
         let notifications = self.start_over(forget_key, cx);
         let systray = std::mem::take(&mut self.systray);
         let core_log = std::mem::take(&mut self.core_log);
+        let layout = std::mem::take(&mut self.layout);
         *self = Self::window(window, cx);
+        // the sidebar as left, as the Mac app's split view isn't the store's
+        self.layout = layout;
         self.notifications = notifications;
         // the errors that led here stay in the Core Log, as in the Mac app
         self.core_log = core_log;

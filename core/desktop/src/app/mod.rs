@@ -342,8 +342,10 @@ impl Hush {
             cx.defer_in(window, |_, window, _| window.refresh());
         })
         .detach();
-        // its size and place, kept for the next launch
+        // its size and place, kept for the next launch; a move to another display can come after
+        // the move itself
         cx.observe_window_bounds(window, Self::window_moved).detach();
+        cx.observe_window_display(window, Self::window_moved).detach();
         // the active window stays active under a locked screen: being seen is a separate test
         cx.observe_window_visibility(window, |this, _, window, cx| {
             this.window_visible = window.is_visible();

@@ -1,6 +1,6 @@
 //! The sidebar's width and whether it shows, and the window's size and place: kept between
-//! launches, as the Mac app's split view and window are (`ContentView.swift`), in small files of
-//! their own in the data folder (as Settings' choices).
+//! launches, as the Mac app's window and split view are (by macOS; the widths are
+//! `ContentView.swift`'s), in small files of their own in the data folder (as Settings' choices).
 
 use std::path::Path;
 use std::rc::Rc;
@@ -23,12 +23,14 @@ const NARROWEST: f32 = 300.;
 pub(super) const WIDEST: f32 = 460.;
 /// Its space from the window's edges: macOS 26's sidebar floats inside the window.
 pub(super) const INSET: f32 = 8.;
-/// macOS: where the window's buttons end (`main.rs` puts the first 22 in), and the sidebar's
-/// button after them, as in the Mac app's split view.
+/// macOS: where the sidebar's button starts, after the window's buttons (`main.rs` puts the first
+/// 22 in), as in the Mac app's split view.
+/// shortcut: 86 is reckoned, not measured (snapshots don't draw the window's buttons); measure them
+/// on macOS 26 if the button crowds them.
 pub(super) const WINDOW_BUTTONS: f32 = 86.;
 /// A drag or a window being moved changes them many times a second: written once still this long.
-/// shortcut: a change in the last moment before quitting isn't kept; write it in `stop` too if
-/// that's missed.
+/// shortcut: a change in the last moment before quitting may be lost (with no core open Hush quits
+/// at once); write it in `stop` too if that's missed.
 const KEEP_AFTER: Duration = Duration::from_millis(300);
 const SIDEBAR_FILE: &str = "sidebar";
 const WINDOW_FILE: &str = "window";
@@ -75,14 +77,19 @@ impl Default for Sidebar {
 impl Sidebar {
     /// "320", or "320 hidden"; one not kept, or not read, is the default.
     pub(super) fn read(folder: &Path) -> Self {
-        let kept = read(folder, SIDEBAR_FILE).unwrap_or_default();
+        let Some(kept) = read(folder, SIDEBAR_FILE) else {
+            return Self::default();
+        };
         let mut words = kept.split_whitespace();
         match words.next().and_then(number) {
             Some(width) => Self {
                 width: width.clamp(NARROWEST, WIDEST),
                 hidden: words.next() == Some("hidden"),
             },
-            None => Self::default(),
+            None => {
+                tracing::warn!(file = SIDEBAR_FILE, "the sidebar kept isn't one known");
+                Self::default()
+            }
         }
     }
 
@@ -109,8 +116,11 @@ fn number(word: &str) -> Option<f32> {
 }
 
 /// The window file: the display it was on, maximized or full screen or not, and its bounds there
-/// (the size it goes back to from those), in GPUI's terms (the display's own on macOS, the
-/// desktop's elsewhere).
+/// (the size it goes back to from those), in GPUI's terms: the display's own on macOS, the
+/// desktop's on Windows and X11.
+/// shortcut: Wayland tells no window its place, so there x and y are the ones first asked for and
+/// only a window on the first display comes back at its size; keep the size alone there if that's
+/// missed.
 fn window_line(display: &str, bounds: WindowBounds) -> String {
     let (state, b) = match bounds {
         WindowBounds::Windowed(b) => ("windowed", b),
@@ -184,8 +194,7 @@ impl Hush {
     pub(super) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         let hidden = !self.layout.sidebar.hidden;
         self.layout.sidebar.hidden = hidden;
-        // once the menu that asked has closed
-        cx.defer(move |cx| cx.set_menus(crate::menus(hidden)));
+        cx.set_menus(crate::menus(hidden));
         self.keep_layout(cx);
         cx.notify();
     }
@@ -214,10 +223,13 @@ impl Hush {
 
     /// The window moved or changed size: its place is kept, on the display it's on.
     pub(super) fn window_moved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(display) = window.display(cx).and_then(|d| d.uuid().ok()) else {
+        let Some(display) = window.display(cx) else { return };
+        // as `placed` asks; not where Windows parks a minimized window, closed there (`running`)
+        let shown = display.bounds().contains(&window.bounds().center());
+        let Some(uuid) = display.uuid().ok().filter(|_| shown) else {
             return;
         };
-        self.layout.window = Some(window_line(&display.to_string(), window.window_bounds()));
+        self.layout.window = Some(window_line(&uuid.to_string(), window.window_bounds()));
         self.keep_layout(cx);
     }
 
@@ -241,7 +253,8 @@ impl Hush {
     }
 
     /// The sidebar's button (the Mac app's split view's): on macOS in the sidebar by the window's
-    /// buttons, else at the start of the chat's toolbar; there while it's hidden.
+    /// buttons, or at the start of the chat's toolbar while the sidebar is hidden; elsewhere always
+    /// at the start of the chat's toolbar.
     pub(super) fn render_sidebar_button(&self, p: Palette, cx: &mut Context<Self>) -> Button {
         let said = if self.layout.sidebar.hidden {
             "Show Sidebar"
@@ -288,6 +301,7 @@ mod tests {
         assert_eq!(kept("380 hidden"), sidebar(380., true));
         assert_eq!(kept("380"), sidebar(380., false));
         assert_eq!(kept("900"), sidebar(460., false), "no wider than the Mac app's");
+        assert_eq!(kept("100"), sidebar(300., false), "nor narrower");
         assert_eq!(kept("NaN hidden"), Sidebar::default());
         assert_eq!(kept("wide"), Sidebar::default());
         assert_eq!(sidebar(340.4, true).line(), "340 hidden");
@@ -311,13 +325,23 @@ mod window_tests {
     use crate::Demo;
 
     fn open(screen: Demo, cx: &mut TestAppContext) -> (VisualTestContext, gpui_kit::Entity<Hush>) {
+        open_at(screen, None, cx)
+    }
+
+    fn open_at(
+        screen: Demo,
+        bounds: Option<WindowBounds>,
+        cx: &mut TestAppContext,
+    ) -> (VisualTestContext, gpui_kit::Entity<Hush>) {
         let (window, hush) = cx.update(|cx| {
             gpui_kit::init(cx);
             cx.bind_keys(crate::key_bindings());
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| Hush::demo(screen, window, cx))
-            })
-            .expect("the window opens")
+            let options = WindowOptions {
+                window_bounds: bounds,
+                ..Default::default()
+            };
+            gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Hush::demo(screen, window, cx)))
+                .expect("the window opens")
         });
         let cx = VisualTestContext::from_window(window, cx);
         cx.run_until_parked();
@@ -416,17 +440,48 @@ mod window_tests {
     }
 
     #[gpui::test]
-    fn the_sidebar_and_the_window_are_kept_once_still(cx: &mut TestAppContext) {
-        let folder = std::env::temp_dir().join(format!("hush-desktop-layout-{}", std::process::id()));
+    fn starting_over_keeps_the_sidebar_as_left(cx: &mut TestAppContext) {
+        let (mut cx, hush) = open(Demo::Chat, cx);
+        cx.dispatch_action(ToggleSidebar);
+        cx.update(|window, cx| hush.update(cx, |app, cx| app.restart(false, window, cx)));
+        // relinking or a restore: the View menu still says Show Sidebar
+        assert!(hush.read_with(&cx, |app, _| app.sidebar_hidden()));
+    }
+
+    /// A data folder of the test's own for what's kept.
+    fn home(name: &str, cx: &mut VisualTestContext) -> std::path::PathBuf {
+        let folder = std::env::temp_dir().join(format!("hush-desktop-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
-        let (mut cx, _) = open(Demo::Chat, cx);
+        let set = folder.clone();
         cx.update(|_, cx| {
             cx.set_global(Home {
-                folder: folder.clone(),
+                folder: set,
                 key: || Err("no key in tests".into()),
                 forget_key: || Ok(()),
             })
         });
+        folder
+    }
+
+    #[gpui::test]
+    fn a_window_out_of_sight_keeps_its_last_place(cx: &mut TestAppContext) {
+        // where Windows parks a minimized window, as closing it does there (`running::hide`)
+        let parked = Bounds::new(point(px(-32000.), px(-32000.)), size(px(1000.), px(720.)));
+        let (mut cx, _) = open_at(Demo::Chat, Some(WindowBounds::Windowed(parked)), cx);
+        let folder = home("parked", &mut cx);
+        cx.simulate_resize(size(px(1100.), px(800.)));
+        cx.executor().advance_clock(KEEP_AFTER + Duration::from_millis(1));
+        cx.run_until_parked();
+        assert!(
+            !folder.join(WINDOW_FILE).exists(),
+            "the place it was maximized at stays"
+        );
+    }
+
+    #[gpui::test]
+    fn the_sidebar_and_the_window_are_kept_once_still(cx: &mut TestAppContext) {
+        let (mut cx, _) = open(Demo::Chat, cx);
+        let folder = home("layout", &mut cx);
         cx.dispatch_action(ToggleSidebar);
         cx.simulate_resize(size(px(1100.), px(800.)));
         cx.run_until_parked();
@@ -446,8 +501,12 @@ mod window_tests {
         assert_eq!(bounds.get_bounds().size, size(px(1100.), px(800.)));
         let uuid = displays[0].uuid().unwrap().to_string();
         let at = |x: f32, y: f32| Bounds::new(point(px(x), px(y)), size(px(1000.), px(720.)));
-        let full = WindowBounds::Fullscreen(at(40., 40.));
-        assert_eq!(placed(&window_line(&uuid, full), &displays), Some((display, full)));
+        for state in [
+            WindowBounds::Fullscreen(at(40., 40.)),
+            WindowBounds::Maximized(at(40., 40.)),
+        ] {
+            assert_eq!(placed(&window_line(&uuid, state), &displays), Some((display, state)));
+        }
         let gone = window_line(
             "6c0e6a1e-0000-4000-8000-000000000000",
             WindowBounds::Windowed(at(40., 40.)),
