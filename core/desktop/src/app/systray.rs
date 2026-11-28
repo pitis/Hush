@@ -1,7 +1,7 @@
 //! The tray icon, in the menu bar on macOS (the Mac app's `MenuBarItem`): the unread count, and a
 //! menu to open the window, jump to a chat with unread messages, or quit; Settings takes it down.
 //! On macOS a click opens the menu; elsewhere a left click opens the window and a right click the
-//! menu. The count is the Dock's (`notifications`); the window still quits Hush when closed.
+//! menu. The count is the Dock's (`notifications`). It stays with the window closed (`running`).
 
 use futures::channel::mpsc::unbounded;
 use futures::StreamExt;
@@ -177,8 +177,7 @@ impl Hush {
         match id {
             QUIT => super::quit(cx),
             _ => {
-                cx.activate(true);
-                window.activate_window();
+                super::running::show(window, cx);
                 let chat = id
                     .strip_prefix(CHAT)
                     .filter(|id| self.chats.iter().any(|c| c.id == *id));

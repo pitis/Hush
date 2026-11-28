@@ -2,6 +2,7 @@
 //! app's rules (`AppStore.swift`); where this one is simpler, a `shortcut:` comment says so.
 
 use std::collections::{HashMap, HashSet};
+use std::future::Future;
 use std::hash::Hash;
 use std::ops::Range;
 use std::path::PathBuf;
@@ -39,6 +40,7 @@ mod options;
 mod paging;
 mod polls;
 mod previews;
+pub mod running;
 mod safety;
 pub mod search;
 pub mod settings;
@@ -227,21 +229,35 @@ struct Home {
 
 impl Global for Home {}
 
-/// The open core and the draft writes on their way, for `quit`.
+/// The open core and the draft writes on their way, for `stop`; while it's set, closing the window
+/// only puts it out of sight (`running`).
 struct Core(Arc<Client>, drafts::Writer);
 
 impl Global for Core {}
 
-/// Quits once the drafts typed are written and the core has stopped (a few seconds at most): it
-/// first handles what it has already received, which the server counts as delivered and never
-/// sends again.
+/// Quits once `stop` is done.
 pub fn quit(cx: &mut App) {
-    let Some(Core(client, drafts)) = cx.try_global::<Core>() else {
-        return cx.quit();
-    };
-    let (client, written) = (client.clone(), drafts.finish());
-    let folder = cx.try_global::<Home>().map(|home| home.folder.clone());
+    let stopped = stop(cx);
     cx.spawn(async move |cx| {
+        stopped.await;
+        cx.update(|cx| cx.quit());
+    })
+    .detach();
+}
+
+/// Writes the drafts typed, then stops the core (a few seconds at most): it first handles what it
+/// has already received, which the server counts as delivered and never sends again. Run again
+/// once stopped (GPUI's quit after `quit`), it ends at once.
+fn stop(cx: &App) -> impl Future<Output = ()> {
+    let core = cx
+        .try_global::<Core>()
+        .map(|Core(client, drafts)| (client.clone(), drafts.finish()));
+    let folder = cx.try_global::<Home>().map(|home| home.folder.clone());
+    async move {
+        let Some((client, written)) = core else { return };
+        if let Some(folder) = &folder {
+            running::forget(folder);
+        }
         // the last thing typed is kept
         written.await;
         Compat::new(client.stop()).await;
@@ -250,9 +266,7 @@ pub fn quit(cx: &mut App) {
             files::clear_open_copies(&folder);
             attach::clear_pasted(&folder);
         }
-        cx.update(|cx| cx.quit());
-    })
-    .detach();
+    }
 }
 
 struct Listener(UnboundedSender<CoreEvent>);
@@ -272,19 +286,27 @@ fn open(home: &Home, events: UnboundedSender<CoreEvent>) -> Result<(Arc<Client>,
         .ok_or("the data folder's path isn't valid text")?
         .to_owned();
     let key = (home.key)()?;
-    let client =
-        Client::open(dir, key, Arc::new(Listener(events))).map_err(|e| format!("couldn't open the data: {e}"))?;
+    let client = Client::open(dir, key, Arc::new(Listener(events))).map_err(|e| match e {
+        // another Hush has it, one this launch couldn't reach (`running`)
+        CoreError::AlreadyOpen => "Hush is already running.".to_owned(),
+        e => format!("couldn't open the data: {e}"),
+    })?;
     // only now: a second copy of Hush, refused the folder, mustn't clear the running one's
     files::clear_open_copies(&data_dir);
     attach::clear_pasted(&data_dir);
     Ok((client, data_dir))
 }
 
+/// This computer's data folder: the real app's only (tests have folders of their own).
+pub fn folder() -> Option<PathBuf> {
+    dirs::data_local_dir().map(|dir| dir.join(DATA_FOLDER))
+}
+
 impl Hush {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        if let Some(dir) = dirs::data_local_dir() {
+        if let Some(folder) = folder() {
             cx.set_global(Home {
-                folder: dir.join(DATA_FOLDER),
+                folder,
                 key: key::db_key,
                 forget_key: key::forget,
             });

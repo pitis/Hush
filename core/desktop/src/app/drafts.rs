@@ -59,7 +59,7 @@ impl Drafts {
     }
 }
 
-/// The draft writes on their way, for `quit`.
+/// The draft writes on their way, for `stop`.
 pub(super) struct Writer {
     queue: UnboundedSender<Change>,
     done: Shared<Task<()>>,
@@ -80,8 +80,9 @@ impl Hush {
     pub(super) fn load_drafts(&mut self, client: Arc<Client>, cx: &mut Context<Self>) -> Writer {
         let (queue, queued) = unbounded();
         let writes = queue.clone();
-        let done = cx.spawn(async move |this, cx| {
-            let stored = Compat::new(client.drafts()).await;
+        let reading = client.clone();
+        cx.spawn(async move |this, cx| {
+            let stored = Compat::new(reading.drafts()).await;
             let _ = this.update(cx, |app, cx| {
                 match stored {
                     Ok(stored) => app.drafts.loaded(stored, writes),
@@ -95,16 +96,28 @@ impl Hush {
                 }
                 cx.notify();
             });
+        })
+        .detach();
+        let (failures, mut failed) = unbounded::<CoreError>();
+        // off the main thread, which quitting from the Dock or at logout blocks while it waits
+        let done = cx.background_spawn(async move {
             write(&client, queued, |e| {
+                // here: the main thread may be blocked for good (quitting from the Dock)
                 tracing::warn!(error = %e, "a draft couldn't be kept");
+                let _ = failures.unbounded_send(e);
+            })
+            .await
+        });
+        cx.spawn(async move |this, cx| {
+            while let Some(e) = failed.next().await {
                 // the window may be gone (quitting): the writes go on
                 let _ = this.update(cx, |app, cx| {
                     app.error = Some(format!("Couldn't keep the draft: {}", describe(&e)));
                     cx.notify();
                 });
-            })
-            .await;
-        });
+            }
+        })
+        .detach();
         Writer {
             queue,
             done: done.shared(),
