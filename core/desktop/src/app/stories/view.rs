@@ -8,7 +8,8 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use sig_core::projection::{Attachment, AttachmentState, Story, StoryText};
 
-use super::{step, unseen_count, Group};
+use super::{step, unseen_count, Group, Quote};
+use crate::app::actions::view::quote_box;
 use crate::app::files::{self, Look};
 use crate::app::previews::https;
 use crate::app::view::{avatar, icon, label, modal};
@@ -57,6 +58,7 @@ impl Hush {
             .h_full()
             .py(px(8.))
             .overflow_y_scroll()
+            .track_scroll(&v.scroll)
             .children(rows);
         let story = self.current_story();
         let can = |by| step(&groups, v.chat.as_deref(), v.index, by).is_some();
@@ -143,6 +145,8 @@ impl Hush {
                         "escape" => this.close_stories(window, cx),
                         "left" => this.step_story(-1, cx),
                         "right" => this.step_story(1, cx),
+                        "up" => this.step_story_chat(-1, cx),
+                        "down" => this.step_story_chat(1, cx),
                         _ => {}
                     }),
                 )
@@ -351,6 +355,33 @@ impl Hush {
             .on_click(cx.listener(move |this, _, _, cx| this.open_file_of(chat.clone(), &file, cx)))
             .into_any_element()
     }
+}
+
+/// A reply's or reaction's story above its text, as a quote: the header, and while the story lasts
+/// its picture, if a photo, and what it says.
+pub(in crate::app) fn quote(q: &Quote) -> Div {
+    let shown = q.text.clone().map(|text| {
+        let picture = q.picture.clone().map(|picture| match picture {
+            Some(picture) => img(picture)
+                .size(px(32.))
+                .flex_none()
+                .rounded(px(4.))
+                .object_fit(ObjectFit::Cover)
+                .into_any_element(),
+            // decoding
+            None => div()
+                .size(px(32.))
+                .flex_none()
+                .rounded(px(4.))
+                .bg(black().opacity(0.25))
+                .into_any_element(),
+        });
+        h_flex()
+            .gap(px(6.))
+            .children(picture)
+            .child(div().min_w_0().child(text))
+    });
+    quote_box(q.header.clone(), shown)
 }
 
 /// A text or video story's frame: 9:16, as tall as it can be, its corners round.

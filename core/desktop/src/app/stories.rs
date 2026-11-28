@@ -5,11 +5,13 @@
 
 use std::cmp::Reverse;
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use async_compat::Compat;
 use gpui_kit::*;
-use sig_core::projection::{AttachmentState, MessageKey, Story};
+use sig_core::projection::{AttachmentState, Message, MessageKey, MessageKind, Story};
 
+use super::files::{self, Look};
 use super::Hush;
 
 pub(super) mod view;
@@ -49,6 +51,8 @@ pub(super) struct Viewer {
     shown: Option<Key>,
     /// The keys go to it; Tab stays inside.
     focus: FocusHandle,
+    /// The chats' list: ↑/↓ keep the one picked in sight.
+    scroll: ScrollHandle,
 }
 
 /// One chat's stories, oldest first.
@@ -69,6 +73,42 @@ impl Group<'_> {
 
     fn ours(&self, me: Option<&str>) -> bool {
         self.stories.iter().any(|s| Some(s.author.as_str()) == me)
+    }
+}
+
+/// What a reply or reaction to a story shows of it, above its text (`MessageRow`'s story header).
+pub(super) struct Quote {
+    pub header: String,
+    /// What the story says, while it lasts (a day); after, the header alone.
+    pub text: Option<String>,
+    /// A photo story's picture once it's here (`Some(None)` while it's decoded).
+    pub picture: Option<Option<Arc<RenderImage>>>,
+}
+
+/// The header of a reply or reaction to a story, as Signal's apps word it (None for any other
+/// message): in a 1:1 chat theirs answer our story, and ours theirs (`Placeholder.storyHeader`).
+fn quote_header(m: &Message) -> Option<String> {
+    m.story.as_ref()?;
+    let emoji = match &m.kind {
+        MessageKind::StoryReaction { emoji } => Some(emoji),
+        _ => None,
+    };
+    Some(match (m.is_outgoing, emoji) {
+        (false, None) => "Replied to your story".into(),
+        (false, Some(e)) => format!("Reacted {e} to your story"),
+        (true, None) => "You replied to their story".into(),
+        (true, Some(e)) => format!("You reacted {e} to their story"),
+    })
+}
+
+/// What a story a reply answers says: its words (else its link), or what its file is
+/// ("📷 Photo") (`Placeholder.storyText`).
+fn quote_text(s: &Story) -> String {
+    match (&s.text, &s.file) {
+        (Some(t), _) if !t.text.is_empty() => t.text.clone(),
+        (Some(t), _) => t.link.clone().unwrap_or_else(|| "Story".into()),
+        (None, Some(f)) => crate::text::describe(&files::summary(f), ""),
+        (None, None) => "Story".into(),
     }
 }
 
@@ -169,6 +209,10 @@ impl Hush {
     fn set_stories(&mut self, list: Vec<Story>, cx: &mut Context<Self>) {
         let gone = left(&self.stories.list, &list);
         self.drop_story_copies(&gone);
+        // a story the open chat answers came, went or changed: its rows' heights may have too
+        if self.stories.list != list && self.messages.iter().any(|m| m.story.is_some()) {
+            self.timeline.update(cx, |t, cx| t.remeasure(cx));
+        }
         let me = self.own_aci.clone();
         let Stories {
             list: shown, viewer, ..
@@ -197,6 +241,31 @@ impl Hush {
         }
     }
 
+    /// What `m`'s row shows of the story it answers; None for any other message, or one deleted.
+    pub(super) fn story_quote(&self, m: &Message) -> Option<Quote> {
+        let header = quote_header(m).filter(|_| !m.deleted)?;
+        let story = self.answered(m);
+        let photo = story.and_then(|s| s.file.as_ref());
+        let photo = photo.filter(|f| files::is_image(f) && files::ready_path(f).is_some());
+        let picture = photo.and_then(|f| match self.files.look(f) {
+            Look::Picture(p) => Some(p),
+            // it didn't decode
+            _ => None,
+        });
+        Some(Quote {
+            header,
+            text: story.map(quote_text),
+            picture,
+        })
+    }
+
+    /// The story `m` replies or reacts to, while it lasts (a day; `AppStore.story(for:)`).
+    pub(super) fn answered(&self, m: &Message) -> Option<&Story> {
+        let k = m.story.as_ref()?;
+        let mut list = self.stories.list.iter();
+        list.find(|s| s.author == k.author && s.sent_at == k.sent_at)
+    }
+
     /// The Stories button: the window over the chats, on the first chat's first story.
     pub(super) fn open_stories(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let over = self.dialog.is_some() || self.group.is_some() || self.settings_open() || self.view_once.showing();
@@ -216,6 +285,7 @@ impl Hush {
             index: 0,
             shown: None,
             focus,
+            scroll: ScrollHandle::new(),
         });
         self.story_shown(cx);
         cx.notify();
@@ -254,6 +324,19 @@ impl Hush {
         }
         self.story_shown(cx);
         cx.notify();
+    }
+
+    /// ↑/↓: the chat above or below in the list, on its first story (the Mac's list moves so).
+    fn step_story_chat(&mut self, by: isize, cx: &mut Context<Self>) {
+        let Some(v) = &self.stories.viewer else { return };
+        let groups = self.story_groups();
+        let at = groups.iter().position(|g| Some(g.chat) == v.chat.as_deref());
+        let Some(ix) = at.and_then(|i| i.checked_add_signed(by)).filter(|&i| i < groups.len()) else {
+            return;
+        };
+        let chat = groups[ix].chat.to_owned();
+        v.scroll.scroll_to_item(ix);
+        self.show_story_chat(chat, cx);
     }
 
     /// The viewer's chats, in its order.
@@ -319,18 +402,29 @@ impl Hush {
     pub(super) fn demo_stories(&mut self, steps: usize, window: &mut Window, cx: &mut Context<Self>) {
         let (list, photo) = crate::demo::stories();
         self.stories.list = list;
-        self.files = super::files::Files::demo(vec![photo]);
+        self.files = files::Files::demo(vec![photo]);
         self.open_stories(window, cx);
         for _ in 0..steps {
             self.step_story(1, cx);
         }
     }
+
+    /// `--snapshot`'s replies and reactions to the stories, in Ana's chat.
+    pub(super) fn demo_story_replies(&mut self, cx: &mut Context<Self>) {
+        let (list, photo) = crate::demo::stories();
+        let replies = crate::demo::story_replies(&list);
+        self.stories.list = list;
+        self.files = files::Files::demo(vec![photo]);
+        self.set_messages(replies, cx);
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{groups, kept, left, ordered, step, unseen_count, Group};
-    use sig_core::projection::{Story, StoryText};
+    use super::{groups, kept, left, ordered, quote_header, quote_text, step, unseen_count, Group};
+    use sig_core::projection::{
+        Attachment, AttachmentState, Message, MessageKey, MessageKind, MessageStatus, Story, StoryText,
+    };
 
     const ME: &str = "me";
 
@@ -366,6 +460,76 @@ mod tests {
             story("c:ana", "ana", 15, true),
             story("c:me", ME, 5, false),
         ]
+    }
+
+    /// A reply (or with `emoji`, a reaction) to Ana's story, ours if `outgoing`.
+    fn answer(outgoing: bool, emoji: Option<&str>) -> Message {
+        Message {
+            conversation_id: "c:ana".into(),
+            author: if outgoing { ME } else { "ana" }.into(),
+            sent_at: 50,
+            received_at: 50,
+            body: None,
+            ranges: vec![],
+            is_outgoing: outgoing,
+            status: MessageStatus::Read,
+            edited: false,
+            deleted: false,
+            quote: None,
+            kind: emoji.map_or(MessageKind::Normal, |e| MessageKind::StoryReaction { emoji: e.into() }),
+            expires_in: 0,
+            expires_at: None,
+            story: Some(MessageKey {
+                author: "ana".into(),
+                sent_at: 30,
+            }),
+        }
+    }
+
+    #[test]
+    fn a_reply_or_reaction_to_a_story_says_whose_story_it_answers() {
+        let header = |outgoing, emoji| quote_header(&answer(outgoing, emoji));
+        assert_eq!(header(false, None).as_deref(), Some("Replied to your story"));
+        assert_eq!(header(false, Some("❤️")).as_deref(), Some("Reacted ❤️ to your story"));
+        assert_eq!(header(true, None).as_deref(), Some("You replied to their story"));
+        assert_eq!(
+            header(true, Some("🔥")).as_deref(),
+            Some("You reacted 🔥 to their story")
+        );
+        let mut plain = answer(false, None);
+        plain.story = None;
+        assert_eq!(quote_header(&plain), None, "it answers no story");
+    }
+
+    #[test]
+    fn a_story_is_quoted_by_its_words_else_its_link_else_what_its_file_is() {
+        let mut s = story("c:ana", "ana", 30, false);
+        assert_eq!(quote_text(&s), "hi");
+        let words = s.text.as_mut().unwrap();
+        words.text = String::new();
+        words.link = Some("https://dulce.example".into());
+        assert_eq!(quote_text(&s), "https://dulce.example");
+        s.text.as_mut().unwrap().link = None;
+        assert_eq!(quote_text(&s), "Story");
+        s.text = None;
+        assert_eq!(quote_text(&s), "Story", "neither words nor a file");
+        s.file = Some(Attachment {
+            id: 1,
+            message: MessageKey {
+                author: "ana".into(),
+                sent_at: 30,
+            },
+            content_type: "video/mp4".into(),
+            file_name: Some("Beach.mp4".into()),
+            size: 1,
+            width: None,
+            height: None,
+            is_voice_note: false,
+            path: None,
+            state: AttachmentState::Pending,
+            available: true,
+        });
+        assert_eq!(quote_text(&s), "🎥 Video");
     }
 
     #[test]
@@ -461,11 +625,15 @@ mod window_tests {
     use sig_core::projection::{Attachment, AttachmentState};
 
     fn open(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Hush>) {
+        open_on(Demo::Stories(0), cx)
+    }
+
+    fn open_on(screen: Demo, cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Hush>) {
         let opened = cx.update(|cx| {
             gpui_kit::init(cx);
             cx.bind_keys(crate::key_bindings());
             let (window, hush) = gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| Hush::demo(Demo::Stories(0), window, cx))
+                cx.new(|cx| Hush::demo(screen, window, cx))
             })
             .expect("the window opens");
             navigate::shortcuts(window, hush.downgrade(), cx);
@@ -716,6 +884,82 @@ mod window_tests {
             })
             .unwrap();
         assert!(!composer);
+    }
+
+    #[gpui::test]
+    fn up_and_down_pick_the_chat_above_or_below_on_its_first_story(cx: &mut TestAppContext) {
+        let (window, hush) = open(cx);
+        let at = |hush: &Entity<Hush>, cx: &mut TestAppContext| {
+            let v = hush.read_with(cx, |app, _| {
+                app.stories.viewer.as_ref().map(|v| (v.chat.clone(), v.index))
+            });
+            v.and_then(|(chat, index)| Some((chat?, index)))
+        };
+        let ana = format!("c:{ANA}");
+        // on Ana's second story, the chat below: Family's first
+        cx.simulate_keystrokes(window, "right right");
+        assert_eq!(at(&hush, cx), Some((ana.clone(), 1)));
+        cx.simulate_keystrokes(window, "down");
+        assert_eq!(at(&hush, cx), Some(("g:01".into(), 0)));
+        cx.simulate_keystrokes(window, "up");
+        assert_eq!(at(&hush, cx), Some((ana, 0)), "its first, not the one left");
+        // the ends hold
+        cx.simulate_keystrokes(window, "up up");
+        assert_eq!(at(&hush, cx), Some((format!("c:{}", crate::demo::ME), 0)));
+        cx.simulate_keystrokes(window, "down down down down");
+        assert_eq!(at(&hush, cx), Some((format!("c:{BOGDAN}"), 0)));
+    }
+
+    #[gpui::test]
+    fn replies_and_reactions_show_the_story_they_answer_while_it_lasts(cx: &mut TestAppContext) {
+        let (_, hush) = open_on(Demo::StoryReplies, cx);
+        let rows = |hush: &Entity<Hush>, cx: &mut TestAppContext| {
+            hush.read_with(cx, |app, _| {
+                let ana = app.chats.iter().find(|c| c.id == format!("c:{ANA}")).unwrap();
+                let now = chrono::Local::now();
+                (0..4).map(|i| app.row(ana, i, now).expect("a row")).collect::<Vec<_>>()
+            })
+        };
+        let shown = rows(&hush, cx);
+        let quote = |i: usize| shown[i].story.as_ref().map(|q| (q.header.as_str(), q.text.as_deref()));
+        assert_eq!(quote(0), Some(("Replied to your story", Some("Sunday dinner prep"))));
+        assert_eq!(shown[0].text, "Save me a plate!");
+        assert_eq!(quote(1), Some(("You replied to their story", Some("📷 Photo"))));
+        let picture = |i: usize| shown[i].story.as_ref().map(|q| q.picture.as_ref().map(Option::is_some));
+        assert_eq!(picture(1), Some(Some(true)), "the photo's picture");
+        assert_eq!(picture(0), Some(None), "words have none");
+        // a reaction's bubble is only the header, which is read out
+        let hearts = Some(("You reacted ❤️ to their story", Some("The terrace is open again")));
+        assert_eq!(quote(2), hearts);
+        assert!(shown[2].text.is_empty(), "{}", shown[2].text);
+        assert!(
+            shown[2].label.contains("You reacted ❤️ to their story"),
+            "{}",
+            shown[2].label
+        );
+        // its story gone: the header alone
+        assert_eq!(quote(3), Some(("Reacted 🔥 to your story", None)));
+
+        // Ana's words expire: the reaction to them keeps its header
+        hush.update(cx, |app, cx| {
+            let list = app.stories.list.iter().filter(|s| s.author != ANA || s.text.is_none());
+            let list = list.cloned().collect();
+            app.set_stories(list, cx);
+        });
+        let shown = rows(&hush, cx);
+        let header = shown[2].story.as_ref().map(|q| (q.header.as_str(), q.text.is_some()));
+        assert_eq!(header, Some(("You reacted ❤️ to their story", false)));
+
+        // deleted: no header, as no quote
+        hush.update(cx, |app, cx| {
+            let mut page = app.messages.clone();
+            page[0].deleted = true;
+            page[0].body = None;
+            app.set_messages(page, cx);
+        });
+        let shown = rows(&hush, cx);
+        assert!(shown[0].story.is_none());
+        assert_eq!(shown[0].text, "This message was deleted");
     }
 
     #[gpui::test]

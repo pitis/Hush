@@ -284,21 +284,25 @@ fn picker(row: &Rc<RowActions>, act: &ActionCx, popover: Entity<PopoverState>, p
 /// `behind`: the bubble's colour.
 pub(in crate::app) fn quote(row: &RowActions, act: &ActionCx, p: Palette, behind: Hsla) -> Option<Div> {
     let (header, text, runs) = row.quote.clone()?;
-    Some(
-        v_flex()
-            .w_full()
-            .gap(px(1.))
-            .p(px(8.))
-            .rounded(px(10.))
-            .bg(black().opacity(0.18))
-            .child(div().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).child(header))
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .line_clamp(2)
-                    .child(covered(text, &runs, act, p, behind)),
-            ),
-    )
+    Some(quote_box(header, Some(covered(text, &runs, act, p, behind))))
+}
+
+/// A quote's box (a reply's, a story's): its header, and under it what it quotes, if anything, in
+/// two lines at most (`MessageRow.quoteBox`).
+pub(in crate::app) fn quote_box(header: impl Into<SharedString>, quoted: Option<impl IntoElement>) -> Div {
+    v_flex()
+        .w_full()
+        .gap(px(1.))
+        .p(px(8.))
+        .rounded(px(10.))
+        .bg(black().opacity(0.18))
+        .child(
+            div()
+                .text_size(px(11.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(header.into()),
+        )
+        .children(quoted.map(|q| div().text_size(px(12.)).line_clamp(2).child(q)))
 }
 
 /// A message's text in its styles (`behind`: the bubble's colour): selectable, or while it hides

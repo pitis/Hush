@@ -169,6 +169,8 @@ pub enum Demo {
     StickerPicker,
     /// The stories window over the chats, this many stories on from the first.
     Stories(usize),
+    /// Ana's chat with replies and reactions to stories, one whose story went.
+    StoryReplies,
 }
 
 /// `hush --snapshot <folder>`: renders made-up screens, light and dark, to PNGs there and quits,
@@ -215,6 +217,7 @@ fn snapshot(dir: std::path::PathBuf) {
                 ("story-photo", Demo::Stories(2)),
                 ("story-group", Demo::Stories(3)),
                 ("story-video", Demo::Stories(4)),
+                ("story-replies", Demo::StoryReplies),
             ];
             cx.spawn(async move |cx| {
                 for (mode, theme) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
