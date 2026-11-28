@@ -21,24 +21,29 @@ actions!(hush, [OpenCoreLog]);
 /// As many as the Mac app keeps (`AppStore.logLimit`).
 const LIMIT: usize = 200;
 
-/// The core's last errors, oldest first; kept when the core starts over, as in the Mac app.
+/// The core's last errors, oldest first, each with its number (its row's id: a text selected in
+/// it stays with it as more come); kept when the core starts over, as in the Mac app.
 #[derive(Default)]
-pub(super) struct CoreLog(VecDeque<(DateTime<Utc>, String)>);
+pub(super) struct CoreLog {
+    lines: VecDeque<(u64, DateTime<Utc>, String)>,
+    kept: u64,
+}
 
 impl CoreLog {
     pub(super) fn keep(&mut self, at: DateTime<Utc>, error: String) {
-        if self.0.len() == LIMIT {
-            self.0.pop_front();
+        if self.lines.len() == LIMIT {
+            self.lines.pop_front();
         }
-        self.0.push_back((at, error));
+        self.lines.push_back((self.kept, at, error));
+        self.kept += 1;
     }
 
     /// Copy All's text: oldest first, each after its time in ISO 8601.
     pub(super) fn text(&self) -> String {
         let lines = self
-            .0
+            .lines
             .iter()
-            .map(|(at, error)| format!("{} {error}", at.to_rfc3339_opts(SecondsFormat::Secs, true)));
+            .map(|(_, at, error)| format!("{} {error}", at.to_rfc3339_opts(SecondsFormat::Secs, true)));
         lines.collect::<Vec<_>>().join("\n")
     }
 }
@@ -46,11 +51,11 @@ impl CoreLog {
 impl Hush {
     /// The sheet's list, newest first, or "No errors"; and its Copy All.
     pub(super) fn render_core_log(&self, p: Palette, cx: &mut Context<Self>) -> (AnyElement, Button) {
-        let errors = &self.core_log.0;
+        let errors = &self.core_log.lines;
         let list = if errors.is_empty() {
             empty_state("circle-check", "No errors", "", p).into_any_element()
         } else {
-            let rows = errors.iter().rev().enumerate().map(|(ix, (at, error))| {
+            let rows = errors.iter().rev().map(|(n, at, error)| {
                 h_flex()
                     .items_start()
                     .gap(px(10.))
@@ -66,7 +71,7 @@ impl Hush {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(SelectableText::new(("core-error", ix), error.clone())),
+                            .child(SelectableText::new(("core-error", *n as usize), error.clone())),
                     )
             });
             v_flex()
@@ -120,7 +125,7 @@ mod tests {
         for i in 0..=LIMIT as i64 {
             log.keep(at(i), format!("error {i}"));
         }
-        assert_eq!(log.0.len(), LIMIT);
+        assert_eq!(log.lines.len(), LIMIT);
         let text = log.text();
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.first(), Some(&"2025-11-28T17:00:01Z error 1"), "the oldest went");

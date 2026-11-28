@@ -38,16 +38,13 @@ impl Sheets {
 }
 
 impl Hush {
-    /// The menus' actions on the window's root, which has the keys when nothing else does: the
+    /// The menus' actions on Hush's root, under which the keys always are (`Hush::focus`): the
     /// Window menu's and these sheets' always, the Chats menu's while they can act.
     pub(super) fn menu_actions(&self, root: Div, cx: &mut Context<Self>) -> Div {
         self.chats_actions(root, cx)
             .on_action(|_: &Minimize, window, _| window.minimize_window())
             .on_action(|_: &Zoom, window, _| window.zoom_window())
-            // where the window's close button ends too (GPUI's `on_close`), so closing does the same.
-            // shortcut: under About or the Core Log too, which the Mac app's ⌘W closes (windows of
-            // their own there); close the sheet first if closing the window under it surprises
-            .on_action(|_: &CloseWindow, window, _| window.remove_window())
+            .on_action(cx.listener(|app, _: &CloseWindow, window, cx| app.close_window(window, cx)))
             .on_action(cx.listener(|app, _: &About, window, cx| app.show_sheet(Sheet::About, window, cx)))
             .on_action(cx.listener(|app, _: &OpenCoreLog, window, cx| app.show_sheet(Sheet::CoreLog, window, cx)))
     }
@@ -66,7 +63,27 @@ impl Hush {
         cx.notify();
     }
 
-    /// Done or Esc. What had the keys may have gone meanwhile: the window's root takes them then.
+    /// ⌘W, as in the Mac app, where About, the Core Log and Settings are windows of their own: the
+    /// one on top closes. The window itself goes with `remove_window`, where its close button
+    /// ends too (GPUI's `on_close`).
+    /// shortcut: a dialog over the chats doesn't hold the window as a sheet does on the Mac; make
+    /// ⌘W wait for it too if closing the window under one loses something typed.
+    fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sheets.showing() {
+            return self.hide_sheet(window, cx);
+        }
+        // Back Up or Restore: a sheet on its window there, which holds it
+        if self.backup.showing() {
+            return;
+        }
+        if self.settings_open() {
+            self.close_settings(window, cx);
+        } else {
+            window.remove_window();
+        }
+    }
+
+    /// Done, Esc or Return. What had the keys may have gone meanwhile: Hush's root takes them then.
     fn hide_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(open) = self.sheets.0.take() {
             if let Some(back) = open.back {
@@ -101,11 +118,15 @@ impl Hush {
                 .min_w(px(280.))
                 .items_center()
                 .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
-                    // Done is the default button
-                    if let "escape" | "enter" = e.keystroke.key.as_str() {
-                        this.hide_sheet(window, cx);
-                        cx.stop_propagation();
+                    // Done is the default button; Copy All reached with Tab keeps its Return, as
+                    // Windows and Linux press the focused button
+                    let own = this.sheets.0.as_ref().is_some_and(|o| o.focus.is_focused(window));
+                    match e.keystroke.key.as_str() {
+                        "escape" => this.hide_sheet(window, cx),
+                        "enter" if own && !e.keystroke.modifiers.modified() => this.hide_sheet(window, cx),
+                        _ => return,
                     }
+                    cx.stop_propagation();
                 }))
                 .child(
                     label("sheet-title", Role::Heading, title)
