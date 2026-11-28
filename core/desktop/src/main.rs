@@ -10,7 +10,7 @@ mod text;
 
 use gpui_kit::*;
 
-gpui_kit::actions!(hush, [Quit]);
+gpui_kit::actions!(hush, [Quit, Hide, HideOthers, ShowAll]);
 
 #[cfg(target_os = "macos")]
 const QUIT_KEY: &str = "cmd-q";
@@ -32,23 +32,16 @@ fn main() {
             // before any window or notification
             cx.set_app_identity(app::notifications::APP_ID, "Hush");
             cx.on_action(|_: &Quit, cx| app::quit(cx));
+            cx.on_action(|_: &Hide, cx| cx.hide());
+            cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
+            cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
             cx.bind_keys(key_bindings());
-            cx.set_menus([
-                Menu::new("Hush").items([
-                    MenuItem::action("Settings…", app::settings::OpenSettings),
-                    MenuItem::separator(),
-                    MenuItem::action("Quit Hush", Quit),
-                ]),
-                Menu::new("Chats").items(chats_menu()),
-            ]);
+            cx.set_menus(menus());
             cx.on_window_closed(|cx, _| app::quit(cx)).detach();
             let (window, hush) = gpui_kit::open_window(window_options(cx), cx, |window, cx| {
                 cx.new(|cx| app::Hush::new(window, cx))
             })
             .expect("the window opens");
-            app::search::shortcuts(window, hush.downgrade(), cx);
-            app::attach::shortcut(window, hush.downgrade(), cx);
-            app::navigate::shortcuts(window, hush.downgrade(), cx);
             app::settings::shortcut(window, hush.downgrade(), cx);
             app::notifications::responses(window, hush.downgrade(), cx);
             app::systray::start(window, hush.downgrade(), cx);
@@ -65,7 +58,54 @@ fn key_bindings() -> Vec<KeyBinding> {
     all.extend(app::attach::keys());
     all.extend(app::navigate::keys());
     all.extend(app::settings::keys());
+    // the Mac app's menus show these; elsewhere the system and the window's buttons do them
+    if cfg!(target_os = "macos") {
+        all.extend([
+            KeyBinding::new("cmd-h", Hide, None),
+            KeyBinding::new("alt-cmd-h", HideOthers, None),
+            KeyBinding::new("cmd-m", app::menus::Minimize, None),
+            KeyBinding::new("cmd-w", app::menus::CloseWindow, None),
+        ]);
+    }
     all
+}
+
+/// The Mac app's menu bar (SwiftUI's standard menus and `ChatCommands`): macOS only, the one
+/// system with one.
+fn menus() -> [Menu; 4] {
+    use app::menus::*;
+    use gpui_kit::component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
+    [
+        Menu::new("Hush").items([
+            MenuItem::action("About Hush", About),
+            MenuItem::separator(),
+            MenuItem::action("Settings…", app::settings::OpenSettings),
+            MenuItem::separator(),
+            MenuItem::action("Hide Hush", Hide),
+            MenuItem::action("Hide Others", HideOthers),
+            MenuItem::action("Show All", ShowAll),
+            MenuItem::separator(),
+            MenuItem::action("Quit Hush", Quit),
+        ]),
+        // the focused text field's: offered only while one has the keys
+        Menu::new("Edit").items([
+            MenuItem::os_action("Undo", Undo, OsAction::Undo),
+            MenuItem::os_action("Redo", Redo, OsAction::Redo),
+            MenuItem::separator(),
+            MenuItem::os_action("Cut", Cut, OsAction::Cut),
+            MenuItem::os_action("Copy", Copy, OsAction::Copy),
+            MenuItem::os_action("Paste", Paste, OsAction::Paste),
+            MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
+        ]),
+        Menu::new("Chats").items(chats_menu()),
+        Menu::new("Window").items([
+            MenuItem::action("Minimize", Minimize),
+            MenuItem::action("Zoom", Zoom),
+            MenuItem::action("Close Window", CloseWindow),
+            MenuItem::separator(),
+            MenuItem::action("Core Log", app::core_log::OpenCoreLog),
+        ]),
+    ]
 }
 
 /// The Mac app's Chats menu (`ChatCommands`).
@@ -178,6 +218,10 @@ pub enum Demo {
     Stories(usize),
     /// Ana's chat with replies and reactions to stories, one whose story went.
     StoryReplies,
+    /// The Core Log over the chat, with this many errors.
+    CoreLog(usize),
+    /// About Hush over the chat.
+    About,
 }
 
 /// `hush --snapshot <folder>`: renders made-up screens, light and dark, to PNGs there and quits,
@@ -228,6 +272,9 @@ fn snapshot(dir: std::path::PathBuf) {
                 ("story-group", Demo::Stories(3)),
                 ("story-video", Demo::Stories(4)),
                 ("story-replies", Demo::StoryReplies),
+                ("core-log", Demo::CoreLog(3)),
+                ("core-log-empty", Demo::CoreLog(0)),
+                ("about", Demo::About),
             ];
             cx.spawn(async move |cx| {
                 for (mode, theme) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {

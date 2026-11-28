@@ -216,7 +216,8 @@ impl Hush {
             || self.safety.showing()
             || self.view_once.showing()
             || self.stories.showing()
-            || self.backup.showing();
+            || self.backup.showing()
+            || self.sheets.showing();
         if self.settings.panel.is_some() || over {
             return;
         }
@@ -591,8 +592,11 @@ impl Hush {
         }
         let notifications = self.start_over(forget_key, cx);
         let systray = std::mem::take(&mut self.systray);
+        let core_log = std::mem::take(&mut self.core_log);
         *self = Self::window(window, cx);
         self.notifications = notifications;
+        // the errors that led here stay in the Core Log, as in the Mac app
+        self.core_log = core_log;
         // the tray icon stays, its unread chats gone with the rest
         self.systray = systray;
         self.systray_changed(chrono::Utc::now().timestamp_millis());
@@ -703,7 +707,6 @@ mod window_tests {
             })
             .expect("the window opens");
             super::shortcut(window, hush.downgrade(), cx);
-            super::super::navigate::shortcuts(window, hush.downgrade(), cx);
             (window, hush)
         });
         cx.run_until_parked();

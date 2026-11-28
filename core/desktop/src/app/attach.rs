@@ -17,7 +17,6 @@ use image::ImageDecoder as _;
 use sig_core::projection::db::MAX_ATTACHMENT;
 use sig_core::projection::OutgoingFile;
 
-use super::navigate::on;
 use super::view::{answer_first, icon};
 use super::{files, Hush, Screen};
 use crate::style::Palette;
@@ -107,13 +106,6 @@ pub fn keys() -> [KeyBinding; 1] {
         "ctrl-shift-a"
     };
     [KeyBinding::new(key, AttachFiles, None)]
-}
-
-/// What `keys` does, wherever the window's focus is (as `search::shortcuts`).
-pub fn shortcut(window: AnyWindowHandle, hush: WeakEntity<Hush>, cx: &mut App) {
-    on(window, &hush, cx, |app, _: &AttachFiles, window, cx| {
-        app.choose_files(window, cx)
-    });
 }
 
 impl Hush {
@@ -780,7 +772,7 @@ pub(in crate::app) mod window_tests {
     use sig_core::projection::db::MAX_ATTACHMENT;
 
     use super::super::{compose::Typed, DialogKind, Hush};
-    use super::{keys, shortcut, AttachFiles, PASTE_FOLDER};
+    use super::{keys, AttachFiles, PASTE_FOLDER};
     use crate::Demo;
 
     struct Quiet;
@@ -841,7 +833,6 @@ pub(in crate::app) mod window_tests {
                 cx.new(|cx| Hush::demo(Demo::Chat, window, cx))
             })
             .expect("the window opens");
-            shortcut(window, hush.downgrade(), cx);
             (window, hush)
         });
         let dir = data.clone();

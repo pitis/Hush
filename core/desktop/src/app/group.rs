@@ -571,7 +571,7 @@ mod window_tests {
         Modifiers, MouseButton, TestAppContext, VisualTestContext, Window, WindowOptions,
     };
 
-    use super::super::{attach, navigate, Hush};
+    use super::super::Hush;
     use super::Sheet;
     use crate::demo::BOGDAN;
     use crate::Demo;
@@ -584,8 +584,6 @@ mod window_tests {
                 cx.new(|cx| Hush::demo(screen, window, cx))
             })
             .expect("the window opens");
-            navigate::shortcuts(window, hush.downgrade(), cx);
-            attach::shortcut(window, hush.downgrade(), cx);
             (window, hush)
         });
         cx.run_until_parked();

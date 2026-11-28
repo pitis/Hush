@@ -141,16 +141,18 @@ impl Hush {
                 .bg(p.window)
                 .border_1()
                 .border_color(p.separator)
-                .on_key_down(
-                    cx.listener(|this, e: &KeyDownEvent, window, cx| match e.keystroke.key.as_str() {
+                .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+                    // a modified arrow is another shortcut's (⌥↓: Next Chat, which waits for this)
+                    let arrow = !e.keystroke.modifiers.modified();
+                    match e.keystroke.key.as_str() {
                         "escape" => this.close_stories(window, cx),
-                        "left" => this.step_story(-1, cx),
-                        "right" => this.step_story(1, cx),
-                        "up" => this.step_story_chat(-1, cx),
-                        "down" => this.step_story_chat(1, cx),
+                        "left" if arrow => this.step_story(-1, cx),
+                        "right" if arrow => this.step_story(1, cx),
+                        "up" if arrow => this.step_story_chat(-1, cx),
+                        "down" if arrow => this.step_story_chat(1, cx),
                         _ => {}
-                    }),
-                )
+                    }
+                }))
                 .child(list)
                 .child(div().w(px(1.)).h_full().flex_none().bg(p.separator))
                 .child(viewer)

@@ -629,7 +629,7 @@ mod window_tests {
     use gpui_kit::{gpui, AnyWindowHandle, AppContext as _, Entity, Focusable as _, TestAppContext, WindowOptions};
 
     use super::super::attach::window_tests::with_core;
-    use super::super::{files, navigate, settings, Hush};
+    use super::super::{files, settings, Hush};
     use super::{key, Key};
     use crate::demo::{ANA, BOGDAN};
     use crate::Demo;
@@ -647,7 +647,6 @@ mod window_tests {
                 cx.new(|cx| Hush::demo(screen, window, cx))
             })
             .expect("the window opens");
-            navigate::shortcuts(window, hush.downgrade(), cx);
             settings::shortcut(window, hush.downgrade(), cx);
             (window, hush)
         });

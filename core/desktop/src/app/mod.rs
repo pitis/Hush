@@ -25,11 +25,13 @@ pub mod attach;
 pub mod backup;
 mod chats;
 pub mod compose;
+pub mod core_log;
 mod drafts;
 mod events;
 mod files;
 mod group;
 mod login;
+pub mod menus;
 pub mod navigate;
 pub mod network;
 pub mod notifications;
@@ -201,6 +203,13 @@ pub struct Hush {
     backup: backup::Backup,
     stickers: stickers::Stickers,
     systray: systray::Systray,
+    /// Has the keys when nothing else does, on the window's root: a menu item is offered, and its
+    /// keys work, only if its action is handled on the focused element's way (GPUI).
+    focus: FocusHandle,
+    /// The core's last errors, for the Core Log.
+    core_log: core_log::CoreLog,
+    /// About or the Core Log over the window.
+    sheets: menus::Sheets,
 }
 
 /// This computer's data folder and keychain entry: set by `Hush::new` for the real window, and by
@@ -294,6 +303,13 @@ impl Hush {
             this.mark_read(false, cx);
         })
         .detach();
+        // the focused element went (a dialog closed, the chat): the window's root takes the keys,
+        // drawn so (GPUI doesn't draw again for a focus moved here, and would miss the next loss)
+        cx.on_focus_lost(window, |this, window, cx| {
+            this.focus.focus(window, cx);
+            cx.defer_in(window, |_, window, _| window.refresh());
+        })
+        .detach();
         // the active window stays active under a locked screen: being seen is a separate test
         cx.observe_window_visibility(window, |this, _, window, cx| {
             this.window_visible = window.is_visible();
@@ -380,6 +396,8 @@ impl Hush {
         )
         .detach();
         let timeline = cx.new(|cx| MessageScrollerState::new(0, cx));
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
         // scrolling down to the newest message reads it, and drops a deep jump's older rows;
         // scrolling up loads older ones
         cx.observe(&timeline, |this, _, cx| {
@@ -445,6 +463,9 @@ impl Hush {
             backup: Default::default(),
             stickers: Default::default(),
             systray: Default::default(),
+            focus,
+            core_log: Default::default(),
+            sheets: Default::default(),
         }
     }
 
@@ -478,7 +499,9 @@ impl Hush {
             | crate::Demo::EditGroup
             | crate::Demo::AddMembers
             | crate::Demo::Typing
-            | crate::Demo::BackUp => {
+            | crate::Demo::BackUp
+            | crate::Demo::CoreLog(_)
+            | crate::Demo::About => {
                 app.screen = Screen::Chats;
                 app.chats = crate::demo::chats();
                 app.contacts = addable(&app.chats, app.own_aci.as_deref());
@@ -508,6 +531,11 @@ impl Hush {
                 }
                 if let crate::Demo::BackUp = screen {
                     app.demo_backup(false, window, cx);
+                }
+                match screen {
+                    crate::Demo::CoreLog(errors) => app.demo_core_log(errors, window, cx),
+                    crate::Demo::About => app.show_sheet(menus::Sheet::About, window, cx),
+                    _ => {}
                 }
                 match screen {
                     crate::Demo::GroupInfo => app.demo_group(None, window, cx),
@@ -718,7 +746,10 @@ impl Hush {
                 message,
                 ..
             } => self.attachment_changed(&conversation_id, &message, cx),
-            CoreEvent::Error { message } => self.error = Some(message),
+            CoreEvent::Error { message } => {
+                self.core_log.keep(chrono::Utc::now(), message.clone());
+                self.error = Some(message)
+            }
             CoreEvent::Typing {
                 conversation_id,
                 who,
@@ -852,6 +883,7 @@ impl Hush {
     fn select(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         // a notification's or the tray's click: the keys go to the chat, not under the sheet
         self.safety = Default::default();
+        self.sheets = Default::default();
         if self.selected.as_ref() == Some(&id) {
             // from a dialog, whose field had the focus
             self.composer.update(cx, |input, cx| input.focus(window, cx));
