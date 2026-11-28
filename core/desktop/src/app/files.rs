@@ -542,16 +542,20 @@ impl Hush {
     }
 
     /// Only the `loaded` messages' files stay, with what is shown of them: rows that went let
-    /// their pictures' memory go (one still decoding isn't); the open sticker picker's stay, and
-    /// the picture of the story shown over the chat (its window outlives a reload of the rows).
+    /// their pictures' memory go (one still decoding isn't); the open sticker picker's stay, the
+    /// picture of the story shown over the chat (its window outlives a reload of the rows), and
+    /// those of the stories the rows answer.
     pub(super) fn keep_files(&mut self, loaded: &HashSet<Key>, cx: &mut Context<Self>) {
         let picked = self.picker_paths();
         let story = self.current_story().and_then(|s| s.file.as_ref()).and_then(ready_path);
+        let answered = self.messages.iter().filter_map(|m| self.answered(m)?.file.as_ref());
+        let answered: Vec<String> = answered.filter_map(ready_path).collect();
         let f = &mut self.files;
         f.by_message.retain(|k, _| loaded.contains(k));
         let files = f.by_message.values().flatten();
         let ids: HashSet<i64> = files.clone().map(|a| a.id).collect();
-        let paths: HashSet<String> = files.filter_map(ready_path).chain(picked).chain(story).collect();
+        let kept = picked.into_iter().chain(story).chain(answered);
+        let paths: HashSet<String> = files.filter_map(ready_path).chain(kept).collect();
         let gone = f.thumbs.extract_if(|path, _| !paths.contains(path));
         drop_thumbs(gone.map(|(_, thumb)| thumb).collect(), cx);
         f.drawn.get_mut().retain(|path, _| paths.contains(path));
@@ -1976,13 +1980,16 @@ mod tests {
 /// The files in a real (headless) window: `cargo test -p hush-desktop --features snapshot`.
 #[cfg(all(test, feature = "snapshot"))]
 mod window_tests {
-    use gpui_kit::{gpui, AppContext as _, Entity, TestAppContext, WindowOptions};
+    use gpui_kit::{
+        gpui, AnyWindowHandle, AppContext as _, Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext,
+        WindowOptions,
+    };
 
     use super::super::Hush;
     use crate::Demo;
 
-    fn open(cx: &mut TestAppContext) -> Entity<Hush> {
-        let (_, hush) = cx.update(|cx| {
+    fn open(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Hush>) {
+        let opened = cx.update(|cx| {
             gpui_kit::init(cx);
             gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
                 cx.new(|cx| Hush::demo(Demo::Files, window, cx))
@@ -1990,7 +1997,7 @@ mod window_tests {
             .expect("the window opens")
         });
         cx.run_until_parked();
-        hush
+        opened
     }
 
     /// Messages with files, pictures decoded and drawn, recordings' lengths.
@@ -2008,7 +2015,7 @@ mod window_tests {
 
     #[gpui::test]
     fn rows_that_go_take_their_pictures_and_lengths_with_them(cx: &mut TestAppContext) {
-        let hush = open(cx);
+        let (_, hush) = open(cx);
         // a recording, files, and two photos last
         assert_eq!(kept(&hush, cx), (7, 2, 2, 1));
         // the recording's row and the photos' go (scrolled back to the newest, say)
@@ -2022,12 +2029,36 @@ mod window_tests {
 
     #[gpui::test]
     fn a_picture_drawn_with_none_decoded_is_asked_for(cx: &mut TestAppContext) {
-        let hush = open(cx);
+        let (_, hush) = open(cx);
         hush.update(cx, |app, cx| {
             app.files.thumbs.clear();
             cx.notify();
         });
         cx.run_until_parked();
         assert!(hush.read_with(cx, |app, _| app.files.wants_pictures()));
+    }
+
+    #[gpui::test]
+    fn a_right_click_on_a_file_gives_its_messages_menu(cx: &mut TestAppContext) {
+        let (window, hush) = open(cx);
+        let mut cx = VisualTestContext::from_window(window, cx);
+        // our photo, the newest message
+        let photo = cx.debug_bounds("file-7").expect("drawn").center();
+        let right_click = |cx: &mut VisualTestContext| {
+            cx.simulate_mouse_down(photo, MouseButton::Right, Modifiers::none());
+            cx.simulate_mouse_up(photo, MouseButton::Right, Modifiers::none());
+            cx.run_until_parked();
+        };
+        right_click(&mut cx);
+        // its last item: the message's Delete for Everyone…, not the file's Save As…
+        cx.simulate_keystrokes("up enter");
+        let asked = cx.pending_prompt().map(|(question, _)| question);
+        assert_eq!(asked.as_deref(), Some("Delete this message for everyone?"));
+        cx.simulate_prompt_answer("Cancel");
+        // the file's Open and Save As… first, then React and Reply
+        right_click(&mut cx);
+        cx.simulate_keystrokes("down down down down enter");
+        let bar = hush.read_with(&cx, |app, _| app.composer_bar().map(|(_, title, _, _)| title));
+        assert_eq!(bar.as_deref(), Some("Replying to yourself"));
     }
 }

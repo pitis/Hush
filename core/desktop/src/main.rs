@@ -122,6 +122,8 @@ pub enum Demo {
     Reply,
     /// A chat's pictures, recordings and files, and files waiting to be sent.
     Files,
+    /// That chat, our photo's right-click menu open: its file's items, then its message's.
+    FileMenu,
     /// The chat, writing a styled message with a mention, the mention picker open.
     Compose,
     /// Every chat searched.
@@ -137,6 +139,8 @@ pub enum Demo {
     Events,
     /// That chat in its colour, on its wallpaper, the picker open.
     ChatStyle,
+    /// Our safety number with Ana over that chat.
+    SafetyNumber,
     /// Ana's chat (as in `Events`), its Chat Options menu open, the note written about her on the
     /// phone at its foot.
     ChatOptions,
@@ -172,6 +176,8 @@ pub enum Demo {
     StickerPicker,
     /// The stories window over the chats, this many stories on from the first.
     Stories(usize),
+    /// Ana's chat with replies and reactions to stories, one whose story went.
+    StoryReplies,
 }
 
 /// `hush --snapshot <folder>`: renders made-up screens, light and dark, to PNGs there and quits,
@@ -191,6 +197,7 @@ fn snapshot(dir: std::path::PathBuf) {
                 ("new-group", Demo::NewGroup),
                 ("reply", Demo::Reply),
                 ("files", Demo::Files),
+                ("file-menu", Demo::FileMenu),
                 ("compose", Demo::Compose),
                 ("search", Demo::Search),
                 ("search-in-chat", Demo::SearchInChat),
@@ -198,6 +205,7 @@ fn snapshot(dir: std::path::PathBuf) {
                 ("link-preview", Demo::LinkPreview),
                 ("events", Demo::Events),
                 ("chat-style", Demo::ChatStyle),
+                ("safety-number", Demo::SafetyNumber),
                 ("chat-options", Demo::ChatOptions),
                 ("chat-menu", Demo::ChatMenu),
                 ("request", Demo::Request),
@@ -219,6 +227,7 @@ fn snapshot(dir: std::path::PathBuf) {
                 ("story-photo", Demo::Stories(2)),
                 ("story-group", Demo::Stories(3)),
                 ("story-video", Demo::Stories(4)),
+                ("story-replies", Demo::StoryReplies),
             ];
             cx.spawn(async move |cx| {
                 for (mode, theme) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
@@ -242,8 +251,13 @@ fn snapshot(dir: std::path::PathBuf) {
                                 .await;
                             let _ = window.update(cx, |_, window, cx| {
                                 match screen {
-                                    Demo::ChatMenu if frame == 1 => right_click_ana(window, cx),
-                                    Demo::ChatOptions if frame == 1 => click_chat_options(window, cx),
+                                    Demo::ChatMenu if frame == 1 => right_click(ana_row(), window, cx),
+                                    // our photo, the newest message, above the files waiting
+                                    Demo::FileMenu if frame == 1 => right_click(point(px(800.), px(460.)), window, cx),
+                                    // the toolbar's ⓘ, at the window's top right
+                                    Demo::ChatOptions if frame == 1 => {
+                                        click(point(px(974.), px(26.)), MouseButton::Left, window, cx)
+                                    }
                                     _ => {}
                                 }
                                 window.refresh();
@@ -265,20 +279,20 @@ fn snapshot(dir: std::path::PathBuf) {
         });
 }
 
-/// A right-click on Ana's row, under the search field, the pinned Family and the Chats title, and
-/// on macOS the window buttons' strip (the rows laid out by a frame already).
+/// Ana's row in the demo's chat list, under the search field, the pinned Family and the Chats
+/// title, and on macOS the window buttons' strip.
 #[cfg(feature = "snapshot")]
-fn right_click_ana(window: &mut Window, cx: &mut App) {
-    let at = point(px(120.), px(if cfg!(target_os = "macos") { 238. } else { 194. }));
+pub fn ana_row() -> Point<Pixels> {
+    point(px(120.), px(if cfg!(target_os = "macos") { 238. } else { 194. }))
+}
+
+/// A right-click at `at` (after a frame has laid the window out).
+#[cfg(feature = "snapshot")]
+fn right_click(at: Point<Pixels>, window: &mut Window, cx: &mut App) {
     click(at, MouseButton::Right, window, cx);
 }
 
-/// A click on the toolbar's ⓘ, at the window's top right.
-#[cfg(feature = "snapshot")]
-fn click_chat_options(window: &mut Window, cx: &mut App) {
-    click(point(px(974.), px(26.)), MouseButton::Left, window, cx);
-}
-
+/// A click of `button` at `at` (after a frame has laid the window out).
 #[cfg(feature = "snapshot")]
 fn click(at: Point<Pixels>, button: MouseButton, window: &mut Window, cx: &mut App) {
     let modifiers = Modifiers::default();

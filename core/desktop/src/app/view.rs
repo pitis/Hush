@@ -13,13 +13,14 @@ use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{h_flex, v_flex, Disableable, FocusTrapElement, Icon, Sizable};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use sig_core::projection::{Conversation, ConversationKind, MessageStatus};
+use sig_core::projection::{Conversation, ConversationKind, MessageKind, MessageStatus};
 use sig_core::{ConnectionState, HistoryStage};
 
 use super::actions::{self, view::ActionCx};
 use super::options::{self, backed};
 use super::{
-    events, files, join_step, matching, polls, previews, typing, view_once, Dialog, DialogKind, Hush, JoinStep, Screen,
+    events, files, join_step, matching, polls, previews, stories, typing, view_once, Dialog, DialogKind, Hush,
+    JoinStep, Screen,
 };
 use crate::style::{self, Palette};
 use crate::{qr, text};
@@ -52,6 +53,8 @@ pub(super) struct Row {
     pub(super) sticker: Option<files::Sticker>,
     /// Under the files.
     preview: Option<previews::Card>,
+    /// What story it replies or reacts to, above its files and text.
+    pub(super) story: Option<stories::Quote>,
     // a poll's card or view-once media's button, in place of its words
     poll: Option<polls::Card>,
     view_once: Option<view_once::State>,
@@ -119,9 +122,15 @@ impl Hush {
             _ => body.clone(),
         };
         let (poll, view_once, sticker) = (self.poll_card(m), self.view_once_state(m), self.files.sticker(m));
-        // its card, button or picture stands for its words (still read out)
+        let story = self.story_quote(m);
+        // a reaction to a story is its header alone, read out in its place
+        let reacted = story
+            .as_ref()
+            .filter(|_| matches!(m.kind, MessageKind::StoryReaction { .. }));
+        let spoken = reacted.map_or(spoken, |q| q.header.clone());
+        // its card, button, picture or story header stands for its words (what it says is still read out)
         let pictured = matches!(sticker, Some(files::Sticker::Picture(_)));
-        let (body, runs) = match poll.is_some() || view_once.is_some() || pictured {
+        let (body, runs) = match poll.is_some() || view_once.is_some() || pictured || reacted.is_some() {
             true => (String::new(), vec![]),
             false => (body, runs),
         };
@@ -149,6 +158,7 @@ impl Hush {
             files,
             sticker,
             preview: self.preview_card(m),
+            story,
             poll,
             view_once,
             runs,
@@ -952,49 +962,42 @@ impl Hush {
                 .into_any_element(),
             _ => Spinner::new().into_any_element(),
         };
-        div()
-            .absolute()
-            .inset_0()
-            .bg(black().opacity(0.35))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                v_flex()
-                    .max_w(px(380.))
-                    .p(px(28.))
-                    .gap(px(14.))
-                    .items_center()
-                    .rounded(px(12.))
-                    .bg(p.window)
-                    .border_1()
-                    .border_color(p.separator)
-                    .child(progress)
-                    .child(label("history-title", Role::Status, title).font_weight(FontWeight::BOLD))
-                    .children(detail.map(|d| {
-                        label("history-detail", Role::Label, d)
-                            .text_size(px(12.))
-                            .text_color(p.secondary)
-                            .text_center()
-                    }))
-                    .child(
-                        h_flex()
-                            .gap(px(8.))
-                            .child(
-                                Button::new("history-continue")
-                                    .label("Continue Without History")
-                                    .on_click(cx.listener(|this, _, _, cx| this.cancel_history(cx))),
+        modal(
+            v_flex()
+                .max_w(px(380.))
+                .p(px(28.))
+                .gap(px(14.))
+                .items_center()
+                .rounded(px(12.))
+                .bg(p.window)
+                .border_1()
+                .border_color(p.separator)
+                .child(progress)
+                .child(label("history-title", Role::Status, title).font_weight(FontWeight::BOLD))
+                .children(detail.map(|d| {
+                    label("history-detail", Role::Label, d)
+                        .text_size(px(12.))
+                        .text_color(p.secondary)
+                        .text_center()
+                }))
+                .child(
+                    h_flex()
+                        .gap(px(8.))
+                        .child(
+                            Button::new("history-continue")
+                                .label("Continue Without History")
+                                .on_click(cx.listener(|this, _, _, cx| this.cancel_history(cx))),
+                        )
+                        .when(failed, |this| {
+                            this.child(
+                                Button::new("history-retry")
+                                    .primary()
+                                    .label("Retry")
+                                    .on_click(cx.listener(|this, _, _, cx| this.retry_history(cx))),
                             )
-                            .when(failed, |this| {
-                                this.child(
-                                    Button::new("history-retry")
-                                        .primary()
-                                        .label("Retry")
-                                        .on_click(cx.listener(|this, _, _, cx| this.retry_history(cx))),
-                                )
-                            }),
-                    ),
-            )
+                        }),
+                ),
+        )
     }
 }
 
@@ -1054,9 +1057,11 @@ fn render_row(row: &Row, out_fill: &Background, act: &ActionCx, this: &WeakEntit
         .when(!lone, |this| this.bg(fill))
         .text_color(color)
         .children(actions::view::quote(&row.actions, act, p, behind))
-        // files without a caption: the time sits under them on the right
-        .when(row.text.is_empty(), |this| this.items_end())
-        .children(files::render(&row.files, this, color, behind))
+        .children(row.story.as_ref().map(stories::view::quote))
+        // files without a caption: the time sits under them on the right (a reaction's, as the
+        // Mac's, under its story on the left)
+        .when(row.text.is_empty() && row.story.is_none(), |this| this.items_end())
+        .children(files::render(&row.files, this, &row.actions, act, color, behind))
         .children(previews::card(&row.preview, this, color))
         .child(line)
         // over the bubble, so its size doesn't change: the system's yellow, as on the Mac
@@ -1346,10 +1351,49 @@ impl Render for Hush {
             .children(history)
             .children(dialog)
             .children(group)
+            .children(self.render_safety_number(p, cx))
             .children(self.render_stories(p, cx))
             .children(self.render_view_once(p, cx))
             .children(self.render_settings(p, cx))
             // Back Up opens from Settings: over it
             .children(self.render_backup(p, cx))
+    }
+}
+
+/// The window's layers in a real (headless) window: `cargo test -p hush-desktop --features snapshot`.
+#[cfg(all(test, feature = "snapshot"))]
+mod window_tests {
+    use gpui_kit::{gpui, AppContext as _, Modifiers, TestAppContext, VisualTestContext, WindowOptions};
+    use sig_core::HistoryStage;
+
+    use super::super::Hush;
+    use crate::Demo;
+
+    #[gpui::test]
+    fn the_history_transfer_takes_the_clicks_meant_for_the_chats_under_it(cx: &mut TestAppContext) {
+        let (window, hush) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| Hush::demo(Demo::Chat, window, cx))
+            })
+            .expect("the window opens")
+        });
+        let mut cx = VisualTestContext::from_window(window, cx);
+        let transfer = |cx: &mut VisualTestContext, on: bool| {
+            hush.update(cx, |app, cx| {
+                app.history = on.then_some((HistoryStage::Waiting, 0, 0));
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        let open = |cx: &mut VisualTestContext| hush.read_with(cx, |app, _| app.selected.clone());
+        let ana = crate::ana_row();
+        transfer(&mut cx, true);
+        cx.simulate_click(ana, Modifiers::none());
+        assert_eq!(open(&mut cx).as_deref(), Some("g:01"));
+        // the transfer over: the same click opens Ana's chat
+        transfer(&mut cx, false);
+        cx.simulate_click(ana, Modifiers::none());
+        assert_eq!(open(&mut cx), Some(format!("c:{}", crate::demo::ANA)));
     }
 }
