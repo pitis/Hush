@@ -694,14 +694,18 @@ mod window_tests {
         assert_eq!(shown(&hush, cx).map(|(k, _)| k.0).as_deref(), Some(crate::demo::ME));
 
         // the chats behind wait, and Settings
-        cx.simulate_keystrokes(window, "alt-down secondary-,");
+        cx.simulate_keystrokes(window, "alt-down alt-up secondary-,");
         assert_eq!(
             hush.read_with(cx, |app, _| app.selected.clone()).as_deref(),
             Some("g:01")
         );
         assert!(!hush.read_with(cx, |app, _| app.settings_open()));
         let still = shown(&hush, cx).map(|(k, _)| k.0);
-        assert_eq!(still.as_deref(), Some(crate::demo::ME), "⌥↓ isn't ↓ in the list");
+        assert_eq!(
+            still.as_deref(),
+            Some(crate::demo::ME),
+            "⌥↓ and ⌥↑ aren't ↓ and ↑ in the list"
+        );
         cx.simulate_keystrokes(window, "escape");
         assert!(hush.read_with(cx, |app, _| app.stories.viewer.is_none()));
         let composer = window

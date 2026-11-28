@@ -582,9 +582,9 @@ impl Hush {
         .detach();
     }
 
-    /// Starts over with a fresh core, all that showed forgotten (`AppStore.restart`); the key and
-    /// the notifications shown go with the data they belong to, unless relinking or a restore kept
-    /// that.
+    /// Starts over with a fresh core, all that showed forgotten but the Core Log and the tray icon
+    /// (`AppStore.restart`); the key and the notifications shown go with the data they belong to,
+    /// unless relinking or a restore kept that.
     pub(super) fn restart(&mut self, forget_key: bool, window: &mut Window, cx: &mut Context<Self>) {
         // the old core is stopped: quitting has nothing of it to wait for
         if cx.has_global::<Core>() {
@@ -902,10 +902,13 @@ mod window_tests {
     fn a_failed_relink_starts_over_too_and_says_so(cx: &mut TestAppContext) {
         let (window, hush, data) = open_with_core("relink-failed", Demo::Chat, keep_key, cx);
         act(window, &hush, cx, |app, window, cx| {
+            app.core_log.keep(chrono::Utc::now(), "the server went away".into());
             app.relinked(Err(CoreError::Closed), window, cx)
         });
         until(&hush, cx, |app| failed(app).is_some());
         assert!(started_over(&hush, cx), "not left with a stopped core");
+        let log = hush.read_with(cx, |app, _| app.core_log.text());
+        assert!(log.ends_with(" the server went away"), "the Core Log stays: {log}");
         let error = hush.read_with(cx, |app, _| app.error.clone()).unwrap_or_default();
         assert!(error.starts_with("Couldn't relink: "), "{error}");
         std::fs::remove_dir_all(&data).unwrap();

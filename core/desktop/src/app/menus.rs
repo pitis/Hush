@@ -162,7 +162,7 @@ mod window_tests {
     use sig_core::CoreEvent;
 
     use super::super::core_log::OpenCoreLog;
-    use super::super::settings::OpenSettings;
+    use super::super::settings::{self, OpenSettings};
     use super::super::Hush;
     use super::{CloseWindow, Sheet};
     use crate::Demo;
@@ -172,10 +172,12 @@ mod window_tests {
         let (window, hush) = cx.update(|cx| {
             gpui_kit::init(cx);
             cx.bind_keys(crate::key_bindings());
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+            let (window, hush) = gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
                 cx.new(|cx| Hush::demo(Demo::Chat, window, cx))
             })
-            .expect("the window opens")
+            .expect("the window opens");
+            settings::shortcut(window, hush.downgrade(), cx);
+            (window, hush)
         });
         cx.run_until_parked();
         let sheet = |cx: &mut TestAppContext| hush.read_with(cx, |app, _| app.sheets.0.as_ref().map(|o| o.sheet));
@@ -223,11 +225,39 @@ mod window_tests {
         cx.simulate_keystrokes(window, "enter");
         assert_eq!(sheet(cx), None);
 
-        // ⌘W: the window closes as from its close button
+        // a notification's click opens a chat over it: the keys go to that chat
+        cx.dispatch_action(window, OpenCoreLog);
+        let ana = format!("c:{}", crate::demo::ANA);
+        window
+            .update(cx, |_, window, cx| {
+                hush.update(cx, |app, cx| app.select(ana, window, cx))
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(sheet(cx), None);
+        assert!(composer_focused(cx));
+
+        // over Settings, where Windows and Linux open it: Esc and ⌘W close what's on top, one at a time
+        let close = if cfg!(target_os = "macos") { "cmd-w" } else { "escape" };
+        for keys in ["escape", close] {
+            cx.dispatch_action(window, OpenSettings);
+            cx.dispatch_action(window, OpenCoreLog);
+            cx.simulate_keystrokes(window, keys);
+            assert_eq!(sheet(cx), None, "{keys}");
+            assert!(hush.read_with(cx, |app, _| app.settings_open()), "{keys}");
+            cx.simulate_keystrokes(window, keys);
+            assert!(!hush.read_with(cx, |app, _| app.settings_open()), "{keys}");
+        }
+
+        // Close Window: the window goes, as from its close button
         let closed = std::rc::Rc::new(std::cell::Cell::new(false));
         let seen = closed.clone();
         cx.update(|cx| cx.on_window_closed(move |_, _| seen.set(true)).detach());
-        cx.dispatch_action(window, CloseWindow);
+        if cfg!(target_os = "macos") {
+            cx.simulate_keystrokes(window, "cmd-w");
+        } else {
+            cx.dispatch_action(window, CloseWindow);
+        }
         cx.run_until_parked();
         assert!(closed.get());
         assert!(cx.update(|cx| cx.windows().is_empty()));

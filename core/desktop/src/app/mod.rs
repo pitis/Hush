@@ -203,8 +203,9 @@ pub struct Hush {
     backup: backup::Backup,
     stickers: stickers::Stickers,
     systray: systray::Systray,
-    /// Has the keys when nothing else does, on the window's root: a menu item is offered, and its
-    /// keys work, only if its action is handled on the focused element's way (GPUI).
+    /// Has the keys when nothing else does, on Hush's root: GPUI offers a menu item, and runs its
+    /// keys, only if its action is handled on the focused element's way, and with nothing focused
+    /// it looks only at gpui-kit's root, above this view's handlers.
     focus: FocusHandle,
     /// The core's last errors, for the Core Log.
     core_log: core_log::CoreLog,

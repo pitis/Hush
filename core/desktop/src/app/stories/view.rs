@@ -142,7 +142,8 @@ impl Hush {
                 .border_1()
                 .border_color(p.separator)
                 .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
-                    // a modified arrow is another shortcut's (⌥↓: Next Chat, which waits for this)
+                    // a modified arrow is another shortcut's (⌥↓ is Next Chat, off while stories
+                    // show, so the key falls through to here)
                     let arrow = !e.keystroke.modifiers.modified();
                     match e.keystroke.key.as_str() {
                         "escape" => this.close_stories(window, cx),

@@ -72,7 +72,8 @@ pub fn keys() -> Vec<KeyBinding> {
 impl Hush {
     /// What `keys` and the Chats menu do, on the window's root while they can act (the Mac app's
     /// `ChatCommands` rules): a menu item greys and its keys do nothing when no element on the
-    /// focused one's way handles its action. Each lands in the composer, as in Desktop.
+    /// focused one's way handles its action. The chat-switching ones land in the composer, as in
+    /// Desktop.
     pub(super) fn chats_actions(&self, root: Div, cx: &mut Context<Self>) -> Div {
         let can = self.can_search();
         let open = can && self.selected.is_some();
@@ -266,6 +267,8 @@ mod window_tests {
     };
 
     use super::super::attach::AttachFiles;
+    use super::super::core_log::OpenCoreLog;
+    use super::super::menus::CloseWindow;
     use super::super::search::{Search, SearchInChat};
     use super::super::{DialogKind, Hush, Screen};
     use super::{CloseChat, FindChat, FocusComposer, JumpToChat, NextChat, PreviousUnreadChat};
@@ -421,7 +424,7 @@ mod window_tests {
         window.update(cx, |_, window, _| window.activate_window()).unwrap();
         let in_chat: [&dyn Action; 4] = [&SearchInChat, &FocusComposer, &AttachFiles, &CloseChat];
         let anywhere: [&dyn Action; 5] = [&FindChat, &Search, &NextChat, &PreviousUnreadChat, &JumpToChat(1)];
-        // the Family group open, nothing focused yet
+        // the Family group open, no field focused yet (Hush's root has the keys)
         for action in in_chat.iter().chain(&anywhere) {
             assert!(offered(*action, cx), "{}", action.name());
         }
@@ -433,7 +436,8 @@ mod window_tests {
         assert!(!offered(&AttachFiles, cx), "while editing");
         assert!(offered(&SearchInChat, cx));
 
-        // a message request is answered before anything is sent
+        // a message request is answered before anything is sent; its composer goes, and Hush's
+        // root takes the keys
         cx.simulate_keystrokes(window, "secondary-6");
         assert_eq!(open_chat(&hush, cx), Some(format!("c:{STRANGER}")));
         assert!(!offered(&AttachFiles, cx), "in a request");
@@ -458,6 +462,19 @@ mod window_tests {
         for action in in_chat.iter().chain(&anywhere) {
             assert!(!offered(*action, cx), "{} under a dialog", action.name());
         }
+        assert!(
+            offered(&OpenCoreLog, cx) && offered(&CloseWindow, cx),
+            "the Window menu's stay"
+        );
+        // Esc leaves no field with the keys: Hush's root takes them, each time
+        cx.simulate_keystrokes(window, "escape alt-down");
+        assert_eq!(open_chat(&hush, cx), Some(format!("c:{BOGDAN}")));
+        act(window, &hush, cx, |app, window, cx| {
+            app.open_dialog(DialogKind::Username, window, cx)
+        });
+        cx.simulate_keystrokes(window, "escape secondary-k");
+        assert!(focused(window, &hush, search, cx));
+
         act(window, &hush, cx, |app, window, cx| {
             app.dialog = None;
             app.screen = Screen::Link { url: None };
@@ -467,5 +484,9 @@ mod window_tests {
         for action in in_chat.iter().chain(&anywhere) {
             assert!(!offered(*action, cx), "{} while linking", action.name());
         }
+        assert!(
+            offered(&OpenCoreLog, cx) && offered(&CloseWindow, cx),
+            "the Window menu's stay"
+        );
     }
 }

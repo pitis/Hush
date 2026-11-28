@@ -55,6 +55,12 @@ impl Hush {
         let list = if errors.is_empty() {
             empty_state("circle-check", "No errors", "", p).into_any_element()
         } else {
+            // on the system's 12- or 24-hour clock, as the bubbles' times
+            let seconds = if *crate::clock::TWELVE_HOUR {
+                "%-I:%M:%S %p"
+            } else {
+                "%H:%M:%S"
+            };
             let rows = errors.iter().rev().map(|(n, at, error)| {
                 h_flex()
                     .items_start()
@@ -65,7 +71,7 @@ impl Hush {
                             .text_color(p.secondary)
                             // digits of one width, so the errors line up (`monospacedDigit`)
                             .font_features(FontFeatures(Arc::new(vec![("tnum".into(), 1)])))
-                            .child(at.with_timezone(&Local).format("%H:%M:%S").to_string()),
+                            .child(at.with_timezone(&Local).format(seconds).to_string()),
                     )
                     .child(
                         div()
@@ -126,6 +132,8 @@ mod tests {
             log.keep(at(i), format!("error {i}"));
         }
         assert_eq!(log.lines.len(), LIMIT);
+        // each keeps its number, its row's id
+        assert_eq!(log.lines.front().map(|l| l.0), Some(1));
         let text = log.text();
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.first(), Some(&"2025-11-28T17:00:01Z error 1"), "the oldest went");
