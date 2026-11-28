@@ -61,7 +61,7 @@ fn main() {
             app::notifications::responses(window, hush.downgrade(), cx);
             app::systray::start(window, hush.downgrade(), cx);
             app::network::watch(hush.downgrade(), cx);
-            app::running::start(window, cx);
+            app::running::start(window, hush.downgrade(), cx);
             cx.activate(true);
         });
 }
