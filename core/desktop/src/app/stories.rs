@@ -875,14 +875,21 @@ mod window_tests {
     #[gpui::test]
     fn a_chat_opened_from_under_the_window_closes_it(cx: &mut TestAppContext) {
         let (window, hush) = open(cx);
-        // a notification's click
+        // a notification's click, for another chat, then for the one open
         let ana = format!("c:{ANA}");
-        window
-            .update(cx, |_, window, cx| {
-                hush.update(cx, |app, cx| app.select(ana, window, cx))
-            })
-            .unwrap();
-        assert!(!hush.read_with(cx, |app, _| app.stories.showing()));
+        for ana_open in [false, true] {
+            window
+                .update(cx, |_, window, cx| {
+                    hush.update(cx, |app, cx| {
+                        if ana_open {
+                            app.open_stories(window, cx);
+                        }
+                        app.select(ana.clone(), window, cx)
+                    })
+                })
+                .unwrap();
+            assert!(!hush.read_with(cx, |app, _| app.stories.showing()), "{ana_open}");
+        }
 
         // with no chat open, closing it leaves the keys nowhere hidden
         window

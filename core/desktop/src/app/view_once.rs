@@ -445,7 +445,9 @@ mod window_tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use gpui_kit::{gpui, AnyWindowHandle, AppContext as _, Context, Entity, TestAppContext, Window, WindowOptions};
+    use gpui_kit::{
+        gpui, AnyWindowHandle, AppContext as _, Context, Entity, Focusable as _, TestAppContext, Window, WindowOptions,
+    };
     use sig_core::projection::{Attachment, MessageDetails, MessageKind};
 
     use super::super::attach::window_tests::with_core;
@@ -681,6 +683,25 @@ mod window_tests {
         });
         act(window, &hush, cx, |app, window, cx| app.close_view_once(window, cx));
         assert!(!dir.exists(), "its copy is gone");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[gpui::test]
+    fn a_notification_for_its_chat_closes_the_look(cx: &mut TestAppContext) {
+        let (window, hush, data, file) = open("notified", cx);
+        act(window, &hush, cx, |app, window, cx| app.view_once(&file, window, cx));
+        until(&hush, cx, |app| app.view_once.viewer.is_some());
+        // the chat open, whose composer would get the keys under the look
+        act(window, &hush, cx, |app, window, cx| {
+            app.select("g:01".into(), window, cx)
+        });
+        assert!(hush.read_with(cx, |app, _| app.view_once.viewer.is_none()));
+        let composer = window
+            .update(cx, |_, window, cx| {
+                hush.read(cx).composer.focus_handle(cx).is_focused(window)
+            })
+            .unwrap();
+        assert!(composer, "the keys go to the chat");
         let _ = std::fs::remove_dir_all(&data);
     }
 }

@@ -648,6 +648,28 @@ mod window_tests {
     }
 
     #[gpui::test]
+    fn a_chat_opened_from_a_notification_closes_the_panel_and_its_sheet(cx: &mut TestAppContext) {
+        let (window, hush) = open(Demo::AddMembers, cx);
+        // the group open, whose composer would get the keys under the panel, and another chat
+        for chat in ["g:01".to_string(), format!("c:{}", crate::demo::ANA)] {
+            in_window(window, &hush, cx, |app, window, cx| {
+                if app.group.is_none() {
+                    app.open_group_info("g:01".into(), window, cx);
+                    app.add_group_members(window, cx);
+                }
+                app.select(chat.clone(), window, cx)
+            });
+            assert!(hush.read_with(cx, |app, _| app.group.is_none()), "{chat}");
+            let composer = window
+                .update(cx, |_, window, cx| {
+                    hush.read(cx).composer.focus_handle(cx).is_focused(window)
+                })
+                .unwrap();
+            assert!(composer, "the keys go to {chat}");
+        }
+    }
+
+    #[gpui::test]
     fn return_closes_the_panel_as_done_does_unless_a_control_has_the_keys(cx: &mut TestAppContext) {
         let (window, hush) = open(Demo::GroupInfo, cx);
         // Tab to Edit Name and Description…: Return presses it (on its release), as Space would

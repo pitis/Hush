@@ -916,20 +916,28 @@ impl Hush {
             .and_then(|path| self.picture(path))
     }
 
+    /// Opens chat `id`, the one open too (a notification's or the tray's click), into its composer.
     fn select(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        // a notification's or the tray's click: the keys go to the chat, not under the sheet
+        // what's over the chats about the one open goes (Group Info and its sheets, the safety
+        // number, a view-once look), and what holds nothing typed (About, the Core Log, stories)
         self.safety = Default::default();
         self.sheets = Default::default();
-        if self.selected.as_ref() == Some(&id) {
-            // from a dialog, whose field had the focus
-            self.composer.update(cx, |input, cx| input.focus(window, cx));
-            return cx.notify();
+        self.group = None;
+        self.end_view_once(cx);
+        self.stories.close();
+        if self.selected.as_ref() != Some(&id) {
+            self.switch(Some(id), window, cx);
         }
-        self.switch(Some(id), window, cx);
+        // a dialog or Settings stays with the keys, as the Mac's sheets and windows do: what's
+        // typed in it isn't lost
+        if self.can_search() {
+            self.composer.update(cx, |input, cx| input.focus(window, cx));
+        }
+        cx.notify();
     }
 
-    /// Leaves the open chat, its unsent text kept as its draft, for `id` (into its composer) or for
-    /// none.
+    /// Leaves the open chat, its unsent text kept as its draft, for `id` or for none (the keys let
+    /// go).
     fn switch(&mut self, id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = &id {
             self.chat_seen(id, cx);
@@ -944,9 +952,8 @@ impl Hush {
             self.drafts.keep(&left, unsent);
         }
         self.set_typed(compose::Typed::plain(draft), window, cx);
-        match self.selected {
-            Some(_) => self.composer.update(cx, |input, cx| input.focus(window, cx)),
-            None => window.blur(cx),
+        if self.selected.is_none() {
+            window.blur(cx);
         }
         self.load_members(cx);
         self.generation += 1;
@@ -955,8 +962,6 @@ impl Hush {
         self.clear_files(cx);
         self.clear_previews(cx);
         self.end_view_once(cx);
-        // a notification's click opens a chat from under the stories window: the keys go to it
-        self.stories.close();
         // the draft's link, as if typed: putting text in the field says nothing
         self.composer_changed(cx);
         self.clear_tray(cx);

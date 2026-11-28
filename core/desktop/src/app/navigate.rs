@@ -382,6 +382,22 @@ mod window_tests {
     }
 
     #[gpui::test]
+    fn a_chat_opened_from_a_notification_under_a_dialog_or_settings_leaves_them_the_keys(cx: &mut TestAppContext) {
+        let ana = format!("c:{}", crate::demo::ANA);
+        for (screen, name) in [(Demo::NewGroup, "New Group"), (Demo::Settings, "Settings")] {
+            let (window, hush) = open(screen, cx);
+            act(window, &hush, cx, |app, window, cx| app.select(ana.clone(), window, cx));
+            assert_eq!(open_chat(&hush, cx), Some(ana.clone()), "under {name}");
+            // what's typed is its own, not the chat's behind, and Esc closes it
+            cx.simulate_input(window, "x");
+            cx.simulate_keystrokes(window, "escape");
+            let typed = hush.read_with(cx, |app, cx| app.composer.read(cx).value().to_string());
+            assert_eq!(typed, "", "{name}");
+            assert!(hush.read_with(cx, |app, _| app.can_search()), "{name} closes");
+        }
+    }
+
+    #[gpui::test]
     fn the_arrows_in_the_search_field_move_through_the_chats_found(cx: &mut TestAppContext) {
         let (window, hush) = open(Demo::Chat, cx);
         cx.simulate_keystrokes(window, "secondary-k");
