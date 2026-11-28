@@ -1363,6 +1363,10 @@ impl Render for Hush {
 /// The window's layers in a real (headless) window: `cargo test -p hush-desktop --features snapshot`.
 #[cfg(all(test, feature = "snapshot"))]
 mod window_tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use std::time::Duration;
+
     use gpui_kit::{gpui, AppContext as _, Modifiers, TestAppContext, VisualTestContext, WindowOptions};
     use sig_core::HistoryStage;
 
@@ -1395,5 +1399,28 @@ mod window_tests {
         transfer(&mut cx, false);
         cx.simulate_click(ana, Modifiers::none());
         assert_eq!(open(&mut cx), Some(format!("c:{}", crate::demo::ANA)));
+    }
+
+    #[gpui::test]
+    fn an_idle_window_draws_its_times_again_every_minute(cx: &mut TestAppContext) {
+        let hush = cx.update(|cx| {
+            gpui_kit::init(cx);
+            let opened = gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| Hush::demo(Demo::Chat, window, cx))
+            });
+            opened.expect("the window opens").1
+        });
+        cx.run_until_parked();
+        let drawn = Rc::new(Cell::new(0));
+        let _watch = cx.update(|cx| {
+            let drawn = drawn.clone();
+            cx.observe(&hush, move |_, _| drawn.set(drawn.get() + 1))
+        });
+        // any minute has one start in it
+        for minute in 1..=3 {
+            cx.executor().advance_clock(Duration::from_secs(60));
+            cx.run_until_parked();
+            assert!(drawn.get() >= minute, "minute {minute}: drawn {} times", drawn.get());
+        }
     }
 }

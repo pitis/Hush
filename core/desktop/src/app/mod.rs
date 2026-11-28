@@ -286,8 +286,8 @@ impl Hush {
         app
     }
 
-    /// Whether the window is active and seen: registered once, outside `window`, which starting
-    /// over runs again.
+    /// Whether the window is active and seen, and its times current: registered once, outside
+    /// `window`, which starting over runs again.
     fn observe(window: &mut Window, cx: &mut Context<Self>) {
         cx.observe_window_activation(window, |this, window, cx| {
             this.window_active = window.is_window_active();
@@ -298,6 +298,16 @@ impl Hush {
         cx.observe_window_visibility(window, |this, _, window, cx| {
             this.window_visible = window.is_visible();
             this.mark_read(false, cx);
+        })
+        .detach();
+        // the times are worked out as they're drawn: an idle window draws them again on the
+        // minute (the Mac app's `TimelineView(.everyMinute)` and its midnight refresh)
+        cx.spawn(async move |this, cx| loop {
+            let wait = to_next_minute(chrono::Utc::now().timestamp_millis());
+            cx.background_executor().timer(wait).await;
+            if this.update(cx, |_, cx| cx.notify()).is_err() {
+                break;
+            }
         })
         .detach();
     }
@@ -1433,6 +1443,12 @@ fn server_failure(what: &str, e: &CoreError) -> String {
     }
 }
 
+/// How long from `now` (ms since 1970) until the next minute starts: when the times shown change
+/// ("Now" to "1m", and at midnight "Today" to "Yesterday").
+fn to_next_minute(now: i64) -> std::time::Duration {
+    std::time::Duration::from_millis((60_000 - now.rem_euclid(60_000)) as u64)
+}
+
 /// The rows that changed between two lists of keys, in order: each `(range, count)` replaces the
 /// rows in `range` of the list as the ones before it left it with `count` rows of `new`. The rows
 /// both have stay (messages keep their order), so a scroll position on one of them holds.
@@ -1487,7 +1503,7 @@ fn image_format(bytes: &[u8]) -> Option<ImageFormat> {
 
 #[cfg(test)]
 mod tests {
-    use super::{addable, changed_rows, describe, join_step, matching, JoinStep};
+    use super::{addable, changed_rows, describe, join_step, matching, to_next_minute, JoinStep};
     use sig_core::projection::{Conversation, ConversationKind, MessageKind, MessageStatus};
     use sig_core::{CoreError, GroupPreview};
 
@@ -1667,5 +1683,20 @@ mod tests {
             }
             assert_eq!(rows, new, "{old:?} to {new:?}");
         }
+    }
+
+    #[test]
+    fn the_times_are_drawn_again_as_each_minute_starts() {
+        use std::time::Duration;
+        let minute = 60_000;
+        assert_eq!(
+            to_next_minute(0),
+            Duration::from_secs(60),
+            "on the minute: the next one"
+        );
+        assert_eq!(to_next_minute(5 * minute + 30_000), Duration::from_secs(30));
+        assert_eq!(to_next_minute(5 * minute + 59_999), Duration::from_millis(1));
+        // before 1970
+        assert_eq!(to_next_minute(-1), Duration::from_millis(1));
     }
 }
