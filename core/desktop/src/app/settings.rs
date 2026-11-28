@@ -216,7 +216,8 @@ impl Hush {
             || self.safety.showing()
             || self.view_once.showing()
             || self.stories.showing()
-            || self.backup.showing();
+            || self.backup.showing()
+            || self.sheets.showing();
         if self.settings.panel.is_some() || over {
             return;
         }
@@ -581,9 +582,9 @@ impl Hush {
         .detach();
     }
 
-    /// Starts over with a fresh core, all that showed forgotten (`AppStore.restart`); the key and
-    /// the notifications shown go with the data they belong to, unless relinking or a restore kept
-    /// that.
+    /// Starts over with a fresh core, all that showed forgotten but the Core Log and the tray icon
+    /// (`AppStore.restart`); the key and the notifications shown go with the data they belong to,
+    /// unless relinking or a restore kept that.
     pub(super) fn restart(&mut self, forget_key: bool, window: &mut Window, cx: &mut Context<Self>) {
         // the old core is stopped: quitting has nothing of it to wait for
         if cx.has_global::<Core>() {
@@ -591,8 +592,11 @@ impl Hush {
         }
         let notifications = self.start_over(forget_key, cx);
         let systray = std::mem::take(&mut self.systray);
+        let core_log = std::mem::take(&mut self.core_log);
         *self = Self::window(window, cx);
         self.notifications = notifications;
+        // the errors that led here stay in the Core Log, as in the Mac app
+        self.core_log = core_log;
         // the tray icon stays, its unread chats gone with the rest
         self.systray = systray;
         self.systray_changed(chrono::Utc::now().timestamp_millis());
@@ -703,7 +707,6 @@ mod window_tests {
             })
             .expect("the window opens");
             super::shortcut(window, hush.downgrade(), cx);
-            super::super::navigate::shortcuts(window, hush.downgrade(), cx);
             (window, hush)
         });
         cx.run_until_parked();
@@ -899,10 +902,13 @@ mod window_tests {
     fn a_failed_relink_starts_over_too_and_says_so(cx: &mut TestAppContext) {
         let (window, hush, data) = open_with_core("relink-failed", Demo::Chat, keep_key, cx);
         act(window, &hush, cx, |app, window, cx| {
+            app.core_log.keep(chrono::Utc::now(), "the server went away".into());
             app.relinked(Err(CoreError::Closed), window, cx)
         });
         until(&hush, cx, |app| failed(app).is_some());
         assert!(started_over(&hush, cx), "not left with a stopped core");
+        let log = hush.read_with(cx, |app, _| app.core_log.text());
+        assert!(log.ends_with(" the server went away"), "the Core Log stays: {log}");
         let error = hush.read_with(cx, |app, _| app.error.clone()).unwrap_or_default();
         assert!(error.starts_with("Couldn't relink: "), "{error}");
         std::fs::remove_dir_all(&data).unwrap();

@@ -629,7 +629,7 @@ mod window_tests {
     use gpui_kit::{gpui, AnyWindowHandle, AppContext as _, Entity, Focusable as _, TestAppContext, WindowOptions};
 
     use super::super::attach::window_tests::with_core;
-    use super::super::{files, navigate, settings, Hush};
+    use super::super::{files, settings, Hush};
     use super::{key, Key};
     use crate::demo::{ANA, BOGDAN};
     use crate::Demo;
@@ -647,7 +647,6 @@ mod window_tests {
                 cx.new(|cx| Hush::demo(screen, window, cx))
             })
             .expect("the window opens");
-            navigate::shortcuts(window, hush.downgrade(), cx);
             settings::shortcut(window, hush.downgrade(), cx);
             (window, hush)
         });
@@ -695,14 +694,18 @@ mod window_tests {
         assert_eq!(shown(&hush, cx).map(|(k, _)| k.0).as_deref(), Some(crate::demo::ME));
 
         // the chats behind wait, and Settings
-        cx.simulate_keystrokes(window, "alt-down secondary-,");
+        cx.simulate_keystrokes(window, "alt-down alt-up secondary-,");
         assert_eq!(
             hush.read_with(cx, |app, _| app.selected.clone()).as_deref(),
             Some("g:01")
         );
         assert!(!hush.read_with(cx, |app, _| app.settings_open()));
         let still = shown(&hush, cx).map(|(k, _)| k.0);
-        assert_eq!(still.as_deref(), Some(crate::demo::ME), "⌥↓ isn't ↓ in the list");
+        assert_eq!(
+            still.as_deref(),
+            Some(crate::demo::ME),
+            "⌥↓ and ⌥↑ aren't ↓ and ↑ in the list"
+        );
         cx.simulate_keystrokes(window, "escape");
         assert!(hush.read_with(cx, |app, _| app.stories.viewer.is_none()));
         let composer = window

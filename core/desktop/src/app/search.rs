@@ -12,7 +12,6 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use sig_core::projection::{Conversation, MessageKey, SearchHit, HIGHLIGHT_END, HIGHLIGHT_START};
 
-use super::navigate::on;
 use super::view::{avatar, icon, label, section};
 use super::{describe, Hush, Screen, PAGE};
 use crate::style::Palette;
@@ -66,17 +65,6 @@ pub fn keys() -> [KeyBinding; 2] {
     ]
 }
 
-/// What `keys` do, wherever the window's focus is (none at first): the window's views see a
-/// shortcut only on the way from the focused element.
-pub fn shortcuts(window: AnyWindowHandle, hush: WeakEntity<Hush>, cx: &mut App) {
-    on(window, &hush, cx, |app, _: &Search, window, cx| {
-        app.focus_search(window, cx)
-    });
-    on(window, &hush, cx, |app, _: &SearchInChat, window, cx| {
-        app.search_in_chat(window, cx)
-    });
-}
-
 impl Hush {
     /// The sidebar is there, with no dialog over it.
     pub(super) fn can_search(&self) -> bool {
@@ -87,6 +75,7 @@ impl Hush {
             && !self.view_once.showing()
             && !self.settings_open()
             && !self.stories.showing()
+            && !self.sheets.showing()
     }
 
     /// The sidebar's search field gets the keys.
@@ -97,7 +86,7 @@ impl Hush {
     }
 
     /// Searches the open chat only; nothing with no chat open (the Mac app's item is disabled).
-    fn search_in_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn search_in_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.selected.clone().filter(|_| self.can_search()) else {
             return;
         };
@@ -677,7 +666,7 @@ mod window_tests {
     use gpui_kit::{gpui, AnyWindowHandle, App, AppContext as _, Entity, FocusHandle, Focusable as _, TestAppContext};
 
     use super::super::{Hush, PAGE};
-    use super::{keys, shortcuts, Search, SearchInChat};
+    use super::{keys, Search, SearchInChat};
     use crate::Demo;
 
     fn open(screen: Demo, cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Hush>) {
@@ -688,7 +677,6 @@ mod window_tests {
                 cx.new(|cx| Hush::demo(screen, window, cx))
             })
             .expect("the window opens");
-            shortcuts(window, hush.downgrade(), cx);
             (window, hush)
         });
         cx.run_until_parked();

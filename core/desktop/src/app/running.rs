@@ -75,7 +75,7 @@ fn answer_launches(window: AnyWindowHandle, cx: &mut App) {
 
 /// The system's close: with the core open the window only goes out of sight and Hush runs on;
 /// without one (not open yet, or it couldn't open: nothing runs) it closes, and Hush quits with it.
-fn closing(hush: &WeakEntity<Hush>, window: &mut Window, cx: &mut App) -> bool {
+pub(super) fn closing(hush: &WeakEntity<Hush>, window: &mut Window, cx: &mut App) -> bool {
     if !cx.has_global::<Core>() {
         return true;
     }
@@ -280,6 +280,7 @@ mod window_tests {
     use gpui_kit::{gpui, AnyWindowHandle, AppContext as _, Entity, TestAppContext, VisualTestContext, WindowOptions};
     use sig_core::Client;
 
+    use super::super::menus::CloseWindow;
     use super::super::{Core, Home, Hush};
     use super::{show_running, FILE};
     use crate::demo::ANA;
@@ -384,6 +385,29 @@ mod window_tests {
         cx.run_until_parked();
         assert!(hush.read_with(cx, |app, _| app.window_active), "brought up");
         stop(client, &dir, cx);
+    }
+
+    #[gpui::test]
+    fn close_window_closes_as_the_close_button_does(cx: &mut TestAppContext) {
+        let (window, hush, dir) = open("close-window", Demo::ViewOnce, cx);
+        let client = with_core(&dir, &hush, cx);
+        let closed = std::rc::Rc::new(std::cell::Cell::new(false));
+        let seen = closed.clone();
+        cx.update(|cx| cx.on_window_closed(move |_, _| seen.set(true)).detach());
+        cx.dispatch_action(window, CloseWindow);
+        assert!(!closed.get(), "out of sight, still running");
+        assert!(
+            !hush.read_with(cx, |app, _| app.view_once.showing()),
+            "the look went with it"
+        );
+
+        // with no core, nothing runs: it closes
+        futures::executor::block_on(Compat::new(client.stop()));
+        cx.update(|cx| cx.remove_global::<Core>());
+        cx.dispatch_action(window, CloseWindow);
+        cx.run_until_parked();
+        assert!(closed.get());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[gpui::test]

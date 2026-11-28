@@ -666,7 +666,6 @@ mod window_tests {
                 cx.new(|cx| Hush::demo(screen, window, cx))
             })
             .expect("the window opens");
-            super::super::navigate::shortcuts(window, hush.downgrade(), cx);
             (window, hush)
         });
         cx.run_until_parked();

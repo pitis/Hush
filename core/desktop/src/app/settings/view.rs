@@ -12,6 +12,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::{chosen, Appearance, Choice, NotificationContent, Panel};
+use crate::app::menus::Sheet;
 use crate::app::systray::ShowInTray;
 use crate::app::view::{card, empty_state, field, icon, label, modal};
 use crate::app::{login, Hush, Screen};
@@ -111,12 +112,20 @@ impl Hush {
                         .text_color(p.danger)
                 }))
                 .child(
-                    h_flex().child(div().flex_1()).child(
-                        Button::new("settings-done")
-                            .primary()
-                            .label("Done")
-                            .on_click(cx.listener(|this, _, window, cx| this.close_settings(window, cx))),
-                    ),
+                    h_flex()
+                        // the Mac app's Window ▸ Core Log: Windows and Linux have no menu bar
+                        .child(
+                            Button::new("core-log").ghost().small().label("Core Log…").on_click(
+                                cx.listener(|this, _, window, cx| this.show_sheet(Sheet::CoreLog, window, cx)),
+                            ),
+                        )
+                        .child(div().flex_1())
+                        .child(
+                            Button::new("settings-done")
+                                .primary()
+                                .label("Done")
+                                .on_click(cx.listener(|this, _, window, cx| this.close_settings(window, cx))),
+                        ),
                 )
                 .focus_trap("settings", &s.focus),
         ))

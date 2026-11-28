@@ -5,6 +5,8 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use sig_core::projection::Conversation;
 
+use super::attach::AttachFiles;
+use super::search::{Search, SearchInChat};
 use super::Hush;
 
 actions!(
@@ -67,36 +69,36 @@ pub fn keys() -> Vec<KeyBinding> {
     keys
 }
 
-/// What `keys` and the Chats menu do, wherever the window's focus is (none at first); each lands
-/// in the composer, as in Desktop.
-pub fn shortcuts(window: AnyWindowHandle, hush: WeakEntity<Hush>, cx: &mut App) {
-    on(window, &hush, cx, |app, _: &FindChat, window, cx| {
-        app.focus_search(window, cx)
-    });
-    on(window, &hush, cx, |app, _: &PreviousChat, window, cx| {
-        app.step_chat(true, false, window, cx)
-    });
-    on(window, &hush, cx, |app, _: &NextChat, window, cx| {
-        app.step_chat(false, false, window, cx)
-    });
-    on(window, &hush, cx, |app, _: &PreviousUnreadChat, window, cx| {
-        app.step_chat(true, true, window, cx)
-    });
-    on(window, &hush, cx, |app, _: &NextUnreadChat, window, cx| {
-        app.step_chat(false, true, window, cx)
-    });
-    on(window, &hush, cx, |app, n: &JumpToChat, window, cx| {
-        app.jump_to_chat(n.0, window, cx)
-    });
-    on(window, &hush, cx, |app, _: &FocusComposer, window, cx| {
-        app.focus_composer(window, cx)
-    });
-    on(window, &hush, cx, |app, _: &CloseChat, window, cx| {
-        app.close_chat(window, cx)
-    });
+impl Hush {
+    /// What `keys` and the Chats menu do, on the window's root while they can act (the Mac app's
+    /// `ChatCommands` rules): a menu item greys and its keys do nothing when no element on the
+    /// focused one's way handles its action. The chat-switching ones land in the composer, as in
+    /// Desktop.
+    pub(super) fn chats_actions(&self, root: Div, cx: &mut Context<Self>) -> Div {
+        let can = self.can_search();
+        let open = can && self.selected.is_some();
+        root.when(can, |root| {
+            root.on_action(cx.listener(|app, _: &FindChat, window, cx| app.focus_search(window, cx)))
+                .on_action(cx.listener(|app, _: &Search, window, cx| app.focus_search(window, cx)))
+                .on_action(cx.listener(|app, _: &PreviousChat, window, cx| app.step_chat(true, false, window, cx)))
+                .on_action(cx.listener(|app, _: &NextChat, window, cx| app.step_chat(false, false, window, cx)))
+                .on_action(cx.listener(|app, _: &PreviousUnreadChat, window, cx| app.step_chat(true, true, window, cx)))
+                .on_action(cx.listener(|app, _: &NextUnreadChat, window, cx| app.step_chat(false, true, window, cx)))
+                .on_action(cx.listener(|app, n: &JumpToChat, window, cx| app.jump_to_chat(n.0, window, cx)))
+        })
+        .when(open, |root| {
+            root.on_action(cx.listener(|app, _: &SearchInChat, window, cx| app.search_in_chat(window, cx)))
+                .on_action(cx.listener(|app, _: &FocusComposer, window, cx| app.focus_composer(window, cx)))
+                .on_action(cx.listener(|app, _: &CloseChat, window, cx| app.close_chat(window, cx)))
+        })
+        // not in a message request, nor while editing
+        .when(can && self.can_attach(), |root| {
+            root.on_action(cx.listener(|app, _: &AttachFiles, window, cx| app.choose_files(window, cx)))
+        })
+    }
 }
 
-/// `f` on the app for each `A`, wherever the keys are.
+/// `f` on the app for each `A`, wherever the keys are, and always offered by the menus.
 pub(super) fn on<A: Action + Clone>(
     window: AnyWindowHandle,
     hush: &WeakEntity<Hush>,
@@ -260,11 +262,17 @@ mod tests {
 #[cfg(all(test, feature = "snapshot"))]
 mod window_tests {
     use gpui_kit::WindowOptions;
-    use gpui_kit::{gpui, AnyWindowHandle, App, AppContext as _, Entity, FocusHandle, Focusable as _, TestAppContext};
+    use gpui_kit::{
+        gpui, Action, AnyWindowHandle, App, AppContext as _, Entity, FocusHandle, Focusable as _, TestAppContext,
+    };
 
-    use super::super::Hush;
-    use super::{shortcuts, NextChat};
-    use crate::demo::BOGDAN;
+    use super::super::attach::AttachFiles;
+    use super::super::core_log::OpenCoreLog;
+    use super::super::menus::CloseWindow;
+    use super::super::search::{Search, SearchInChat};
+    use super::super::{DialogKind, Hush, Screen};
+    use super::{CloseChat, FindChat, FocusComposer, JumpToChat, NextChat, PreviousUnreadChat};
+    use crate::demo::{BOGDAN, STRANGER};
     use crate::Demo;
 
     fn open(screen: Demo, cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Hush>) {
@@ -275,8 +283,6 @@ mod window_tests {
                 cx.new(|cx| Hush::demo(screen, window, cx))
             })
             .expect("the window opens");
-            shortcuts(window, hush.downgrade(), cx);
-            super::super::search::shortcuts(window, hush.downgrade(), cx);
             (window, hush)
         });
         cx.run_until_parked();
@@ -392,5 +398,95 @@ mod window_tests {
         // the search goes on
         assert!(focused(window, &hush, search, cx));
         assert_eq!(hush.read_with(cx, |app, _| app.query.clone()), "bo");
+    }
+
+    /// Whether the menu bar offers `action`: macOS asks GPUI this of each item as its menu opens.
+    fn offered(action: &dyn Action, cx: &mut TestAppContext) -> bool {
+        cx.update(|cx| cx.is_action_available(action))
+    }
+
+    fn act(
+        window: AnyWindowHandle,
+        hush: &Entity<Hush>,
+        cx: &mut TestAppContext,
+        f: impl FnOnce(&mut Hush, &mut gpui_kit::Window, &mut gpui_kit::Context<Hush>),
+    ) {
+        window
+            .update(cx, |_, window, cx| hush.update(cx, |app, cx| f(app, window, cx)))
+            .unwrap();
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn the_chats_menu_offers_only_what_can_act(cx: &mut TestAppContext) {
+        let (window, hush) = open(Demo::Chat, cx);
+        // the window the menus ask about
+        window.update(cx, |_, window, _| window.activate_window()).unwrap();
+        let in_chat: [&dyn Action; 4] = [&SearchInChat, &FocusComposer, &AttachFiles, &CloseChat];
+        let anywhere: [&dyn Action; 5] = [&FindChat, &Search, &NextChat, &PreviousUnreadChat, &JumpToChat(1)];
+        // the Family group open, no field focused yet (Hush's root has the keys)
+        for action in in_chat.iter().chain(&anywhere) {
+            assert!(offered(*action, cx), "{}", action.name());
+        }
+        // an edit changes the text only
+        act(window, &hush, cx, |app, window, cx| {
+            let ours = app.messages.iter().rev().find(|m| m.is_outgoing && !m.deleted).cloned();
+            app.start_editing(&ours.expect("one of ours"), window, cx);
+        });
+        assert!(!offered(&AttachFiles, cx), "while editing");
+        assert!(offered(&SearchInChat, cx));
+
+        // a message request is answered before anything is sent; its composer goes, and Hush's
+        // root takes the keys
+        cx.simulate_keystrokes(window, "secondary-6");
+        assert_eq!(open_chat(&hush, cx), Some(format!("c:{STRANGER}")));
+        assert!(!offered(&AttachFiles, cx), "in a request");
+        assert!(offered(&CloseChat, cx));
+
+        // no chat open: what needs one is off, and the keys still do the rest
+        cx.simulate_keystrokes(window, "secondary-shift-c");
+        for action in in_chat {
+            assert!(!offered(action, cx), "{}", action.name());
+        }
+        for action in anywhere {
+            assert!(offered(action, cx), "{}", action.name());
+        }
+        cx.simulate_keystrokes(window, "secondary-2");
+        assert_eq!(open_chat(&hush, cx), Some(format!("c:{}", crate::demo::ANA)));
+        assert!(focused(window, &hush, composer, cx));
+
+        // the whole menu waits for a dialog over the chats, and for the chats
+        act(window, &hush, cx, |app, window, cx| {
+            app.open_dialog(DialogKind::Username, window, cx)
+        });
+        for action in in_chat.iter().chain(&anywhere) {
+            assert!(!offered(*action, cx), "{} under a dialog", action.name());
+        }
+        assert!(
+            offered(&OpenCoreLog, cx) && offered(&CloseWindow, cx),
+            "the Window menu's stay"
+        );
+        // Esc leaves no field with the keys: Hush's root takes them, each time
+        cx.simulate_keystrokes(window, "escape alt-down");
+        assert_eq!(open_chat(&hush, cx), Some(format!("c:{BOGDAN}")));
+        act(window, &hush, cx, |app, window, cx| {
+            app.open_dialog(DialogKind::Username, window, cx)
+        });
+        cx.simulate_keystrokes(window, "escape secondary-k");
+        assert!(focused(window, &hush, search, cx));
+
+        act(window, &hush, cx, |app, window, cx| {
+            app.dialog = None;
+            app.screen = Screen::Link { url: None };
+            window.blur(cx);
+            cx.notify();
+        });
+        for action in in_chat.iter().chain(&anywhere) {
+            assert!(!offered(*action, cx), "{} while linking", action.name());
+        }
+        assert!(
+            offered(&OpenCoreLog, cx) && offered(&CloseWindow, cx),
+            "the Window menu's stay"
+        );
     }
 }

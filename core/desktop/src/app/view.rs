@@ -1341,12 +1341,15 @@ impl Render for Hush {
             Screen::Chats => self.render_group_info(p, cx),
             _ => vec![],
         };
-        div()
+        let root = div()
             .relative()
             .size_full()
             .bg(p.window)
             .text_color(p.text)
             .text_size(px(13.))
+            // on no area, so clicks leave the focus where it is
+            .child(div().track_focus(&self.focus));
+        self.menu_actions(root, cx)
             .child(screen)
             .children(history)
             .children(dialog)
@@ -1357,6 +1360,7 @@ impl Render for Hush {
             .children(self.render_settings(p, cx))
             // Back Up opens from Settings: over it
             .children(self.render_backup(p, cx))
+            .children(self.render_sheets(p, cx))
     }
 }
 

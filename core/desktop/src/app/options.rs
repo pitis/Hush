@@ -358,7 +358,7 @@ mod window_tests {
     };
 
     use super::super::attach::window_tests::with_core;
-    use super::super::{search, Hush};
+    use super::super::Hush;
     use crate::Demo;
 
     /// `screen`'s open chat with its Chat Options menu open.
@@ -370,7 +370,6 @@ mod window_tests {
                 cx.new(|cx| Hush::demo(screen, window, cx))
             })
             .expect("the window opens");
-            search::shortcuts(window, hush.downgrade(), cx);
             (window, hush)
         });
         let mut cx = VisualTestContext::from_window(window, cx);
