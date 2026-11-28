@@ -37,6 +37,7 @@ mod options;
 mod paging;
 mod polls;
 mod previews;
+mod safety;
 pub mod search;
 pub mod settings;
 mod stickers;
@@ -166,6 +167,8 @@ pub struct Hush {
     dialog: Option<Dialog>,
     /// The Group Info panel, over the window.
     group: Option<group::Panel>,
+    /// A contact's safety number, over the window.
+    safety: safety::Safety,
     /// A join request is being withdrawn, or an invitation answered.
     answering: bool,
     /// The archive, and the chat changes on their way.
@@ -422,6 +425,7 @@ impl Hush {
             contacts: vec![],
             dialog: None,
             group: None,
+            safety: Default::default(),
             answering: false,
             chat_actions: Default::default(),
             actions: actions::Actions::new(window, cx),
@@ -512,12 +516,15 @@ impl Hush {
                     _ => {}
                 }
             }
-            crate::Demo::Events | crate::Demo::ChatStyle => {
+            crate::Demo::Events | crate::Demo::ChatStyle | crate::Demo::SafetyNumber => {
                 app.screen = Screen::Chats;
                 app.chats = crate::demo::chats();
                 app.demo_events(cx);
                 if let crate::Demo::ChatStyle = screen {
                     app.demo_style();
+                }
+                if let crate::Demo::SafetyNumber = screen {
+                    app.demo_safety_number(window, cx);
                 }
             }
             crate::Demo::ChatMenu | crate::Demo::Request | crate::Demo::Archive => {
@@ -721,6 +728,7 @@ impl Hush {
         if !matches!(self.screen, Screen::Chats) {
             self.dialog = None;
             self.group = None;
+            self.safety = Default::default();
             self.end_view_once(cx);
             self.stories.close();
         }
@@ -826,6 +834,8 @@ impl Hush {
     }
 
     fn select(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        // a notification's or the tray's click: the keys go to the chat, not under the sheet
+        self.safety = Default::default();
         if self.selected.as_ref() == Some(&id) {
             // from a dialog, whose field had the focus
             self.composer.update(cx, |input, cx| input.focus(window, cx));

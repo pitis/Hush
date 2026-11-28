@@ -199,7 +199,11 @@ impl Hush {
 
     /// The Stories button: the window over the chats, on the first chat's first story.
     pub(super) fn open_stories(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let over = self.dialog.is_some() || self.group.is_some() || self.settings_open() || self.view_once.showing();
+        let over = self.dialog.is_some()
+            || self.group.is_some()
+            || self.safety.showing()
+            || self.settings_open()
+            || self.view_once.showing();
         if over || self.stories.list.is_empty() {
             return;
         }

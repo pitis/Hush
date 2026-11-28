@@ -1,8 +1,8 @@
 //! What happened in the open chat that isn't a message, among its messages: timer changes, calls,
-//! session resets, safety numbers, and messages that couldn't be decrypted, with Reset Secure
-//! Session… (the Mac app's `ChatEventRow`, `DecryptionNotice` and `Timeline.items`). A message's row
-//! shows the events before it, and the last row those after it too, so the timeline's rows stay its
-//! messages.
+//! session resets, safety numbers (with View Safety Number), and messages that couldn't be
+//! decrypted, with Reset Secure Session… (the Mac app's `ChatEventRow`, `DecryptionNotice` and
+//! `Timeline.items`). A message's row shows the events before it, and the last row those after it
+//! too, so the timeline's rows stay its messages.
 
 use std::collections::HashSet;
 use std::ops::Range;
@@ -49,6 +49,8 @@ pub(super) struct Line {
     missed: bool,
     /// Reset Secure Session… under the notice.
     reset: Option<Reset>,
+    /// View Safety Number under a safety number change: whose (ACI), and their name.
+    safety: Option<(String, String)>,
 }
 
 /// Reset Secure Session… for a chat (the one clicked, whatever is open when the prompt is answered).
@@ -169,6 +171,7 @@ impl Hush {
                 ConversationKind::Group => self.name(&e.author),
                 ConversationKind::Direct => text::title(c, self.own_aci.as_deref()),
             };
+            let safety = (e.kind == ChatEventKind::SafetyNumberChanged).then(|| (e.author.clone(), who.clone()));
             let (symbol, words, reset) = match shown {
                 Shown::Event(_) => {
                     let (symbol, words) = said(e, &who, self.own_aci.as_deref() == Some(e.author.as_str()));
@@ -192,6 +195,7 @@ impl Hush {
                 text: words,
                 missed: e.kind == ChatEventKind::MissedCall,
                 reset,
+                safety,
             });
             above = Some(list[last].at);
         }
@@ -306,6 +310,22 @@ pub(super) fn render<'a>(
                     })
                 })
         });
+        let safety = l.safety.clone().map(|(aci, who)| {
+            let this = this.clone();
+            div()
+                .id("view-safety-number")
+                .role(Role::Button)
+                .aria_label("View Safety Number")
+                .text_size(px(12.))
+                .text_color(p.accent)
+                .cursor_pointer()
+                .child("View Safety Number")
+                .on_click(move |_, window, cx| {
+                    let _ = this.update(cx, |app, cx| {
+                        app.open_safety_number(aci.clone(), who.clone(), window, cx)
+                    });
+                })
+        });
         let event = v_flex()
             .items_center()
             .gap(px(4.))
@@ -316,7 +336,8 @@ pub(super) fn render<'a>(
                         .text_color(color),
                 ),
             )
-            .children(reset);
+            .children(reset)
+            .children(safety);
         v_flex()
             .id(("event", l.id as usize))
             .w_full()
@@ -770,5 +791,38 @@ mod window_tests {
             ..ana
         };
         assert!(after(&hush, Some(by_number), cx)[1].reset.is_none());
+    }
+
+    #[gpui::test]
+    fn a_safety_number_change_offers_the_number_with_whom_it_is_about(cx: &mut TestAppContext) {
+        let (_, hush) = open(cx);
+        let last = hush.read_with(cx, |app, _| app.messages.last().unwrap().sent_at);
+        let event = |id: i64, kind| ChatEvent {
+            id,
+            conversation_id: format!("c:{ANA}"),
+            at: last + id,
+            kind,
+            author: ANA.into(),
+            value: None,
+        };
+        hush.update(cx, |app, _| {
+            app.events.list = vec![
+                event(1, ChatEventKind::SafetyNumberChanged),
+                event(2, ChatEventKind::MissedCall),
+            ];
+        });
+        let offered = |c: Option<Conversation>, cx: &mut TestAppContext| -> Vec<Option<(String, String)>> {
+            after(&hush, c, cx).into_iter().map(|l| l.safety).collect()
+        };
+        let ana = Some((ANA.to_string(), "Ana Popescu".to_string()));
+        assert_eq!(offered(None, cx), [ana.clone(), None]);
+        // in a group, with its author
+        let family = Conversation {
+            id: "g:x".into(),
+            kind: ConversationKind::Group,
+            title: "Family".into(),
+            ..hush.read_with(cx, |app, _| open_chat(app))
+        };
+        assert_eq!(offered(Some(family), cx), [ana, None]);
     }
 }
