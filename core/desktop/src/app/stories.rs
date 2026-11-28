@@ -1,7 +1,7 @@
 //! Stories (the Mac app's `StoriesView.swift`, `StoryList`): the last day's, by chat, behind the
 //! Stories button with the count of new ones; a window over the chats steps through them, each
 //! marked seen once shown. They are only shown: the Mac app neither replies to stories nor posts
-//! them.
+//! them. A reply or reaction to one shows it in the chat (`MessageRow.bubble`'s story header).
 
 use std::cmp::Reverse;
 use std::collections::HashSet;
@@ -41,7 +41,7 @@ impl Stories {
 }
 
 pub(super) struct Viewer {
-    /// The chats' order as it opened: seeing a story doesn't move its chat under ←/→.
+    /// The chats' order as it opened: seeing a story doesn't move its chat under the arrow keys.
     order: Vec<String>,
     /// The chat whose stories show, and which of them.
     chat: Option<String>,
@@ -76,12 +76,16 @@ impl Group<'_> {
     }
 }
 
-/// What a reply or reaction to a story shows of it, above its text (`MessageRow`'s story header).
+/// What a reply or reaction to a story shows of it, above its text (`MessageRow.bubble`'s story
+/// header).
 pub(super) struct Quote {
     pub header: String,
-    /// What the story says, while it lasts (a day); after, the header alone.
+    /// How the story is quoted (`quote_text`); None once it's gone (a day on): the header shows
+    /// alone.
     pub text: Option<String>,
-    /// A photo story's picture once it's here (`Some(None)` while it's decoded).
+    /// A photo story's picture, drawn beside `text` (so only while the story lasts): `Some(None)`
+    /// while it decodes (a blank box its size); None when there's none to show (not a photo, not
+    /// downloaded, or it didn't decode).
     pub picture: Option<Option<Arc<RenderImage>>>,
 }
 
@@ -102,7 +106,7 @@ fn quote_header(m: &Message) -> Option<String> {
 }
 
 /// What a story a reply answers says: its words (else its link), or what its file is
-/// ("📷 Photo") (`Placeholder.storyText`).
+/// ("📷 Photo"), else "Story" (`Placeholder.storyText`).
 fn quote_text(s: &Story) -> String {
     match (&s.text, &s.file) {
         (Some(t), _) if !t.text.is_empty() => t.text.clone(),
@@ -209,7 +213,7 @@ impl Hush {
     fn set_stories(&mut self, list: Vec<Story>, cx: &mut Context<Self>) {
         let gone = left(&self.stories.list, &list);
         self.drop_story_copies(&gone);
-        // a story the open chat answers came, went or changed: its rows' heights may have too
+        // the stories changed and a row answers one: its height may have too (whichever it was)
         if self.stories.list != list && self.messages.iter().any(|m| m.story.is_some()) {
             self.timeline.update(cx, |t, cx| t.remeasure(cx));
         }
@@ -326,7 +330,8 @@ impl Hush {
         cx.notify();
     }
 
-    /// ↑/↓: the chat above or below in the list, on its first story (the Mac's list moves so).
+    /// ↑/↓: the chat above or below in the list, on its first story (`StoriesView`'s
+    /// `List(selection:)`, its index back to 0 on a new selection).
     fn step_story_chat(&mut self, by: isize, cx: &mut Context<Self>) {
         let Some(v) = &self.stories.viewer else { return };
         let groups = self.story_groups();
@@ -462,11 +467,13 @@ mod tests {
         ]
     }
 
-    /// A reply (or with `emoji`, a reaction) to Ana's story, ours if `outgoing`.
+    /// In Ana's chat, a reply (or with `emoji`, a reaction): ours to her story if `outgoing`, else
+    /// hers to ours.
     fn answer(outgoing: bool, emoji: Option<&str>) -> Message {
+        let (author, story_author) = if outgoing { (ME, "ana") } else { ("ana", ME) };
         Message {
             conversation_id: "c:ana".into(),
-            author: if outgoing { ME } else { "ana" }.into(),
+            author: author.into(),
             sent_at: 50,
             received_at: 50,
             body: None,
@@ -480,7 +487,7 @@ mod tests {
             expires_in: 0,
             expires_at: None,
             story: Some(MessageKey {
-                author: "ana".into(),
+                author: story_author.into(),
                 sent_at: 30,
             }),
         }
@@ -690,6 +697,8 @@ mod window_tests {
             Some("g:01")
         );
         assert!(!hush.read_with(cx, |app, _| app.settings_open()));
+        let still = shown(&hush, cx).map(|(k, _)| k.0);
+        assert_eq!(still.as_deref(), Some(crate::demo::ME), "⌥↓ isn't ↓ in the list");
         cx.simulate_keystrokes(window, "escape");
         assert!(hush.read_with(cx, |app, _| app.stories.viewer.is_none()));
         let composer = window
@@ -940,6 +949,30 @@ mod window_tests {
         // its story gone: the header alone
         assert_eq!(quote(3), Some(("Reacted 🔥 to your story", None)));
 
+        // the rows reload (a message came): the photo's picture is kept, not decoded again
+        hush.update(cx, |app, cx| app.set_messages(app.messages.clone(), cx));
+        let shown = rows(&hush, cx);
+        let picture = |i: usize| shown[i].story.as_ref().map(|q| q.picture.as_ref().map(Option::is_some));
+        assert_eq!(picture(1), Some(Some(true)));
+
+        // the photo not downloaded: what it is, without a picture (as on the Mac)
+        hush.update(cx, |app, cx| {
+            let mut list = app.stories.list.clone();
+            let photo = list
+                .iter_mut()
+                .find_map(|s| s.file.as_mut().filter(|f| files::is_image(f)));
+            let photo = photo.expect("Ana's photo");
+            photo.state = AttachmentState::Pending;
+            photo.path = None;
+            app.set_stories(list, cx);
+        });
+        let shown = rows(&hush, cx);
+        let quoted = shown[1]
+            .story
+            .as_ref()
+            .map(|q| (q.text.as_deref(), q.picture.is_none()));
+        assert_eq!(quoted, Some((Some("📷 Photo"), true)));
+
         // Ana's words expire: the reaction to them keeps its header
         hush.update(cx, |app, cx| {
             let list = app.stories.list.iter().filter(|s| s.author != ANA || s.text.is_none());
@@ -950,16 +983,20 @@ mod window_tests {
         let header = shown[2].story.as_ref().map(|q| (q.header.as_str(), q.text.is_some()));
         assert_eq!(header, Some(("You reacted ❤️ to their story", false)));
 
-        // deleted: no header, as no quote
+        // deleted, a reply or a reaction: no story header, as a deleted reply shows no quote
         hush.update(cx, |app, cx| {
             let mut page = app.messages.clone();
-            page[0].deleted = true;
-            page[0].body = None;
+            for m in [0, 2] {
+                page[m].deleted = true;
+                page[m].body = None;
+            }
             app.set_messages(page, cx);
         });
         let shown = rows(&hush, cx);
-        assert!(shown[0].story.is_none());
-        assert_eq!(shown[0].text, "This message was deleted");
+        for m in [0, 2] {
+            assert!(shown[m].story.is_none());
+            assert_eq!(shown[m].text, "This message was deleted");
+        }
     }
 
     #[gpui::test]

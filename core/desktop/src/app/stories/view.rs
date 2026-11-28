@@ -1,5 +1,6 @@
-//! What the stories draw: the Stories button by New Chat (`SidebarView.swift`), and their window
-//! over the chats, the chats on the left and the story on the right (`StoriesView.swift`'s sizes).
+//! What the stories draw: the Stories button by New Chat (`SidebarView.swift`), their window
+//! over the chats, the chats on the left and the story on the right (`StoriesView.swift`'s sizes),
+//! and the story a reply or reaction answers, above its text.
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::spinner::Spinner;

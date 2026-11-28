@@ -124,7 +124,7 @@ impl Hush {
             .as_ref()
             .filter(|_| matches!(m.kind, MessageKind::StoryReaction { .. }));
         let spoken = reacted.map_or(spoken, |q| q.header.clone());
-        // its card, button or picture stands for its words (still read out)
+        // its card, button, picture or story header stands for its words (what it says is still read out)
         let pictured = matches!(sticker, Some(files::Sticker::Picture(_)));
         let (body, runs) = match poll.is_some() || view_once.is_some() || pictured || reacted.is_some() {
             true => (String::new(), vec![]),
@@ -1060,8 +1060,9 @@ fn render_row(row: &Row, out_fill: &Background, act: &ActionCx, this: &WeakEntit
         .text_color(color)
         .children(actions::view::quote(&row.actions, act, p, behind))
         .children(row.story.as_ref().map(stories::view::quote))
-        // files without a caption: the time sits under them on the right
-        .when(row.text.is_empty(), |this| this.items_end())
+        // files without a caption: the time sits under them on the right (a reaction's, as the
+        // Mac's, under its story on the left)
+        .when(row.text.is_empty() && row.story.is_none(), |this| this.items_end())
         .children(files::render(&row.files, this, color, behind))
         .children(previews::card(&row.preview, this, color))
         .child(line)
