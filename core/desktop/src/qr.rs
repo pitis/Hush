@@ -3,10 +3,10 @@ use gpui_kit::{black, canvas, fill, point, px, size, white, Bounds, IntoElement,
 /// The quiet border a scanner needs around the code, in modules.
 const QUIET: usize = 4;
 
-/// `text` as a QR code `side` pixels wide: whole pixels per module, so all modules are the same
-/// size.
-pub fn code(text: &str, side: f32) -> Option<impl IntoElement> {
-    let code = qrcode::QrCode::new(text.as_bytes()).ok()?;
+/// `data` (a link, or a safety number's bytes) as a QR code `side` pixels wide: whole pixels per
+/// module, so all modules are the same size.
+pub fn code(data: impl AsRef<[u8]>, side: f32) -> Option<impl IntoElement> {
+    let code = qrcode::QrCode::new(data).ok()?;
     let n = code.width();
     let dark: Vec<bool> = code.to_colors().into_iter().map(|c| c == qrcode::Color::Dark).collect();
     let module = (side / (n + 2 * QUIET) as f32).floor().max(1.);

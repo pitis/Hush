@@ -197,6 +197,12 @@ pub fn timed_chat() -> (Vec<Message>, Vec<ChatEvent>) {
     (messages, events)
 }
 
+/// A made-up safety number with Ana: its digits, and bytes for its code, as many as a real one's.
+pub fn safety_number() -> (String, Vec<u8>) {
+    let digits = "053168194274630518092736415280937164052839174605283917460528391746";
+    (digits[..60].into(), (0..74u8).map(|i| i.wrapping_mul(97)).collect())
+}
+
 /// The message request's messages.
 pub fn request() -> Vec<Message> {
     let mut hi = message(STRANGER, 200 * 60, "Hi!");
