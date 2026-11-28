@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use gpui_kit::base::{TextSelection, TextSelectionHandle, TextSelectionRegistration, TextSelectionRun};
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::input::MoveUp;
+use gpui_kit::component::input::{Input, InputState, MoveUp};
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_kit::component::popover::{Popover, PopoverState};
 use gpui_kit::component::tooltip::Tooltip;
@@ -33,6 +33,8 @@ pub(in crate::app) struct ActionCx {
     focus: FocusHandle,
     /// The font monospace text is in.
     pub mono: SharedString,
+    /// The reaction picker's field that "+" focuses.
+    other: Entity<InputState>,
 }
 
 impl Hush {
@@ -41,6 +43,7 @@ impl Hush {
             app: cx.entity().downgrade(),
             focus: self.actions.focus().clone(),
             mono: cx.theme().mono_font_family.clone(),
+            other: self.actions.other.clone(),
         }
     }
 
@@ -252,8 +255,27 @@ pub(in crate::app) fn beside(bubble: Div, row: &Rc<RowActions>, outgoing: bool, 
     wrap.child(buttons)
 }
 
-/// Signal's reactions; ours is marked, and choosing it again takes it back.
+/// Signal's reactions; ours is marked, and choosing it again takes it back. "+" takes any other
+/// emoji, into the field beside it.
 fn picker(row: &Rc<RowActions>, act: &ActionCx, popover: Entity<PopoverState>, p: Palette) -> Div {
+    let app = act.app.clone();
+    let more = div()
+        .id("more-reactions")
+        .role(Role::Button)
+        .aria_label("More reactions")
+        .p(px(4.))
+        .rounded_full()
+        .cursor_pointer()
+        .child(icon("circle-plus", 20., p.secondary))
+        .on_click(move |_, window, cx| {
+            let _ = app.update(cx, |app, cx| app.more_reactions(window, cx));
+        });
+    let other = Input::new(&act.other).appearance(false).aria_label("Reaction");
+    // macOS: the palette shows, the field only takes its pick (`ReactionPicker`'s)
+    let other = match cfg!(target_os = "macos") {
+        true => div().w(px(1.)).overflow_hidden().opacity(0.).child(other),
+        false => div().w(px(110.)).child(other),
+    };
     h_flex()
         .gap(px(4.))
         .children(QUICK_REACTIONS.into_iter().enumerate().map(|(i, emoji)| {
@@ -279,6 +301,8 @@ fn picker(row: &Rc<RowActions>, act: &ActionCx, popover: Entity<PopoverState>, p
                     popover.update(cx, |popover, cx| popover.dismiss(window, cx));
                 })
         }))
+        .child(more)
+        .child(other)
 }
 
 /// What a reply answers, above the bubble's text, under a small header; its spoilers stay hidden.
@@ -739,6 +763,7 @@ mod window_tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
+    use gpui_kit::component::input::InputState;
     use gpui_kit::prelude::*;
     use gpui_kit::{
         div, gpui, point, px, Context, Modifiers, MouseButton, TestAppContext, VisualTestContext, WeakEntity, Window,
@@ -771,12 +796,13 @@ mod window_tests {
         let into = opened.clone();
         let (window, _) = cx.update(|cx| {
             gpui_kit::init(cx);
-            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
                 cx.new(|cx| Text {
                     act: ActionCx {
                         app: WeakEntity::new_invalid(),
                         focus: cx.focus_handle(),
                         mono: "Menlo".into(),
+                        other: cx.new(|cx| InputState::new(window, cx)),
                     },
                     opened: into,
                 })
