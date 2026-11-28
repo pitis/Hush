@@ -90,7 +90,7 @@ impl Hush {
     }
 
     /// Done, Esc or Return. What had the keys may have gone meanwhile: Hush's root takes them then.
-    fn hide_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn hide_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(open) = self.sheets.0.take() {
             if let Some(back) = open.back {
                 back.focus(window, cx);

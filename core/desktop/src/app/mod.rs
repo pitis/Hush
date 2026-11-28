@@ -916,12 +916,14 @@ impl Hush {
             .and_then(|path| self.picture(path))
     }
 
-    /// Opens chat `id`, the one open too (a notification's or the tray's click), into its composer.
+    /// Opens chat `id`, or the one open again (a notification's or the tray's click, its row), into
+    /// its composer, unless a dialog or Settings stays over it.
     fn select(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         // what's over the chats about the one open goes (Group Info and its sheets, the safety
-        // number, a view-once look), and what holds nothing typed (About, the Core Log, stories)
+        // number, a view-once look shown), and what holds nothing typed (About, the Core Log,
+        // stories); About or the Core Log gives the keys back to what was under it
+        self.hide_sheet(window, cx);
         self.safety = Default::default();
-        self.sheets = Default::default();
         self.group = None;
         self.end_view_once(cx);
         self.stories.close();
@@ -936,8 +938,8 @@ impl Hush {
         cx.notify();
     }
 
-    /// Leaves the open chat, its unsent text kept as its draft, for `id` or for none (the keys let
-    /// go).
+    /// Leaves the open chat, its unsent text kept as its draft, for `id` (the keys stay where they
+    /// are) or for none (the keys let go).
     fn switch(&mut self, id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = &id {
             self.chat_seen(id, cx);

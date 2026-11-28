@@ -248,8 +248,8 @@ impl Hush {
         }
     }
 
-    /// The look goes (closed, or its chat or screen did): the photo's pixels with it, the video's
-    /// copy from the disk. A copy the player still holds (Windows locks it) is said.
+    /// The look goes (closed, its chat or screen did, or its chat was opened again): the photo's
+    /// pixels with it, the video's copy from the disk. A copy the player still holds (Windows locks it) is said.
     pub(super) fn end_view_once(&mut self, cx: &mut Context<Self>) {
         let Some(viewer) = self.view_once.viewer.take() else {
             return;

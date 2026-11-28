@@ -268,9 +268,9 @@ mod window_tests {
 
     use super::super::attach::AttachFiles;
     use super::super::core_log::OpenCoreLog;
-    use super::super::menus::CloseWindow;
+    use super::super::menus::{CloseWindow, Sheet};
     use super::super::search::{Search, SearchInChat};
-    use super::super::{DialogKind, Hush, Screen};
+    use super::super::{DialogKind, Hush, Outcome, Screen};
     use super::{CloseChat, FindChat, FocusComposer, JumpToChat, NextChat, PreviousUnreadChat};
     use crate::demo::{BOGDAN, STRANGER};
     use crate::Demo;
@@ -384,17 +384,47 @@ mod window_tests {
     #[gpui::test]
     fn a_chat_opened_from_a_notification_under_a_dialog_or_settings_leaves_them_the_keys(cx: &mut TestAppContext) {
         let ana = format!("c:{}", crate::demo::ANA);
-        for (screen, name) in [(Demo::NewGroup, "New Group"), (Demo::Settings, "Settings")] {
-            let (window, hush) = open(screen, cx);
-            act(window, &hush, cx, |app, window, cx| app.select(ana.clone(), window, cx));
-            assert_eq!(open_chat(&hush, cx), Some(ana.clone()), "under {name}");
-            // what's typed is its own, not the chat's behind, and Esc closes it
-            cx.simulate_input(window, "x");
-            cx.simulate_keystrokes(window, "escape");
-            let typed = hush.read_with(cx, |app, cx| app.composer.read(cx).value().to_string());
-            assert_eq!(typed, "", "{name}");
-            assert!(hush.read_with(cx, |app, _| app.can_search()), "{name} closes");
+        // the Core Log over Settings goes, and gives it its keys back; Back Up over it keeps them
+        let over = [
+            ("New Group", Demo::NewGroup, None, "escape"),
+            ("Settings", Demo::Settings, None, "escape"),
+            (
+                "the Core Log over Settings",
+                Demo::Settings,
+                Some(Sheet::CoreLog),
+                "escape",
+            ),
+            ("Back Up over Settings", Demo::BackUp, None, "escape escape"),
+        ];
+        // the chat open, and another
+        for chat in ["g:01".to_string(), ana.clone()] {
+            for (name, screen, sheet, escape) in over {
+                let (window, hush) = open(screen, cx);
+                act(window, &hush, cx, |app, window, cx| {
+                    if let Some(sheet) = sheet {
+                        app.show_sheet(sheet, window, cx);
+                    }
+                    app.select(chat.clone(), window, cx)
+                });
+                let case = format!("{chat} under {name}");
+                assert_eq!(open_chat(&hush, cx), Some(chat.clone()), "{case}");
+                // what's typed doesn't reach the chat's composer behind, and Esc closes what's over it
+                cx.simulate_input(window, "x");
+                cx.simulate_keystrokes(window, escape);
+                let typed = hush.read_with(cx, |app, cx| app.composer.read(cx).value().to_string());
+                assert_eq!(typed, "", "{case}");
+                assert!(hush.read_with(cx, |app, _| app.can_search()), "{case} closes");
+            }
         }
+
+        // a dialog's own chat (a group made, someone found): the dialog goes first, so the chat has
+        // the keys
+        let (window, hush) = open(Demo::NewGroup, cx);
+        act(window, &hush, cx, |app, window, cx| {
+            app.dialog_done(String::new(), Outcome::Open(ana.clone()), window, cx)
+        });
+        assert_eq!(open_chat(&hush, cx), Some(ana));
+        assert!(focused(window, &hush, composer, cx));
     }
 
     #[gpui::test]

@@ -889,6 +889,12 @@ mod window_tests {
                 })
                 .unwrap();
             assert!(!hush.read_with(cx, |app, _| app.stories.showing()), "{ana_open}");
+            let composer = window
+                .update(cx, |_, window, cx| {
+                    hush.read(cx).composer.focus_handle(cx).is_focused(window)
+                })
+                .unwrap();
+            assert!(composer, "the keys go to the chat: {ana_open}");
         }
 
         // with no chat open, closing it leaves the keys nowhere hidden
