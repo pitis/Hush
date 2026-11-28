@@ -115,7 +115,7 @@ fn symbol(name: &str) -> Icon {
 }
 
 /// The message's menu: its right-click menu, and the … button's.
-fn build_menu(
+pub(in crate::app) fn build_menu(
     mut menu: PopupMenu,
     row: &Rc<RowActions>,
     act: &ActionCx,

@@ -122,6 +122,8 @@ pub enum Demo {
     Reply,
     /// A chat's pictures, recordings and files, and files waiting to be sent.
     Files,
+    /// That chat, our photo's right-click menu open: its file's items, then its message's.
+    FileMenu,
     /// The chat, writing a styled message with a mention, the mention picker open.
     Compose,
     /// Every chat searched.
@@ -188,6 +190,7 @@ fn snapshot(dir: std::path::PathBuf) {
                 ("new-group", Demo::NewGroup),
                 ("reply", Demo::Reply),
                 ("files", Demo::Files),
+                ("file-menu", Demo::FileMenu),
                 ("compose", Demo::Compose),
                 ("search", Demo::Search),
                 ("search-in-chat", Demo::SearchInChat),
@@ -237,8 +240,16 @@ fn snapshot(dir: std::path::PathBuf) {
                                 .timer(std::time::Duration::from_millis(150))
                                 .await;
                             let _ = window.update(cx, |_, window, cx| {
-                                if frame == 1 && matches!(screen, Demo::ChatMenu) {
-                                    right_click_ana(window, cx);
+                                match screen {
+                                    // Ana's row, under the search field, the pinned Family and the
+                                    // Chats title, and on macOS the window buttons' strip
+                                    Demo::ChatMenu if frame == 1 => {
+                                        let y = if cfg!(target_os = "macos") { 238. } else { 194. };
+                                        right_click(point(px(120.), px(y)), window, cx)
+                                    }
+                                    // our photo, the newest message, above the files waiting
+                                    Demo::FileMenu if frame == 1 => right_click(point(px(800.), px(460.)), window, cx),
+                                    _ => {}
                                 }
                                 window.refresh();
                                 let _ = window.draw(cx);
@@ -259,11 +270,9 @@ fn snapshot(dir: std::path::PathBuf) {
         });
 }
 
-/// A right-click on Ana's row, under the search field, the pinned Family and the Chats title, and
-/// on macOS the window buttons' strip (the rows laid out by a frame already).
+/// A right-click at `at` (the rows laid out by a frame already).
 #[cfg(feature = "snapshot")]
-fn right_click_ana(window: &mut Window, cx: &mut App) {
-    let at = point(px(120.), px(if cfg!(target_os = "macos") { 238. } else { 194. }));
+fn right_click(at: Point<Pixels>, window: &mut Window, cx: &mut App) {
     let modifiers = Modifiers::default();
     let events = [
         PlatformInput::MouseMove(MouseMoveEvent {
