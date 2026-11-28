@@ -31,6 +31,7 @@ mod drafts;
 mod events;
 mod files;
 mod group;
+pub mod layout;
 mod login;
 pub mod menus;
 pub mod navigate;
@@ -213,6 +214,8 @@ pub struct Hush {
     core_log: core_log::CoreLog,
     /// About or the Core Log over the window.
     sheets: menus::Sheets,
+    /// The sidebar's width and whether it shows, and the window's place, kept.
+    layout: layout::Layout,
 }
 
 /// This computer's data folder and keychain entry: set by `Hush::new` for the real window, and by
@@ -317,6 +320,9 @@ impl Hush {
             .detach();
         Self::observe(window, cx);
         let mut app = Self::window(window, cx);
+        if let Some(home) = cx.try_global::<Home>() {
+            app.layout.sidebar = layout::Sidebar::read(&home.folder);
+        }
         app.boot(false, cx);
         app
     }
@@ -336,6 +342,8 @@ impl Hush {
             cx.defer_in(window, |_, window, _| window.refresh());
         })
         .detach();
+        // its size and place, kept for the next launch
+        cx.observe_window_bounds(window, Self::window_moved).detach();
         // the active window stays active under a locked screen: being seen is a separate test
         cx.observe_window_visibility(window, |this, _, window, cx| {
             this.window_visible = window.is_visible();
@@ -502,6 +510,7 @@ impl Hush {
             focus,
             core_log: Default::default(),
             sheets: Default::default(),
+            layout: Default::default(),
         }
     }
 
@@ -537,7 +546,9 @@ impl Hush {
             | crate::Demo::Typing
             | crate::Demo::BackUp
             | crate::Demo::CoreLog(_)
-            | crate::Demo::About => {
+            | crate::Demo::About
+            | crate::Demo::SidebarHidden
+            | crate::Demo::SidebarWidest => {
                 app.screen = Screen::Chats;
                 app.chats = crate::demo::chats();
                 app.contacts = addable(&app.chats, app.own_aci.as_deref());
@@ -571,6 +582,8 @@ impl Hush {
                 match screen {
                     crate::Demo::CoreLog(errors) => app.demo_core_log(errors, window, cx),
                     crate::Demo::About => app.show_sheet(menus::Sheet::About, window, cx),
+                    crate::Demo::SidebarHidden => app.layout.sidebar.hidden = true,
+                    crate::Demo::SidebarWidest => app.layout.sidebar.width = layout::WIDEST,
                     _ => {}
                 }
                 match screen {
