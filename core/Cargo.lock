@@ -4050,6 +4050,8 @@ dependencies = [
  "sig-core",
  "tracing",
  "tray-icon",
+ "unicode-properties",
+ "unicode-segmentation",
  "url",
  "windows-registry 0.6.1",
  "windows-sys 0.61.2",
