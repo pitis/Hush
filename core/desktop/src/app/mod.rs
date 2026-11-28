@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::ops::Range;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use async_compat::Compat;
 use futures::channel::mpsc::{unbounded, UnboundedSender};
@@ -280,6 +280,9 @@ impl Hush {
             });
         }
         settings::load(window, cx);
+        // off the window's thread: on GNOME it asks another program
+        cx.background_spawn(async { LazyLock::force(&crate::clock::TWELVE_HOUR) })
+            .detach();
         Self::observe(window, cx);
         let mut app = Self::window(window, cx);
         app.boot(false, cx);
@@ -303,7 +306,7 @@ impl Hush {
         // the times are worked out as they're drawn: an idle window draws them again on the
         // minute (the Mac app's `TimelineView(.everyMinute)` and its midnight refresh)
         cx.spawn(async move |this, cx| loop {
-            let wait = to_next_minute(chrono::Utc::now().timestamp_millis());
+            let wait = to_next_minute(now_ms(cx.background_executor()));
             cx.background_executor().timer(wait).await;
             if this.update(cx, |_, cx| cx.notify()).is_err() {
                 break;
@@ -1443,8 +1446,15 @@ fn server_failure(what: &str, e: &CoreError) -> String {
     }
 }
 
-/// How long from `now` (ms since 1970) until the next minute starts: when the times shown change
-/// ("Now" to "1m", and at midnight "Today" to "Yesterday").
+/// The time by GPUI's clock, in ms since 1970: the system's, or in tests the test's.
+fn now_ms(executor: &BackgroundExecutor) -> i64 {
+    let clock = executor.scheduler_executor().scheduler().clock();
+    clock.utc_now().timestamp_millis()
+}
+
+/// How long from `now` (ms since 1970) until the next minute starts, as the Mac app's
+/// `TimelineView(.everyMinute)` redraws: relative times ("Now", "5m") move on within a minute of
+/// their change, clock times and day names ("Today" to "Yesterday") as it happens.
 fn to_next_minute(now: i64) -> std::time::Duration {
     std::time::Duration::from_millis((60_000 - now.rem_euclid(60_000)) as u64)
 }

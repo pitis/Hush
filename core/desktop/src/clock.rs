@@ -2,13 +2,16 @@
 //! locale's short time on macOS, which System Settings' 24-hour switch changes; the user's short
 //! time format on Windows; GNOME's clock format on GNOME, else the locale's time format on Linux.
 //! shortcut: only the choice of clock, in English ("9:05 AM"), not the locale's whole style
-//! ("오후 9:05"); follow it too if the app is ever translated.
-//! shortcut: read once, when the first time is drawn: a change shows from the next launch; read it
-//! again on the minute (`Hush::observe`) if it should show sooner.
+//! (Canadian French's "09 h 05", Korean's "오후 9:05"); follow the style too if users there ask.
+//! shortcut: on Linux, GNOME's switch or the locale: Cinnamon's, XFCE's and MATE's clocks have a
+//! switch of their own; read theirs too if their users ask.
+//! Read once, at launch (`Hush::new`): a change shows from the next launch, as the Mac app makes its
+//! formatter once (`Formatting.cached`).
 
 use std::sync::LazyLock;
 
-/// Whether times read "9:05 AM" rather than "09:05".
+/// Whether bubble times read "9:05 AM" rather than "09:05" (the chat list's read "14:05", as the
+/// Mac app's).
 pub static TWELVE_HOUR: LazyLock<bool> = LazyLock::new(read);
 
 #[cfg(target_os = "macos")]
@@ -37,7 +40,8 @@ fn read() -> bool {
     };
     // the length with the NUL; 0 if it failed
     let Some(len) = usize::try_from(n).ok().and_then(|n| n.checked_sub(1)) else {
-        tracing::warn!("the short time format couldn't be read: times use 24 hours");
+        let error = std::io::Error::last_os_error();
+        tracing::warn!(%error, "the short time format couldn't be read: times use 24 hours");
         return false;
     };
     twelve_hour(&String::from_utf16_lossy(&format[..len]))
@@ -50,12 +54,16 @@ fn read() -> bool {
     if desktop.split(':').any(|d| d == "GNOME") {
         let asked = std::process::Command::new("gsettings")
             .args(["get", "org.gnome.desktop.interface", "clock-format"])
-            .output()
-            .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned());
-        match asked.as_deref() {
-            Ok("'12h'") => return true,
-            Ok("'24h'") => return false,
-            _ => tracing::warn!("GNOME's clock format couldn't be read: the locale's is used"),
+            .output();
+        let unread = "GNOME's clock format couldn't be read: the locale's is used";
+        match asked {
+            Ok(out) if out.status.success() => match String::from_utf8_lossy(&out.stdout).trim() {
+                "'12h'" => return true,
+                "'24h'" => return false,
+                value => tracing::warn!(value, "{unread}"),
+            },
+            Ok(out) => tracing::warn!(status = %out.status, "{unread}"),
+            Err(error) => tracing::warn!(%error, "{unread}"),
         }
     }
     // the locale of LC_ALL, LC_TIME or LANG, as the environment sets it; none that can be opened
@@ -64,6 +72,8 @@ fn read() -> bool {
     unsafe {
         let locale = libc::newlocale(libc::LC_TIME_MASK, c"".as_ptr(), std::ptr::null_mut());
         if locale.is_null() {
+            let error = std::io::Error::last_os_error();
+            tracing::warn!(%error, "the locale's time format couldn't be read: times use 24 hours");
             return false;
         }
         let format = std::ffi::CStr::from_ptr(libc::nl_langinfo_l(libc::T_FMT, locale))
@@ -91,11 +101,11 @@ fn twelve_hour(pattern: &str) -> bool {
     false
 }
 
-/// Whether a POSIX locale's time format (`T_FMT`) counts the hours to 12: `%I`, `%l`, or `%r`
-/// (en_US's).
+/// Whether a POSIX locale's time format (`T_FMT`) counts the hours to 12: `%I` (or `%OI`, in the
+/// locale's digits), `%l`, or `%r` (en_US's).
 #[cfg(any(test, not(any(target_os = "macos", windows))))]
 fn posix_twelve_hour(format: &str) -> bool {
-    ["%I", "%l", "%r"].iter().any(|hour| format.contains(hour))
+    ["%I", "%OI", "%l", "%r"].iter().any(|hour| format.contains(hour))
 }
 
 #[cfg(test)]
@@ -111,13 +121,14 @@ mod tests {
         assert!(!twelve_hour("HH:mm"));
         assert!(!twelve_hour("H:mm"));
         assert!(!twelve_hour("k:mm"));
-        // quoted text is literal: Canadian French's "18 h 52"
+        // quoted text is literal: Canadian French's "18 h 52", and an hour letter in a word
         assert!(!twelve_hour("HH 'h' mm"));
-        assert!(!twelve_hour("'o''clock' HH:mm"));
+        assert!(!twelve_hour("'h' HH:mm"));
+        assert!(twelve_hour("'o''clock' h:mm a"));
         // Windows
         assert!(twelve_hour("h:mm tt"));
         assert!(!twelve_hour("HH:mm"));
-        // none: 24 hours, as before
+        // none: 24 hours (every read's fallback)
         assert!(!twelve_hour(""));
     }
 
@@ -127,6 +138,7 @@ mod tests {
         assert!(posix_twelve_hour("%r"));
         assert!(posix_twelve_hour("%I:%M:%S %p"));
         assert!(posix_twelve_hour("%l:%M:%S %p"));
+        assert!(posix_twelve_hour("%OI:%OM %p"));
         assert!(!posix_twelve_hour("%T"));
         assert!(!posix_twelve_hour("%H:%M:%S"));
         assert!(!posix_twelve_hour(""));
