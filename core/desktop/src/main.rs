@@ -1,6 +1,7 @@
 //! Hush for Windows, Linux and macOS: a GPUI window over the same core as the Mac app.
 
 mod app;
+mod clock;
 #[cfg(feature = "snapshot")]
 mod demo;
 mod key;
@@ -87,7 +88,9 @@ fn menus() -> [Menu; 4] {
             MenuItem::separator(),
             MenuItem::action("Quit Hush", Quit),
         ]),
-        // the focused text field's: offered only while one has the keys
+        // the focused text field's, offered while one has the keys (Copy always: gpui-kit's root
+        // copies selected message text too). macOS adds Emoji & Symbols (⌃⌘Space) to the menu
+        // named Edit, as to the Mac app's: the palette types into the focused field
         Menu::new("Edit").items([
             MenuItem::os_action("Undo", Undo, OsAction::Undo),
             MenuItem::os_action("Redo", Redo, OsAction::Redo),

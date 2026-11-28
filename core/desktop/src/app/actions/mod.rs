@@ -4,10 +4,14 @@
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::time::Duration;
 
 use async_compat::Compat;
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 use sig_core::projection::{BodyRange, Message, MessageDetails, MessageKey, MessageStatus, Quote, Reaction, TextStyle};
+use unicode_properties::{EmojiStatus, UnicodeEmoji};
+use unicode_segmentation::UnicodeSegmentation;
 
 use super::compose::{self, Typed};
 use super::Hush;
@@ -17,6 +21,12 @@ pub(super) mod view;
 
 /// Signal's default reactions.
 pub const QUICK_REACTIONS: [&str; 6] = ["❤️", "👍", "👎", "😂", "😮", "😢"];
+/// What the reaction picker's field says where it shows (on macOS the palette shows instead): how to
+/// put an emoji in it.
+const MORE_HINT: &str = if cfg!(windows) { "Win + ." } else { "Type an emoji" };
+/// How long the field waits for the rest of an emoji typed in parts: Windows types each character
+/// (code point) of one on its own.
+const SETTLE: Duration = Duration::from_millis(50);
 /// Signal lets you edit or delete a message for everyone this long after sending it.
 const CHANGE_WINDOW_MS: i64 = 24 * 60 * 60 * 1000;
 
@@ -56,6 +66,34 @@ pub fn mine<'a>(reactions: &'a [Reaction], me: Option<&str>) -> Option<&'a str> 
         .iter()
         .find(|r| Some(r.reactor.as_str()) == me)
         .map(|r| r.emoji.as_str())
+}
+
+/// A picked character that can be a reaction (the Mac app's `isReaction`): an emoji, not a digit or
+/// symbol that only has an emoji form ("1", "#", "©").
+pub fn is_reaction(s: &str) -> bool {
+    let mut characters = s.graphemes(true);
+    if characters.next().is_none() || characters.next().is_some() {
+        return false;
+    }
+    let mut scalars = s.chars();
+    let first = scalars.next().map(UnicodeEmoji::emoji_status);
+    // more than one scalar (an emoji form, a skin tone, joined emoji, a flag; as in the Mac app's,
+    // any character so made), or one shown as an emoji alone
+    scalars.next().is_some()
+        || matches!(
+            first,
+            Some(
+                EmojiStatus::EmojiPresentation
+                    | EmojiStatus::EmojiPresentationAndModifierBase
+                    | EmojiStatus::EmojiPresentationAndEmojiComponent
+                    | EmojiStatus::EmojiPresentationAndModifierAndEmojiComponent
+            )
+        )
+}
+
+/// What the field "+" focuses was given, as a reaction: its first character, if it is one.
+pub fn picked(given: &str) -> Option<&str> {
+    given.graphemes(true).next().filter(|c| is_reaction(c))
 }
 
 /// Whether choosing `emoji` takes our reaction back: our current one again does, any other
@@ -170,6 +208,10 @@ pub(super) struct Actions {
     saving: bool,
     /// The message whose reaction picker is open: its buttons stay shown.
     picking: Option<Key>,
+    /// The picker's field that "+" focuses: an emoji typed into it is the reaction.
+    other: Entity<InputState>,
+    /// Takes what the field was given once no more comes.
+    settling: Option<Task<()>>,
     /// Messages whose spoilers were clicked to show them.
     revealed: HashSet<Key>,
     /// Takes the keyboard when message text is selected: in the composer, ⌘C would copy
@@ -179,8 +221,17 @@ pub(super) struct Actions {
 }
 
 impl Actions {
-    pub(super) fn new(window: &Window, cx: &mut App) -> Self {
+    pub(super) fn new(window: &mut Window, cx: &mut Context<Hush>) -> Self {
+        let other = cx.new(|cx| InputState::new(window, cx).placeholder(MORE_HINT));
+        cx.subscribe_in(&other, window, |app, _, event: &InputEvent, window, cx| {
+            if let InputEvent::Change = event {
+                app.other_changed(window, cx);
+            }
+        })
+        .detach();
         Self {
+            other,
+            settling: None,
             reactions: HashMap::new(),
             pending: HashMap::new(),
             wanted: HashSet::new(),
@@ -616,6 +667,44 @@ impl Hush {
         .detach();
     }
 
+    /// "+": the picker's field takes the keyboard, and on macOS the system's emoji palette opens to
+    /// type into it (`ReactionPicker`). Elsewhere the system's own picker types there: Win + . on
+    /// Windows, an input method's on Linux.
+    // shortcut: Windows' and Linux's pickers aren't opened for the user (neither system has a call
+    // for it): the field asks for an emoji (on Windows, Win + .); open them if that changes.
+    fn more_reactions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.actions.other.update(cx, |f, cx| f.focus(window, cx));
+        // GPUI's test window has no palette (it panics)
+        if cfg!(all(target_os = "macos", not(test))) {
+            window.show_character_palette();
+        }
+    }
+
+    /// The field "+" focuses changed: what it was given is taken once no more comes for a moment, as
+    /// Windows types an emoji in several characters (the old wait is dropped with its task).
+    fn other_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.actions.settling = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(SETTLE).await;
+            let _ = this.update_in(cx, |app, window, cx| app.other_given(window, cx));
+        }));
+    }
+
+    /// What the field "+" focuses was given: its first character, if an emoji, is the reaction to the
+    /// message whose picker is open, as a quick one; the rest goes. Not while an input method is
+    /// still composing in it: what it gives comes when it's done.
+    fn other_given(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let other = self.actions.other.clone();
+        if other.update(cx, |f, cx| f.marked_text_range(window, cx)).is_some() {
+            return;
+        }
+        let given = other.read(cx).value();
+        other.update(cx, |f, cx| f.set_value("", window, cx));
+        let target = self.actions.picking.as_ref().and_then(|k| self.message(k));
+        if let (Some(emoji), Some(m)) = (picked(&given), target) {
+            self.react(&m, emoji, cx);
+        }
+    }
+
     /// The reaction picker opened or closed.
     fn set_picking(&mut self, k: &Key, open: bool, cx: &mut Context<Self>) {
         if open {
@@ -678,7 +767,8 @@ mod tests {
     use std::collections::HashMap;
 
     use super::{
-        can_delete, can_edit, gone, last_editable, menu, mine, pill, removes, settle, Item, PillEntry, CHANGE_WINDOW_MS,
+        can_delete, can_edit, gone, is_reaction, last_editable, menu, mine, picked, pill, removes, settle, Item,
+        PillEntry, CHANGE_WINDOW_MS,
     };
     use sig_core::projection::{BodyRange, Message, MessageKey, MessageKind, MessageStatus, Reaction, TextStyle};
 
@@ -831,6 +921,28 @@ mod tests {
     }
 
     #[test]
+    fn a_reaction_is_one_emoji_with_its_skin_tone_or_joined_parts_not_text() {
+        // shown as emoji alone, or a sequence (emoji form, skin tone, joined, flag, keycap)
+        for emoji in ["😀", "👍", "🙏", "🇦", "🏽", "🇷🇴", "❤️", "👍🏽", "👩‍👩‍👧", "🏳️‍🌈", "1️⃣"]
+        {
+            assert!(is_reaction(emoji), "{emoji}");
+        }
+        // a digit or symbol that only has an emoji form, letters, more than one, nothing
+        for text in ["1", "#", "©", "❤", "a", "ab", "😀😀", "😀a", ""] {
+            assert!(!is_reaction(text), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn the_first_character_given_is_the_reaction_if_it_is_one() {
+        assert_eq!(picked("👍🏽"), Some("👍🏽"));
+        assert_eq!(picked("😂 and more"), Some("😂"));
+        assert_eq!(picked("a😂"), None);
+        assert_eq!(picked("1"), None);
+        assert_eq!(picked(""), None);
+    }
+
+    #[test]
     fn up_edits_the_newest_styled_one_and_goes_past_mentions_no_composer_holds() {
         let plain = ours(20_000);
         let mut bold = ours(10_000);
@@ -891,11 +1003,117 @@ mod tests {
 /// The actions in a real (headless) window: `cargo test -p hush-desktop --features snapshot`.
 #[cfg(all(test, feature = "snapshot"))]
 mod window_tests {
-    use gpui_kit::{gpui, AppContext as _, Context, TestAppContext, Window, WindowOptions};
+    use gpui_kit::{gpui, AppContext as _, Context, EntityInputHandler as _, TestAppContext, Window, WindowOptions};
 
+    use super::super::attach::window_tests::with_core;
     use super::super::compose::Typed;
     use super::super::Hush;
     use crate::Demo;
+
+    #[gpui::test]
+    fn an_emoji_given_after_plus_reacts_as_a_quick_one_and_anything_else_goes(cx: &mut TestAppContext) {
+        let (window, hush) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| Hush::demo(Demo::Chat, window, cx))
+            })
+            .expect("the window opens")
+        });
+        cx.run_until_parked();
+        let data = std::env::temp_dir().join(format!("hush-desktop-reactions-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        // not linked: a reaction that reaches the core fails at once
+        with_core(&hush, &data, cx);
+        cx.executor().allow_parking();
+        let act = |cx: &mut TestAppContext, f: &dyn Fn(&mut Hush, &mut Window, &mut Context<Hush>)| {
+            window
+                .update(cx, |_, window, cx| hush.update(cx, |app, cx| f(app, window, cx)))
+                .expect("the window is open");
+            cx.run_until_parked();
+        };
+        let given =
+            |cx: &mut TestAppContext| hush.read_with(cx, |app, cx| app.actions.other.read(cx).value().to_string());
+        let picking = |cx: &mut TestAppContext| hush.read_with(cx, |app, _| app.actions.picking.is_some());
+        let error = |cx: &mut TestAppContext| hush.read_with(cx, |app, _| app.error.clone());
+        let theirs = hush.read_with(cx, |app, _| {
+            let m = app.messages.iter().rev().find(|m| !m.is_outgoing && !m.deleted);
+            super::key(m.expect("one of theirs"))
+        });
+        // the picker open, "+" clicked, and no reaction sent yet
+        let pick = |cx: &mut TestAppContext| {
+            hush.update(cx, |app, _| app.error = None);
+            act(cx, &|app, _, cx| app.set_picking(&theirs, true, cx));
+            act(cx, &|app, window, cx| app.more_reactions(window, cx));
+        };
+        let settle = |cx: &mut TestAppContext| {
+            cx.executor().advance_clock(super::SETTLE);
+            cx.run_until_parked();
+        };
+        // sent as a quick one is (the core refuses it), the picker closed, the field emptied
+        let reacted = |cx: &mut TestAppContext| {
+            for _ in 0..200 {
+                if error(cx).is_some() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                cx.run_until_parked();
+            }
+            assert!(
+                error(cx).is_some_and(|e| e.starts_with("Couldn't react")),
+                "{:?}",
+                error(cx)
+            );
+            assert!(!picking(cx));
+            assert_eq!(given(cx), "");
+        };
+        let other = hush.read_with(cx, |app, _| app.actions.other.clone());
+        let compose = |cx: &mut TestAppContext, text: &str| {
+            act(cx, &|_, window, cx| {
+                other.update(cx, |f, cx| {
+                    f.replace_and_mark_text_in_range(None, text, None, window, cx)
+                })
+            })
+        };
+        let commit = |cx: &mut TestAppContext, text: &str| {
+            act(cx, &|_, window, cx| {
+                other.update(cx, |f, cx| f.replace_text_in_range(None, text, window, cx))
+            })
+        };
+
+        // text: it goes once typing stops, and the picker stays
+        pick(cx);
+        cx.simulate_input(window, "a");
+        settle(cx);
+        assert_eq!(given(cx), "");
+        assert!(picking(cx));
+        assert_eq!(error(cx), None);
+
+        // an input method composing when the wait ends: left alone until it's done
+        cx.simulate_input(window, "a");
+        compose(cx, "joy");
+        settle(cx);
+        assert_eq!(given(cx), "ajoy");
+        commit(cx, "");
+        settle(cx);
+        assert_eq!(given(cx), "");
+        assert!(picking(cx));
+
+        // an input method's emoji (Linux's, Windows' panel searching): taken once it commits it
+        compose(cx, "joy");
+        commit(cx, "😂");
+        settle(cx);
+        reacted(cx);
+
+        // an emoji typed one character at a time (as Windows types one; the macOS palette types it
+        // whole): taken whole once they stop
+        pick(cx);
+        cx.simulate_input(window, "👍🏽");
+        assert_eq!(given(cx), "👍🏽");
+        assert!(picking(cx));
+        settle(cx);
+        reacted(cx);
+        std::fs::remove_dir_all(&data).unwrap();
+    }
 
     #[gpui::test]
     fn rows_that_go_take_their_reactions_with_them(cx: &mut TestAppContext) {
