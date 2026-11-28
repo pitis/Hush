@@ -25,9 +25,16 @@ fn main() {
             return snapshot(dir.into());
         }
     }
+    // one Hush over the data: a later launch brings the running one's window up instead
+    if app::folder().is_some_and(|folder| app::running::show_running(&folder)) {
+        return;
+    }
     // the whole Lucide set: the default one lacks icons used here (the clock, for one)
     gpui_kit::application()
         .with_assets(gpui_kit::assets::AllAssets)
+        // never on its own as the last window closes (GPUI's default on Windows and Linux):
+        // `app::running` decides, then `app::quit`
+        .with_quit_mode(QuitMode::Explicit)
         .run(|cx: &mut App| {
             gpui_kit::init(cx);
             // before any window or notification
@@ -45,6 +52,7 @@ fn main() {
                 Menu::new("Edit"),
                 Menu::new("Chats").items(chats_menu()),
             ]);
+            // closed for good only with no core open (`app::running`): nothing runs, so Hush quits
             cx.on_window_closed(|cx, _| app::quit(cx)).detach();
             let (window, hush) = gpui_kit::open_window(window_options(cx), cx, |window, cx| {
                 cx.new(|cx| app::Hush::new(window, cx))
@@ -57,6 +65,7 @@ fn main() {
             app::notifications::responses(window, hush.downgrade(), cx);
             app::systray::start(window, hush.downgrade(), cx);
             app::network::watch(hush.downgrade(), cx);
+            app::running::start(window, hush.downgrade(), cx);
             cx.activate(true);
         });
 }

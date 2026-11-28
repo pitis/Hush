@@ -667,6 +667,12 @@ impl Hush {
         self.files.opening = None;
     }
 
+    /// The window closed: the recording playing or about to stops.
+    pub(super) fn stop_playing(&mut self) {
+        self.files.playing = None;
+        self.files.opening = None;
+    }
+
     /// Downloads a file that didn't download by itself, or failed.
     pub(super) fn download(&mut self, a: &Attachment, cx: &mut Context<Self>) {
         let Some(client) = &self.client else { return };

@@ -337,8 +337,7 @@ impl Hush {
     fn used(&mut self, response: SystemNotificationResponse, window: &mut Window, cx: &mut Context<Self>) {
         let mark_read = response.action_id.as_deref() == Some(MARK_READ);
         if !mark_read {
-            cx.activate(true);
-            window.activate_window();
+            super::running::show(window, cx);
         }
         let Some(client) = self.client.clone() else { return };
         let opaque = |id: &str| client.opaque_id(id.to_owned());
