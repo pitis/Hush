@@ -1,8 +1,8 @@
 //! Linux's (and the BSDs') freedesktop notifications over D-Bus, sent here rather than through
-//! GPUI, which can't take a reply typed in, play a sound or take one back: Reply where the server
-//! takes a reply typed in (`inline-reply`: KDE Plasma, not GNOME, where a click opens the chat
-//! ready to type), the sound named for a message come in, and one with the same tag replacing the
-//! older. The specification has no grouping: the shade lists them under the app.
+//! GPUI, which can't take a reply typed in, ask for a sound or take one back: Reply where the
+//! server takes a reply typed in (`inline-reply`: KDE Plasma; not GNOME, where a click opens the
+//! chat, ready to type), the sound named for a message come in, and one with the same tag
+//! replacing the older. The specification has no grouping: the shade lists them under the app.
 
 use super::{Response, MARK_READ, REPLY};
 
@@ -103,8 +103,14 @@ mod bus {
             "org.freedesktop.Notifications",
         )
         .await?;
-        let capabilities: Vec<String> = server.call("GetCapabilities", &()).await?;
+        // none read (no server yet, at login): each notification says if it fails
+        let capabilities: Vec<String> = server.call("GetCapabilities", &()).await.unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "the notification server's capabilities didn't read");
+            vec![]
+        });
         let reply = capabilities.iter().any(|c| c == super::INLINE_REPLY);
+        // other people's words stay words
+        let markup = capabilities.iter().any(|c| c == "body-markup");
         let signals = server.receive_all_signals().await?;
         // the server's id of each one on show, by tag
         let mut live: HashMap<String, u32> = HashMap::new();
@@ -118,12 +124,13 @@ mod bus {
                         ("sound-name", Value::from("message-new-instant")),
                         ("category", Value::from("im.received")),
                     ]);
+                    let text = if markup { super::super::escape(&n.body) } else { n.body };
                     let body = (
                         "Hush",
                         replaces,
                         "",
                         n.title.as_str(),
-                        n.body.as_str(),
+                        text.as_str(),
                         actions,
                         hints,
                         -1_i32,
@@ -152,10 +159,17 @@ mod bus {
                         }
                         continue;
                     }
-                    // another app's, or a signal not about one
-                    let Ok((id, said)) = signal.body().deserialize::<(u32, String)>() else {
-                        continue;
+                    let (id, said) = match signal.body().deserialize::<(u32, String)>() {
+                        Ok(said) => said,
+                        // a click or a reply lost: said, though maybe another app's
+                        Err(e) if matches!(member, "ActionInvoked" | "NotificationReplied") => {
+                            tracing::warn!(error = %e, "a notification's click didn't read");
+                            continue;
+                        }
+                        // a signal of another shape
+                        Err(_) => continue,
                     };
+                    // another app's, or one from an earlier run
                     let Some(tag) = live.iter().find(|(_, shown)| **shown == id).map(|(tag, _)| tag.clone()) else {
                         continue;
                     };
