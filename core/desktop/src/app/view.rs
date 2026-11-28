@@ -1338,7 +1338,7 @@ impl Render for Hush {
                     .child(empty_state("octagon-alert", "Hush couldn't start", e.clone(), p))
             }
         };
-        // the chat list has it by its search; no menu bar shows the Hush menu off macOS
+        // Settings' gear where there's no chat list to have it
         let gear = matches!(self.screen, Screen::Link { .. } | Screen::Unlinked | Screen::Failed(_)).then(|| {
             div()
                 .absolute()

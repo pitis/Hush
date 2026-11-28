@@ -78,7 +78,9 @@ impl Hush {
                         .id(("sticker-pack", i))
                         .role(Role::Tab)
                         .aria_label(each.title.clone())
-                        .tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx))
+                        .when(!title.is_empty(), |tab| {
+                            tab.tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx))
+                        })
                         .aria_selected(chosen)
                         .flex_none()
                         .p(px(4.))

@@ -769,8 +769,8 @@ mod window_tests {
         cx.simulate_input(window, "pot");
         let mut vcx = VisualTestContext::from_window(window, cx);
         let field = vcx.debug_bounds("search-field").expect("the field is drawn");
-        // the ✕ ends the field, inside its padding
-        let x = point(field.right() - px(26.), field.center().y);
+        // the ✕ is last, past the field's 8pt and the input's 10pt of padding
+        let x = point(field.right() - px(24.), field.center().y);
         vcx.simulate_click(x, Modifiers::none());
         assert_eq!(hush.read_with(cx, |app, _| app.query.clone()), "");
         assert_eq!(hush.read_with(cx, |app, cx| app.search.read(cx).value()), "");

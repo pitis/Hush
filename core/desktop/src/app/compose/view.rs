@@ -9,7 +9,7 @@ use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::{Bold, Italic, Monospace, Picker, Spoiler, Strikethrough};
+use super::{Bold, Italic, Monospace, NewLine, Picker, Spoiler, Strikethrough};
 use crate::app::actions::view::styled;
 use crate::app::view::avatar;
 use crate::app::Hush;
@@ -66,6 +66,9 @@ impl Hush {
             .on_action(cx.listener(|this, _: &Strikethrough, _, cx| this.toggle_style(STRIKETHROUGH, cx)))
             .on_action(cx.listener(|this, _: &Monospace, _, cx| this.toggle_style(MONOSPACE, cx)))
             .on_action(cx.listener(|this, _: &Spoiler, _, cx| this.toggle_style(SPOILER, cx)))
+            .on_action(cx.listener(|this, _: &NewLine, window, cx| {
+                this.composer.update(cx, |c, cx| c.replace("\n", window, cx))
+            }))
             .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
                 if this.move_mention(-1, cx) {
                     cx.stop_propagation();

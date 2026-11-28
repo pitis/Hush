@@ -236,8 +236,8 @@ impl Hush {
             )
     }
 
-    /// The gear by the chat list's search, or in the corner of the screens without one (no menu
-    /// bar shows the Hush menu off macOS).
+    /// The gear by the chat list's search, or in the corner of the link, unlinked and failed
+    /// screens (no menu bar shows the Hush menu off macOS).
     pub(in crate::app) fn render_settings_button(&self, p: Palette, cx: &mut Context<Self>) -> Button {
         Button::new("open-settings")
             .debug_selector(|| "open-settings".into())
