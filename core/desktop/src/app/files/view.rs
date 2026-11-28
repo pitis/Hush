@@ -49,7 +49,7 @@ fn picture(
     let (w, h) = display_size(a.width, a.height);
     let frame = div()
         .id(("file", a.id as u64))
-        // where a window test right-clicks it (recorded in test builds only)
+        // where a window test right-clicks it (recorded only in debug builds with `snapshot`)
         .debug_selector(|| format!("file-{}", a.id))
         .w(px(w))
         .h(px(h))
@@ -311,7 +311,7 @@ fn file_icon(content_type: &str) -> &'static str {
 }
 
 /// A file's right-click menu: its Open and Save As… (a program or a script has Save As… only),
-/// then its message's, as a right-click anywhere on the message gives.
+/// then its message's, as a right-click elsewhere on the message gives.
 fn menu(
     this: &WeakEntity<Hush>,
     a: &Attachment,

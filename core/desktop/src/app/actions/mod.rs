@@ -316,8 +316,9 @@ impl Hush {
     }
 
     /// The open chat's messages were loaded again: the details of the rows that `came` in are
-    /// read, the rows that went take theirs with them, and a reply to or an edit of one deleted
-    /// meanwhile (here or on the phone) ends.
+    /// read, the rows that went take theirs with them, and a reply to one deleted meanwhile (here
+    /// or on the phone), or an edit of one deleted elsewhere, ends (`confirm_delete` ends an edit
+    /// of one deleted here).
     pub(super) fn messages_loaded(&mut self, came: Vec<Key>, cx: &mut Context<Self>) {
         if self.actions.reply_to.as_ref().is_some_and(|r| gone(r, &self.messages)) {
             self.actions.reply_to = None;
@@ -595,7 +596,9 @@ impl Hush {
                 return;
             }
             let client = this.update_in(cx, |app, window, cx| {
-                // ours to delete: its edit ends without the notice meant for a delete from elsewhere
+                // deleted here: its edit ends now, quietly, as the Mac app's (even if the delete then
+                // fails); the reload the delete brings can't tell it from one on the phone, which
+                // `edit_gone` tells the user about
                 if app.actions.editing.as_ref().is_some_and(|e| key(e) == k) {
                     app.stop_editing(window, cx);
                     cx.notify();
@@ -960,13 +963,19 @@ mod window_tests {
         assert!(!hush.read_with(cx, |app, _| app.actions.editing()));
         assert_eq!(composer(cx), "a draft");
 
-        // deleted here: not on Cancel; on Delete for Everyone the edit ends unsaid
+        // deleted here (the demo has no core: the reload stands in for the delete): not on Cancel,
+        // nor for another message; on Delete for Everyone the edit ends with no notice
+        let other = page.iter().find(|p| p.key() != m.key()).cloned().expect("another");
         hush.update(cx, |app, cx| app.set_messages(page, cx));
         act(cx, &start);
         act(cx, &|app, window, cx| app.confirm_delete(&m, window, cx));
         cx.simulate_prompt_answer("Cancel");
         cx.run_until_parked();
+        act(cx, &|app, window, cx| app.confirm_delete(&other, window, cx));
+        cx.simulate_prompt_answer("Delete for Everyone");
+        cx.run_until_parked();
         assert!(hush.read_with(cx, |app, _| app.actions.editing()));
+        assert_eq!(composer(cx), m.body.clone().unwrap());
         act(cx, &|app, window, cx| app.confirm_delete(&m, window, cx));
         cx.simulate_prompt_answer("Delete for Everyone");
         cx.run_until_parked();

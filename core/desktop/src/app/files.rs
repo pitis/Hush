@@ -2036,16 +2036,25 @@ mod window_tests {
 
     #[gpui::test]
     fn a_right_click_on_a_file_gives_its_messages_menu(cx: &mut TestAppContext) {
-        let (window, _) = open(cx);
+        let (window, hush) = open(cx);
         let mut cx = VisualTestContext::from_window(window, cx);
         // our photo, the newest message
         let photo = cx.debug_bounds("file-7").expect("drawn").center();
-        cx.simulate_mouse_down(photo, MouseButton::Right, Modifiers::none());
-        cx.simulate_mouse_up(photo, MouseButton::Right, Modifiers::none());
-        cx.run_until_parked();
+        let right_click = |cx: &mut VisualTestContext| {
+            cx.simulate_mouse_down(photo, MouseButton::Right, Modifiers::none());
+            cx.simulate_mouse_up(photo, MouseButton::Right, Modifiers::none());
+            cx.run_until_parked();
+        };
+        right_click(&mut cx);
         // its last item: the message's Delete for Everyone…, not the file's Save As…
         cx.simulate_keystrokes("up enter");
         let asked = cx.pending_prompt().map(|(question, _)| question);
         assert_eq!(asked.as_deref(), Some("Delete this message for everyone?"));
+        cx.simulate_prompt_answer("Cancel");
+        // the file's Open and Save As… first, then React and Reply
+        right_click(&mut cx);
+        cx.simulate_keystrokes("down down down down enter");
+        let bar = hush.read_with(&cx, |app, _| app.composer_bar().map(|(_, title, _, _)| title));
+        assert_eq!(bar.as_deref(), Some("Replying to yourself"));
     }
 }

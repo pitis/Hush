@@ -114,7 +114,8 @@ fn symbol(name: &str) -> Icon {
     Icon::empty().path(SharedString::from(format!("icons/{name}.svg")))
 }
 
-/// The message's menu: its right-click menu, and the … button's.
+/// The message's menu: its right-click menu, the … button's, and the end of a file's (after `menu`'s
+/// items).
 pub(in crate::app) fn build_menu(
     mut menu: PopupMenu,
     row: &Rc<RowActions>,

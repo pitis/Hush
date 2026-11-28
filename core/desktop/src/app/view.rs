@@ -1344,7 +1344,7 @@ impl Render for Hush {
 /// The window's layers in a real (headless) window: `cargo test -p hush-desktop --features snapshot`.
 #[cfg(all(test, feature = "snapshot"))]
 mod window_tests {
-    use gpui_kit::{gpui, point, px, AppContext as _, Modifiers, TestAppContext, VisualTestContext, WindowOptions};
+    use gpui_kit::{gpui, AppContext as _, Modifiers, TestAppContext, VisualTestContext, WindowOptions};
     use sig_core::HistoryStage;
 
     use super::super::Hush;
@@ -1368,12 +1368,11 @@ mod window_tests {
             cx.run_until_parked();
         };
         let open = |cx: &mut VisualTestContext| hush.read_with(cx, |app, _| app.selected.clone());
-        // Ana's row, as `--snapshot`'s right-click finds it
-        let ana = point(px(120.), px(if cfg!(target_os = "macos") { 238. } else { 194. }));
+        let ana = crate::ana_row();
         transfer(&mut cx, true);
         cx.simulate_click(ana, Modifiers::none());
         assert_eq!(open(&mut cx).as_deref(), Some("g:01"));
-        // over: the same click opens it
+        // the transfer over: the same click opens Ana's chat
         transfer(&mut cx, false);
         cx.simulate_click(ana, Modifiers::none());
         assert_eq!(open(&mut cx), Some(format!("c:{}", crate::demo::ANA)));
