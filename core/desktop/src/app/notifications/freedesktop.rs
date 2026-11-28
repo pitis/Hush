@@ -1,0 +1,208 @@
+//! Linux's (and the BSDs') freedesktop notifications over D-Bus, sent here rather than through
+//! GPUI, which can't take a reply typed in, play a sound or take one back: Reply where the server
+//! takes a reply typed in (`inline-reply`: KDE Plasma, not GNOME, where a click opens the chat
+//! ready to type), the sound named for a message come in, and one with the same tag replacing the
+//! older. The specification has no grouping: the shade lists them under the app.
+
+use super::{Response, MARK_READ, REPLY};
+
+/// The action a server with the `inline-reply` capability shows as a box to reply in.
+const INLINE_REPLY: &str = "inline-reply";
+
+/// A notification's actions as the server takes them, each key then label: a click, and with its
+/// content shown Reply (if the server takes one typed in) and Mark as Read.
+fn actions(content: bool, reply: bool) -> Vec<&'static str> {
+    let mut actions = vec!["default", "Open"];
+    if content && reply {
+        actions.extend([INLINE_REPLY, "Reply"]);
+    }
+    if content {
+        actions.extend([MARK_READ, "Mark as Read"]);
+    }
+    actions
+}
+
+/// What the server's signal `member` says was done with our notification `tag`, from what it said
+/// (an action's key, or the reply typed).
+fn response(member: &str, tag: String, said: String) -> Option<Response> {
+    let (action, text) = match member {
+        "ActionInvoked" if said == "default" => (None, None),
+        // the reply comes as `NotificationReplied`
+        "ActionInvoked" if said == INLINE_REPLY => return None,
+        "ActionInvoked" => (Some(said), None),
+        "NotificationReplied" => (Some(REPLY.to_owned()), Some(said)),
+        _ => return None,
+    };
+    Some(Response { tag, action, text })
+}
+
+#[cfg(not(test))]
+pub(super) use bus::{dismiss, show, start};
+
+#[cfg(not(test))]
+mod bus {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    use futures::channel::mpsc::{unbounded, UnboundedReceiver, UnboundedSender};
+    use futures::future::Either;
+    use futures::{stream, StreamExt as _};
+    use zbus::zvariant::Value;
+
+    use super::super::{Posted, Response};
+
+    enum Ask {
+        Show(Posted),
+        Dismiss(String),
+    }
+
+    thread_local! {
+        /// Asked from the main thread only.
+        static ASKS: RefCell<Option<UnboundedSender<Ask>>> = const { RefCell::new(None) };
+    }
+
+    /// Talks to the notification server from a thread of its own, over one connection: clicks on
+    /// notifications, and what was typed into them, are told to `used`.
+    pub fn start(used: UnboundedSender<Response>) {
+        let (asks, asked) = unbounded();
+        let started = std::thread::Builder::new().name("notifications".into()).spawn(move || {
+            if let Err(e) = zbus::block_on(serve(asked, used)) {
+                tracing::warn!(error = %e, "no notifications");
+            }
+        });
+        match started {
+            Ok(_) => ASKS.set(Some(asks)),
+            Err(e) => tracing::warn!(error = %e, "no notifications"),
+        }
+    }
+
+    pub fn show(n: Posted) {
+        ask(Ask::Show(n));
+    }
+
+    /// Only one shown in this run: the server's ids of earlier ones aren't known.
+    pub fn dismiss(tag: &str) {
+        ask(Ask::Dismiss(tag.to_owned()));
+    }
+
+    fn ask(ask: Ask) {
+        ASKS.with_borrow(|asks| {
+            if let Some(asks) = asks {
+                // the thread ended: said when it did
+                let _ = asks.unbounded_send(ask);
+            }
+        });
+    }
+
+    async fn serve(asked: UnboundedReceiver<Ask>, used: UnboundedSender<Response>) -> zbus::Result<()> {
+        let bus = zbus::Connection::session().await?;
+        let server = zbus::Proxy::new(
+            &bus,
+            "org.freedesktop.Notifications",
+            "/org/freedesktop/Notifications",
+            "org.freedesktop.Notifications",
+        )
+        .await?;
+        let capabilities: Vec<String> = server.call("GetCapabilities", &()).await?;
+        let reply = capabilities.iter().any(|c| c == super::INLINE_REPLY);
+        let signals = server.receive_all_signals().await?;
+        // the server's id of each one on show, by tag
+        let mut live: HashMap<String, u32> = HashMap::new();
+        let mut events = stream::select(asked.map(Either::Left), signals.map(Either::Right));
+        while let Some(event) = events.next().await {
+            match event {
+                Either::Left(Ask::Show(n)) => {
+                    let replaces = live.get(&n.tag).copied().unwrap_or(0);
+                    let actions = super::actions(n.actions, reply);
+                    let hints = HashMap::from([
+                        ("sound-name", Value::from("message-new-instant")),
+                        ("category", Value::from("im.received")),
+                    ]);
+                    let body = (
+                        "Hush",
+                        replaces,
+                        "",
+                        n.title.as_str(),
+                        n.body.as_str(),
+                        actions,
+                        hints,
+                        -1_i32,
+                    );
+                    match server.call::<_, _, u32>("Notify", &body).await {
+                        Ok(id) => {
+                            live.insert(n.tag, id);
+                        }
+                        Err(e) => tracing::warn!(error = %e, "showing a notification failed"),
+                    }
+                }
+                Either::Left(Ask::Dismiss(tag)) => {
+                    let Some(id) = live.remove(&tag) else { continue };
+                    if let Err(e) = server.call::<_, _, ()>("CloseNotification", &(id,)).await {
+                        tracing::warn!(error = %e, "taking a notification back failed");
+                    }
+                }
+                Either::Right(signal) => {
+                    let header = signal.header();
+                    let Some(member) = header.member().map(|m| m.as_str()) else {
+                        continue;
+                    };
+                    if member == "NotificationClosed" {
+                        if let Ok((id, _reason)) = signal.body().deserialize::<(u32, u32)>() {
+                            live.retain(|_, shown| *shown != id);
+                        }
+                        continue;
+                    }
+                    // another app's, or a signal not about one
+                    let Ok((id, said)) = signal.body().deserialize::<(u32, String)>() else {
+                        continue;
+                    };
+                    let Some(tag) = live.iter().find(|(_, shown)| **shown == id).map(|(tag, _)| tag.clone()) else {
+                        continue;
+                    };
+                    let Some(response) = super::response(member, tag, said) else {
+                        continue;
+                    };
+                    if used.unbounded_send(response).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{actions, response, INLINE_REPLY};
+
+    #[test]
+    fn reply_is_offered_only_where_the_server_takes_one_typed_in_and_only_with_the_content_shown() {
+        let open = ["default", "Open"];
+        let mark_read = ["mark-read", "Mark as Read"];
+        assert_eq!(
+            actions(true, true),
+            [&open[..], &[INLINE_REPLY, "Reply"], &mark_read].concat()
+        );
+        assert_eq!(actions(true, false), [open, mark_read].concat());
+        assert_eq!(actions(false, true), open);
+    }
+
+    #[test]
+    fn the_servers_signals_read_as_a_click_mark_as_read_or_the_reply_typed() {
+        let told =
+            |member: &str, said: &str| response(member, "t".into(), said.into()).map(|r| (r.tag, r.action, r.text));
+        let some = |s: &str| Some(s.to_owned());
+        assert_eq!(told("ActionInvoked", "default"), Some(("t".into(), None, None)));
+        assert_eq!(
+            told("ActionInvoked", "mark-read"),
+            Some(("t".into(), some("mark-read"), None))
+        );
+        assert_eq!(
+            told("NotificationReplied", "on my way"),
+            Some(("t".into(), some("reply"), some("on my way")))
+        );
+        assert_eq!(told("ActionInvoked", INLINE_REPLY), None);
+        assert_eq!(told("ActivationToken", "x11:42"), None);
+    }
+}

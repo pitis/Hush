@@ -64,6 +64,9 @@ windows-registry = "0.6"
 # the network's connectivity changes and the short time format; already in the tree (tokio's, and
 # gpui-kit's through smol)
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_System_LibraryLoader"] }
+# toasts with a box to reply in and the system's sound (GPUI's are silent, with buttons only);
+# already GPUI's
+windows = { version = "0.62", features = ["Data_Xml_Dom", "Foundation_Collections", "UI_Notifications"] }
 
 [target.'cfg(not(any(target_os = "macos", windows)))'.dependencies]
 # the launcher's unread count and NetworkManager's state over D-Bus (GPUI has none); already the

@@ -1,8 +1,10 @@
 //! Notifications of new messages and of reactions to ours, and the unread count on the Dock or the
-//! launcher (the Mac app's `Notifications.swift`, `AppStore.notify` and `ChatList.badge`), through
-//! GPUI's system notifications. What GPUI offers is less than the Mac app's Notification Center:
-//! no reply typed into a notification (a click opens its chat, ready to type), no sound, on macOS
-//! none at all unless run from an app bundle, and on Linux nothing is taken back once shown.
+//! launcher (the Mac app's `Notifications.swift`, `AppStore.notify` and `ChatList.badge`). A
+//! message's notification has Reply (typed into it) and Mark as Read, plays the system's sound and
+//! groups by chat as far as each system lets it. Windows' toasts do all three, a chat's under its
+//! name (`toast`). Linux's freedesktop notifications play the sound and have Reply where the server
+//! takes a reply typed in (KDE Plasma, not GNOME), and don't group: there is no standard for it,
+//! and the shade lists them under the app (`freedesktop`). On macOS they are GPUI's (`show`).
 
 use std::time::Duration;
 
@@ -21,17 +23,94 @@ use crate::text;
 pub const APP_ID: &str = "dev.pitis.HushDesktop";
 /// The notification's button that marks its chat read.
 const MARK_READ: &str = "mark-read";
+/// The notification's reply typed into it (and Windows' box for it).
+const REPLY: &str = "reply";
+/// What to do after a reply that wasn't sent (`AppStore.replyFailed`).
+const SEND_AGAIN: &str = "Open the chat to send it again.";
+
+#[cfg(any(test, not(any(target_os = "macos", windows))))]
+mod freedesktop;
+#[cfg(any(test, windows))]
+mod toast;
+#[cfg(all(not(any(target_os = "macos", windows)), not(test)))]
+use freedesktop as system;
+#[cfg(all(windows, not(test)))]
+use toast as system;
 
 /// One notification on show, by its tag.
 #[derive(Debug)]
 struct Shown {
     tag: String,
     chat: String,
-    /// The message it is about (ours, for a reaction).
-    key: MessageKey,
-    /// A reaction doesn't make its chat unread: reading the chat takes it back only along with a
-    /// message's (`of_read`).
+    /// The message it is about (ours, for a reaction); none for a reply not sent.
+    key: Option<MessageKey>,
+    /// A reaction (or a reply not sent) doesn't make its chat unread: reading the chat takes it
+    /// back only along with a message's (`of_read`).
     reaction: bool,
+}
+
+/// A notification as the system is asked to show it.
+#[derive(Debug)]
+struct Posted {
+    tag: String,
+    title: String,
+    body: String,
+    /// Reply and Mark as Read: only with its content shown.
+    actions: bool,
+    /// Its chat's name, where the system groups a chat's under one (Windows); none when names
+    /// aren't shown.
+    #[cfg_attr(not(any(test, windows)), allow(dead_code))]
+    chat_name: Option<String>,
+}
+
+/// A click on a notification or one of its buttons (GPUI's `SystemNotificationResponse`), with
+/// what was typed into it.
+#[derive(Debug)]
+struct Response {
+    tag: String,
+    action: Option<String>,
+    text: Option<String>,
+}
+
+/// What a click on a notification asks for (`NotificationDelegate`).
+#[derive(Debug, PartialEq)]
+enum Asked {
+    Open,
+    MarkRead,
+    Reply(String),
+}
+
+/// None for a reply with nothing typed (`AppStore.replyFromNotification`).
+fn asked(r: &Response) -> Option<Asked> {
+    match r.action.as_deref() {
+        Some(MARK_READ) => Some(Asked::MarkRead),
+        Some(REPLY) => {
+            let text = r.text.as_deref().map(str::trim).filter(|t| !t.is_empty());
+            text.map(|t| Asked::Reply(t.to_owned()))
+        }
+        _ => Some(Asked::Open),
+    }
+}
+
+/// The chat a tag starts with, by its opaque id (`tag`).
+fn group(tag: &str) -> &str {
+    tag.split_once('|').map_or(tag, |(chat, _)| chat)
+}
+
+/// The tag of the notification that says a reply typed into the notification `tag` wasn't sent:
+/// one per chat, as the Mac app's (`reply-failed|<chat>`).
+fn reply_failed_tag(tag: &str) -> String {
+    format!("{}|reply-failed", group(tag))
+}
+
+/// The name of a notification's chat (its group's, or the sender's), only where its title names
+/// the sender (`words`).
+fn chat_name(setting: NotificationContent, sender: &str, group: Option<&str>) -> Option<String> {
+    let named = matches!(
+        setting,
+        NotificationContent::NameOnly | NotificationContent::NameAndMessage
+    );
+    named.then(|| group.unwrap_or(sender).to_owned())
 }
 
 /// The notifications this run showed and hasn't taken back, the unread count last set, and the
@@ -46,7 +125,7 @@ pub(super) struct Notifications {
 }
 
 impl Notifications {
-    /// A newer one with the same tag replaces it, as on screen (not on Linux, where both stay).
+    /// A newer one with the same tag replaces it, as on screen.
     fn add(&mut self, shown: Shown) {
         self.shown.retain(|s| s.tag != shown.tag);
         self.shown.push(shown);
@@ -66,7 +145,7 @@ impl Notifications {
 
     /// The message's notification and those of reactions to it: it was deleted or disappeared.
     fn of_message(&mut self, key: &MessageKey) -> Vec<String> {
-        self.take(|s| s.key == *key)
+        self.take(|s| s.key.as_ref() == Some(key))
     }
 
     /// Those of each chat read now (here or on the phone) that has one about a message
@@ -88,14 +167,14 @@ impl Notifications {
     /// A notification's chat: one shown in this run, else one listed whose opaque id the tag
     /// starts with (macOS and Windows keep notifications from before the app last started).
     fn chat_named(&self, tag: &str, chats: &[Conversation], opaque: impl Fn(&str) -> String) -> Option<String> {
-        let named = tag.split('|').next()?;
+        let named = group(tag);
         self.chat_of(tag)
             .or_else(|| chats.iter().map(|c| &c.id).find(|id| opaque(id) == named).cloned())
             .filter(|id| chats.iter().any(|c| c.id == *id))
     }
 
     fn about(&self, key: &MessageKey) -> bool {
-        self.shown.iter().any(|s| s.key == *key)
+        self.shown.iter().any(|s| s.key.as_ref() == Some(key))
     }
 }
 
@@ -214,37 +293,45 @@ impl Hush {
         let Some((title, body)) = words(setting, &sender, about.group.as_deref(), text.as_deref(), emoji) else {
             return;
         };
+        let chat_name = chat_name(setting, &sender, about.group.as_deref());
         let shown = Shown {
             tag: about.tag,
             chat,
-            key,
+            key: Some(key),
             reaction: reaction.is_some(),
         };
-        self.post(shown, title, body, setting == NotificationContent::NameAndMessage, cx);
+        let actions = setting == NotificationContent::NameAndMessage;
+        self.post(shown, title, body, actions, chat_name, cx);
     }
 
-    /// Shows a notification, with Mark as Read if `actions` (only with its content shown), unless
-    /// the window came to the front meanwhile.
-    fn post(&mut self, shown: Shown, title: String, body: String, actions: bool, cx: &mut Context<Self>) {
+    /// Shows a notification, with Reply and Mark as Read if `actions` (only with its content shown),
+    /// unless the window came to the front meanwhile.
+    fn post(
+        &mut self,
+        shown: Shown,
+        title: String,
+        body: String,
+        actions: bool,
+        chat_name: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         if self.in_front() {
             return;
         }
-        let mark_read = SystemNotificationAction {
-            id: MARK_READ.into(),
-            label: "Mark as Read".into(),
+        let posted = Posted {
+            tag: shown.tag.clone(),
+            title,
+            body,
+            actions,
+            chat_name,
         };
-        cx.show_system_notification(SystemNotification {
-            tag: shown.tag.clone().into(),
-            title: title.into(),
-            body: body.into(),
-            actions: if actions { vec![mark_read] } else { vec![] },
-        });
+        show(posted, cx);
         self.notifications.add(shown);
     }
 
     fn take_back(tags: Vec<String>, cx: &mut Context<Self>) {
         for tag in tags {
-            cx.dismiss_system_notification(&tag);
+            dismiss(&tag, cx);
         }
     }
 
@@ -256,7 +343,7 @@ impl Hush {
 
     /// The message of chat `chat` disappeared or was deleted: nothing of it may stay readable on
     /// screen, not even from before the app last started where the system can take that back
-    /// (macOS, as `AppStore` removes by prefix).
+    /// (macOS and Windows, as `AppStore` removes by prefix).
     pub(super) fn message_gone(&mut self, chat: &str, key: &MessageKey, cx: &mut Context<Self>) {
         let mut tags = self.notifications.of_message(key);
         if let Some(client) = &self.client {
@@ -291,7 +378,7 @@ impl Hush {
     /// count is set again, and again when a timed mute ends.
     /// Starting over (`AppStore.restart`): the count goes, and what this run showed goes with the
     /// data if that's gone (the message previews in them); what the new state keeps tracking.
-    /// shortcut: those from earlier runs have no tag known here, and Linux takes nothing back.
+    /// shortcut: those from earlier runs have no tag known here.
     pub(super) fn start_over(&mut self, data_gone: bool, cx: &mut Context<Self>) -> Notifications {
         if data_gone {
             Self::take_back(self.notifications.take(|_| true), cx);
@@ -333,42 +420,164 @@ impl Hush {
         });
     }
 
-    /// A click on a notification opens its chat, ready to type; its Mark as Read marks it read.
-    fn used(&mut self, response: SystemNotificationResponse, window: &mut Window, cx: &mut Context<Self>) {
-        let mark_read = response.action_id.as_deref() == Some(MARK_READ);
-        if !mark_read {
+    /// A click on a notification opens its chat, ready to type; its Mark as Read marks it read, and
+    /// its Reply sends what was typed (`NotificationDelegate`).
+    fn used(&mut self, response: Response, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(asked) = asked(&response) else { return };
+        if asked == Asked::Open {
             super::running::show(window, cx);
         }
-        let Some(client) = self.client.clone() else { return };
+        let reply = matches!(asked, Asked::Reply(_));
+        let Some(client) = self.client.clone() else {
+            if reply {
+                self.reply_failed(&response.tag, None, "Hush wasn't ready", SEND_AGAIN, cx);
+            }
+            return;
+        };
         let opaque = |id: &str| client.opaque_id(id.to_owned());
         // the chats not loaded yet (a click that launched the app), or it has left the list
         let Some(id) = self.notifications.chat_named(&response.tag, &self.chats, opaque) else {
+            if reply {
+                self.reply_failed(
+                    &response.tag,
+                    None,
+                    "its chat is gone",
+                    "Its chat is no longer in Hush.",
+                    cx,
+                );
+            }
             return tracing::warn!("a notification's chat isn't listed");
         };
-        // the chat open already: `select` leaves the others
-        self.chat_seen(&id, cx);
-        if mark_read {
-            self.change(
-                "mark the chat read",
-                cx,
-                |c| async move { c.mark_read(id).await.map(drop) },
-            );
-        } else {
-            self.select(id, window, cx);
-        }
+        let body = match asked {
+            Asked::Reply(body) => body,
+            asked => {
+                // the chat open already: `select` leaves the others
+                self.chat_seen(&id, cx);
+                if asked == Asked::MarkRead {
+                    self.change(
+                        "mark the chat read",
+                        cx,
+                        |c| async move { c.mark_read(id).await.map(drop) },
+                    );
+                } else {
+                    self.select(id, window, cx);
+                }
+                return;
+            }
+        };
+        // as the composer sends plain text, then read: the reply shows it was
+        // (`AppStore.replyFromNotification`)
+        cx.spawn(async move |this, cx| {
+            let sent = Compat::new(client.send_text(id.clone(), body, vec![], None, None)).await;
+            let _ = this.update(cx, |app, cx| match sent {
+                Ok(_) => {
+                    let unread = |c: &Conversation| c.id == id && (c.unread_count > 0 || c.marked_unread);
+                    if app.chats.iter().any(unread) {
+                        app.change(
+                            "mark the chat read",
+                            cx,
+                            |c| async move { c.mark_read(id).await.map(drop) },
+                        );
+                    }
+                }
+                Err(e) => app.reply_failed(&response.tag, Some(id), &super::describe(&e), SEND_AGAIN, cx),
+            });
+        })
+        .detach();
+    }
+
+    /// A reply typed into the notification `tag` wasn't sent: said in the app and in a notification
+    /// of its chat (`chat`, if listed) that goes when the chat opens (`AppStore.replyFailed`);
+    /// `then`: what the user can do.
+    fn reply_failed(&mut self, tag: &str, chat: Option<String>, reason: &str, then: &str, cx: &mut Context<Self>) {
+        tracing::warn!(error = reason, "a reply from a notification failed");
+        self.error = Some(format!("Your reply couldn't be sent: {reason}"));
+        cx.notify();
+        let shown = Shown {
+            tag: reply_failed_tag(tag),
+            // none listed: no chat's to take back
+            chat: chat.unwrap_or_default(),
+            key: None,
+            reaction: true,
+        };
+        self.post(shown, "Reply not sent".into(), then.into(), false, None, cx);
     }
 }
 
 /// Clicks on notifications and their buttons go to the window's chats.
 pub fn responses(window: AnyWindowHandle, hush: WeakEntity<Hush>, cx: &mut App) {
-    cx.on_system_notification_response(move |response, cx| {
+    let used = move |response: Response, cx: &mut App| {
         let done = window.update(cx, |_, window, cx| {
             hush.update(cx, |app, cx| app.used(response, window, cx))
         });
         if let Err(e) = done.and_then(|r| r) {
             tracing::warn!(error = %e, "a notification's click went nowhere");
         }
+    };
+    listen(used, cx);
+}
+
+/// GPUI's notifications, on macOS and in tests (its test platform records them).
+/// shortcut: no Reply (GPUI's delegate takes no text typed in), no sound, no thread per chat, and
+/// none at all unless run from an app bundle; post them with UNUserNotificationCenter and a
+/// delegate of our own once the app ships as a bundle.
+#[cfg(any(test, target_os = "macos"))]
+fn show(n: Posted, cx: &mut App) {
+    let mark_read = SystemNotificationAction {
+        id: MARK_READ.into(),
+        label: "Mark as Read".into(),
+    };
+    cx.show_system_notification(SystemNotification {
+        tag: n.tag.into(),
+        title: n.title.into(),
+        body: n.body.into(),
+        actions: if n.actions { vec![mark_read] } else { vec![] },
     });
+}
+
+#[cfg(any(test, target_os = "macos"))]
+fn dismiss(tag: &str, cx: &mut App) {
+    cx.dismiss_system_notification(tag);
+}
+
+#[cfg(any(test, target_os = "macos"))]
+fn listen(used: impl Fn(Response, &mut App) + 'static, cx: &mut App) {
+    cx.on_system_notification_response(move |r, cx| {
+        let (tag, action) = (r.tag.to_string(), r.action_id.map(|a| a.to_string()));
+        used(
+            Response {
+                tag,
+                action,
+                text: None,
+            },
+            cx,
+        )
+    });
+}
+
+/// Ours on Windows and Linux (`system`): GPUI's can't take a reply typed in nor play a sound.
+#[cfg(not(any(test, target_os = "macos")))]
+fn show(n: Posted, _: &mut App) {
+    system::show(n);
+}
+
+#[cfg(not(any(test, target_os = "macos")))]
+fn dismiss(tag: &str, _: &mut App) {
+    system::dismiss(tag);
+}
+
+/// `system` tells what was done with them from a thread of its own.
+#[cfg(not(any(test, target_os = "macos")))]
+fn listen(used: impl Fn(Response, &mut App) + 'static, cx: &mut App) {
+    use futures::StreamExt as _;
+    let (told, mut heard) = futures::channel::mpsc::unbounded();
+    system::start(told);
+    cx.spawn(async move |cx| {
+        while let Some(response) = heard.next().await {
+            cx.update(|cx| used(response, cx));
+        }
+    })
+    .detach();
 }
 
 /// The Dock's badge. Only from the main thread: AppKit's, which tests don't run on.
@@ -507,7 +716,8 @@ fn words(
 
 #[cfg(test)]
 mod tests {
-    use super::{badge, message_text, next_mute_end, tag, words, NotificationContent, Notifications, Shown};
+    use super::{asked, badge, chat_name, message_text, next_mute_end, reply_failed_tag, tag, words};
+    use super::{Asked, NotificationContent, Notifications, Response, Shown};
     use sig_core::projection::{
         BodyRange, Conversation, FileSummary, Message, MessageKey, MessageKind, MessageStatus, TextStyle,
     };
@@ -532,7 +742,7 @@ mod tests {
         Shown {
             tag: tag.into(),
             chat: chat.into(),
-            key,
+            key: Some(key),
             reaction,
         }
     }
@@ -660,6 +870,7 @@ mod tests {
         let by_ana = tag(opaque, "g:group-master-key", &ours, Some(&thumbs("ana-aci")));
         let by_bo = tag(opaque, "g:group-master-key", &ours, Some(&thumbs("bogdan-aci-99")));
         assert_eq!(message, "#26|#77|5|");
+        assert_eq!(reply_failed_tag(&by_ana), "#26|reply-failed", "one per chat");
         // each its own: one doesn't replace another on screen
         assert_ne!(message, by_ana);
         assert_ne!(by_ana, by_bo);
@@ -751,6 +962,38 @@ mod tests {
         );
         assert_eq!(reaction(NotificationContent::Off), None);
     }
+
+    #[test]
+    fn a_notification_groups_under_its_chats_name_only_where_it_names_the_sender() {
+        let name = |setting, group| chat_name(setting, "Ana", group);
+        assert_eq!(
+            name(NotificationContent::NameAndMessage, Some("Family")).as_deref(),
+            Some("Family")
+        );
+        assert_eq!(name(NotificationContent::NameOnly, None).as_deref(), Some("Ana"));
+        assert_eq!(name(NotificationContent::NoNameOrMessage, Some("Family")), None);
+        assert_eq!(name(NotificationContent::Off, None), None);
+    }
+
+    #[test]
+    fn a_click_opens_mark_as_read_marks_read_and_a_reply_sends_what_was_typed_trimmed() {
+        let asks = |action: Option<&str>, text: Option<&str>| {
+            asked(&Response {
+                tag: "t".into(),
+                action: action.map(Into::into),
+                text: text.map(Into::into),
+            })
+        };
+        assert_eq!(asks(None, None), Some(Asked::Open));
+        assert_eq!(asks(Some("mark-read"), None), Some(Asked::MarkRead));
+        assert_eq!(
+            asks(Some("reply"), Some("  on my way\n")),
+            Some(Asked::Reply("on my way".into()))
+        );
+        // nothing typed: nothing sent, nor opened
+        assert_eq!(asks(Some("reply"), Some(" \n ")), None);
+        assert_eq!(asks(Some("reply"), None), None);
+    }
 }
 
 /// Notifications in a real (headless) window, as GPUI's test platform records them:
@@ -767,7 +1010,7 @@ mod window_tests {
 
     use super::super::attach::window_tests::with_core;
     use super::super::Hush;
-    use super::{About, Shown, APP_ID, MARK_READ};
+    use super::{About, Response, Shown, APP_ID, MARK_READ, REPLY};
     use crate::demo::{ANA, ME};
     use crate::Demo;
 
@@ -820,11 +1063,11 @@ mod window_tests {
         let shown = Shown {
             tag: tag.into(),
             chat: chat.into(),
-            key,
+            key: Some(key),
             reaction,
         };
         hush.update(cx, |app, cx| {
-            app.post(shown, "Ana Popescu".into(), "hi".into(), true, cx)
+            app.post(shown, "Ana Popescu".into(), "hi".into(), true, None, cx)
         });
     }
 
@@ -857,6 +1100,16 @@ mod window_tests {
 
     fn open_chat(hush: &Entity<Hush>, cx: &mut TestAppContext) -> Option<String> {
         hush.read_with(cx, |app, _| app.selected.clone())
+    }
+
+    /// Typed into the Reply of the notification `tag` (GPUI's offers none to click).
+    fn reply(window: AnyWindowHandle, hush: &Entity<Hush>, tag: &str, text: &str, cx: &mut TestAppContext) {
+        let response = Response {
+            tag: tag.into(),
+            action: Some(REPLY.into()),
+            text: Some(text.into()),
+        };
+        act(window, hush, cx, |app, window, cx| app.used(response, window, cx));
     }
 
     #[gpui::test]
@@ -1056,6 +1309,53 @@ mod window_tests {
         cx.executor().advance_clock(Duration::from_millis(100));
         cx.run_until_parked();
         assert_eq!(hush.read_with(cx, |app, _| app.notifications.badge), 2);
+        std::fs::remove_dir_all(&data).unwrap();
+    }
+
+    #[gpui::test]
+    fn a_reply_not_sent_says_so_in_the_app_and_in_a_notification_that_goes_when_its_chat_opens(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, hush, data) = open("reply", cx);
+        let ana = format!("c:{ANA}");
+        post(&hush, "#ana|m", &ana, key(ANA, 1), false, cx);
+        reply(window, &hush, "#ana|m", " \n", cx);
+        assert!(
+            hush.read_with(cx, |app, _| app.error.is_none()),
+            "nothing typed: nothing sent"
+        );
+        assert_eq!(open_chat(&hush, cx).as_deref(), Some("g:01"), "nor opened");
+
+        // a core that isn't linked refuses
+        reply(window, &hush, "#ana|m", "on my way", cx);
+        until(cx, |cx| hush.read_with(cx, |app, _| app.error.is_some()));
+        let said = hush.update(cx, |app, _| app.error.take()).unwrap();
+        assert!(said.starts_with("Your reply couldn't be sent: "), "{said}");
+        let shown = cx.shown_system_notifications();
+        let failed = shown.last().unwrap();
+        let words = (failed.title.as_ref(), failed.body.as_ref(), failed.actions.len());
+        assert_eq!(words, ("Reply not sent", "Open the chat to send it again.", 0));
+        assert!(!hush.read_with(cx, |app, _| app.window_active), "not brought up");
+        assert_eq!(
+            on_show(cx),
+            ["#ana|m", "#ana|reply-failed"],
+            "not read: the chat's stays"
+        );
+
+        act(window, &hush, cx, |app, window, cx| app.select(ana, window, cx));
+        assert!(on_show(cx).is_empty(), "opening the chat takes them back");
+        std::fs::remove_dir_all(&data).unwrap();
+    }
+
+    #[gpui::test]
+    fn a_reply_to_a_chat_no_longer_listed_says_so(cx: &mut TestAppContext) {
+        let (window, hush, data) = open("reply-gone", cx);
+        reply(window, &hush, "#gone|m", "on my way", cx);
+        let said = hush.update(cx, |app, _| app.error.take());
+        assert_eq!(said.as_deref(), Some("Your reply couldn't be sent: its chat is gone"));
+        let shown = cx.shown_system_notifications();
+        let words: Vec<_> = shown.iter().map(|n| (n.title.as_ref(), n.body.as_ref())).collect();
+        assert_eq!(words, [("Reply not sent", "Its chat is no longer in Hush.")]);
         std::fs::remove_dir_all(&data).unwrap();
     }
 
