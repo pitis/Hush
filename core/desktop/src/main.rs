@@ -37,6 +37,10 @@ fn main() {
     #[cfg(windows)]
     if let Ok(folder) = &folder {
         sig_core::logging::keep_in(folder);
+        // each launch's first line in the file, with its version (and the release check's sign that
+        // lines reach it)
+        let version = option_env!("HUSH_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"));
+        tracing::info!(version, "Hush started");
     }
     // one Hush over the data: a later launch brings the running one's window up instead
     if folder.is_ok_and(|folder| app::running::show_running(&folder)) {

@@ -18,6 +18,7 @@ use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
 use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::EnvFilter;
 
+/// Starts the log, once: the app first thing, `Client::open` again (nothing then).
 pub fn init() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
@@ -47,13 +48,13 @@ pub fn init() {
     });
 }
 
-/// Windows' `hush.log`, 1 MB at most (and the one before it).
+/// Windows' `hush.log`, about 1 MB (and the one before it).
 #[cfg(windows)]
 static LOG_FILE: LogFile = LogFile::new(1 << 20);
 
 /// Windows: the log goes on in `hush.log` in `folder` (made if needed), after the lines it kept
-/// waiting since `init`. Once the data folder is settled: made before, it would stop the app's
-/// move of an old one into its place.
+/// waiting since `init` (dropped if they can't be written). Called once the app has settled its data
+/// folder: made before, the folder would stop the move of an old "Hush Desktop" into its place.
 #[cfg(windows)]
 pub fn keep_in(folder: &Path) {
     if let Err(e) = LOG_FILE.open_in(folder) {
@@ -62,7 +63,8 @@ pub fn keep_in(folder: &Path) {
 }
 
 /// Each panic into the log with its place, then to the hook before (std's: stderr). The message is
-/// the code's own (an `expect`'s, an `unwrap`'s error), scrubbed like every line.
+/// whatever the code that panicked wrote (an `expect`'s text, an `unwrap`'s error, a dependency's
+/// own), scrubbed like every line.
 #[cfg(any(windows, test))]
 fn log_panics() {
     let before = std::panic::take_hook();
@@ -79,12 +81,13 @@ const LOG: &str = "hush.log";
 #[cfg(any(windows, test))]
 const OLD_LOG: &str = "hush.log.1";
 
-/// `hush.log` in a folder, `cap` bytes at most: a line that would pass it first moves the file to
-/// `hush.log.1` (in place of the one there) and starts a new one. Until the folder is known
-/// (`open_in`), lines wait in memory, as many as fit in `cap`. Opened for each line, never held
-/// open: nothing keeps the data folder's files from being moved or removed, and a line that can't
-/// be written (the file locked a moment) is dropped, as the fmt layer drops write errors, with the
-/// next one trying again.
+/// `hush.log` in a folder, kept to about `cap` bytes: a line that would pass it first moves the file
+/// to `hush.log.1` (in place of the one there) and starts a new one; a longer line goes in alone.
+/// While the move is refused (another program has either file open without delete sharing, as a
+/// viewer following it may), lines go on in it past the cap. Until the folder is known (`open_in`),
+/// lines wait in memory while they fit in `cap`; later ones are dropped. Opened for each line, never
+/// held open: once another launch has moved the file, the next line goes into the new one. A line
+/// that can't be written is dropped, as the fmt layer drops write errors, and the next tries again.
 #[cfg(any(windows, test))]
 struct LogFile {
     cap: u64,
@@ -117,7 +120,8 @@ impl LogFile {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, LogState> {
-        // nothing panics while it's held; and the panic hook logs, so it mustn't panic here either
+        // nothing may panic or log while it's held: the panic hook logs here, on the same thread, and
+        // would wait for it forever. Poisoned, it's taken as it is: the hook mustn't panic here
         self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
@@ -128,14 +132,16 @@ impl LogFile {
         let len = file.metadata()?.len();
         if len > 0 && len + line.len() as u64 > self.cap {
             drop(file);
-            std::fs::rename(&log, folder.join(OLD_LOG))?;
+            // refused, the line goes on in this one (past the cap) rather than nowhere, and the next
+            // line tries again
+            let _ = std::fs::rename(&log, folder.join(OLD_LOG));
             file = open()?;
         }
         std::io::Write::write_all(&mut file, line)
     }
 }
 
-/// One line at a time (the fmt layer writes each whole).
+/// One event at a time (the fmt layer writes each whole).
 #[cfg(any(windows, test))]
 impl std::io::Write for &LogFile {
     fn write(&mut self, line: &[u8]) -> std::io::Result<usize> {
@@ -412,7 +418,28 @@ mod tests {
     }
 
     #[test]
-    fn a_panic_is_logged_with_its_place_scrubbed() {
+    fn a_log_that_cant_be_moved_goes_on_past_its_cap() {
+        let dir = temp_dir("held");
+        let log = LogFile::new(10);
+        log.open_in(&dir).unwrap();
+        // a folder with something in it can't be replaced, as a file held open can't on Windows
+        std::fs::create_dir_all(dir.join(OLD_LOG).join("held")).unwrap();
+        write(&log, "aaaa\nbbbb\n");
+        write(&log, "cccc\n");
+        let read = |name| std::fs::read_to_string(dir.join(name)).unwrap();
+        assert_eq!(read(LOG), "aaaa\nbbbb\ncccc\n", "kept, past the cap");
+        std::fs::remove_dir_all(dir.join(OLD_LOG)).unwrap();
+        write(&log, "dddd\n");
+        assert_eq!(
+            (read(OLD_LOG), read(LOG)),
+            ("aaaa\nbbbb\ncccc\n".into(), "dddd\n".into()),
+            "moved once it can be"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_panic_is_logged_with_its_place_and_scrubbed() {
         log_panics();
         let lines = Arc::new(Mutex::new(vec![]));
         let subscriber = tracing_subscriber::registry().with(Scrub(Capture(lines.clone())));
@@ -424,9 +451,13 @@ mod tests {
         assert!(panicked.is_err());
         let lines = lines.lock().unwrap();
         let place = format!("panicked at {}:{line}:", file!());
+        // (twice on Windows once a test has opened a core: `init` hooks it too)
         assert!(
-            lines.len() == 1 && lines[0].contains(&place) && lines[0].contains(": no session with <redacted>"),
+            lines
+                .iter()
+                .any(|l| l.contains(&place) && l.contains(": no session with <redacted>")),
             "{lines:?}"
         );
+        assert!(!lines.iter().any(|l| l.contains(aci)), "{lines:?}");
     }
 }

@@ -131,8 +131,8 @@ fn not_moved(why: String) -> String {
     format!("couldn't move the data from “Hush Desktop” to “Hush” ({why}). Nothing was moved: open Hush again to try again.")
 }
 
-/// That a "Hush Desktop" folder beside `folder` was left alone, said in the log too: asked once the
-/// core is open.
+/// That a "Hush Desktop" folder beside `folder` was left alone, said in the log too: asked after
+/// `home` has settled the folder (before, one about to move would count).
 pub(super) fn left_alone(folder: &Path) -> Option<String> {
     if !folder.with_file_name(OLD_FOLDER).exists() {
         return None;

@@ -21,8 +21,8 @@ Windows in the same folder: Open at login starts that path); the data and the li
 - **Windows** (x64, Windows 10 or 11): `Hush-<version>-windows-x64.zip`. Unzip it and run
   `hush.exe`. It isn't signed, so Windows may warn that it doesn't know the app: More info > Run
   anyway. Its data is in `%LOCALAPPDATA%\Hush`, and its log there in `hush.log` (with `hush.log.1`,
-  the one before it): attach both to a bug report. They say what went wrong and when, a crash too,
-  with ids and errors only, never what messages say.
+  the one before it): attach both to a bug report. They say what went wrong and when (a panic in
+  Hush too), with errors and opaque ids only, never what messages say.
 - **Linux** (x64, glibc 2.39 or later: Ubuntu 24.04, Debian 13, Fedora 40 or newer):
   `Hush-<version>-linux-x64.tar.gz`. It needs a Vulkan driver and a Secret Service (GNOME Keyring
   or KWallet) for its key. To install it with its launcher entry:
