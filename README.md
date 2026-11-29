@@ -1,25 +1,14 @@
 # Hush
 
-An unofficial, personal native macOS client for Signal: a Rust core built on
-[presage](https://github.com/whisperfish/presage) and a SwiftUI/AppKit app. It links to your
-phone as a secondary device, like Signal Desktop. Not affiliated with Signal. AGPL-3.0.
+An unofficial, personal Signal client for macOS, Windows and Linux: a Rust core built on
+[presage](https://github.com/whisperfish/presage) and an app written in Rust on
+[GPUI](https://www.gpui.rs) (`core/desktop`). It links to your phone as a secondary device, like
+Signal Desktop. Not affiliated with Signal. AGPL-3.0.
 
 ```sh
-make setup   # once: brew tools, Rust target, git hooks
-make run     # build the core + app and launch it
+make setup   # once, on macOS: protobuf, git hooks
+make run     # build the app and launch it (or: cd core && cargo run -p hush-desktop)
 make check   # lint + all tests
-```
-
-Building the app needs the owner's Apple Development certificate (see `app/project.yml`).
-
-## Desktop app (Windows, Linux, macOS)
-
-`core/desktop` is a second, smaller client written in Rust on [GPUI](https://www.gpui.rs) over the
-same core: it links as its own device and keeps its own data. It is meant to link, list the chats,
-show a chat's newest messages and send text; it hasn't been tried with a linked phone yet.
-
-```sh
-make desktop-run   # or: cd core && cargo run -p hush-desktop
 ```
 
 Linux (x86-64) needs `protobuf-compiler clang cmake pkg-config libxkbcommon-x11-dev libwayland-dev

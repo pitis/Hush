@@ -1,5 +1,5 @@
 [workspace]
-members = ["sig-core", "uniffi-bindgen", "desktop"]
+members = ["sig-core", "desktop"]
 resolver = "2"
 
 [workspace.dependencies]
