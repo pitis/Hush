@@ -27,11 +27,29 @@ enum MessageActions {
             }
     }
 
-    /// A picked character that can be a reaction: an emoji, not a digit or symbol that only has
-    /// an emoji form ("1", "#", "©").
+    /// A picked character that can be a reaction: one emoji, as a picker gives it. That is one
+    /// character made only of emoji and their joiners that begins as an emoji: one shown as an emoji
+    /// alone (😀, a flag's letter), in its emoji form (❤️), with a skin tone on an emoji that takes
+    /// one (☝🏽), or a keycap (1️⃣), the only way a digit, "#" or "*" is one. The rest of a longer
+    /// one (joined emoji 👩‍👩‍👧, a flag) isn't checked. Not text: a digit or symbol without its
+    /// keycap or emoji form ("1", "1️", "#", "©"), letters with marks or not, punctuation, space, or
+    /// two emoji.
     static func isReaction(_ s: String) -> Bool {
-        guard s.count == 1, let first = s.unicodeScalars.first else { return false }
-        return s.unicodeScalars.count > 1 || first.properties.isEmojiPresentation
+        let scalars = Array(s.unicodeScalars)
+        guard s.count == 1, let first = scalars.first, first.properties.isEmoji,
+            // the joiners are the emoji components that aren't emoji: the joiner, the emoji form,
+            // the keycap and the tags (a subdivision's flag)
+            scalars.allSatisfy({
+                $0.properties.isEmoji || [0x200D, 0xFE0F, 0x20E3].contains($0.value)
+                    || (0xE0020...0xE007F).contains($0.value)
+            })
+        else { return false }
+        // a digit, "#" or "*" (the only ASCII emoji) is an emoji only as a keycap
+        if first.isASCII { return scalars.last == "\u{20E3}" }
+        let second = scalars.dropFirst().first
+        // a skin tone goes only on an emoji that takes one
+        if second?.properties.isEmojiModifier == true { return first.properties.isEmojiModifierBase }
+        return first.properties.isEmojiPresentation || second == "\u{FE0F}"
     }
 
     /// Our reaction among a message's reactions.
