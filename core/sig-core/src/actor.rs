@@ -194,12 +194,14 @@ const STICKER_INSTALL_TIMEOUT: Duration = Duration::from_secs(120);
 pub struct Handles {
     pub commands: mpsc::UnboundedSender<Command>,
     pub projection: ProjectionDb,
-    pub thread: JoinHandle<()>,
+    /// Joined, it hands back the data folder's lock.
+    pub thread: JoinHandle<File>,
 }
 
 /// Makes `data_dir` if needed and takes its lock, before anything else in it changes (`AlreadyOpen`
 /// if another core has it), then makes it ours alone. Two cores on one presage store would fight
-/// over the websocket and corrupt sessions. Hand the lock to `spawn`.
+/// over the websocket and corrupt sessions. Hand the lock to `spawn`, or hold it while changing
+/// the folder with no core running.
 pub fn lock(data_dir: &Path) -> Result<File, CoreError> {
     std::fs::create_dir_all(data_dir).map_err(|e| CoreError::Storage {
         message: format!("can't make the data folder: {e}"),
@@ -239,7 +241,9 @@ fn lock_failed(e: std::fs::TryLockError) -> CoreError {
 }
 
 /// Starts the core thread, opens both databases and waits until they are ready. `linked` is kept
-/// up to date by the thread, which holds `lock` (from `lock(&data_dir)`) as long as it runs.
+/// up to date by the thread, which holds `lock` (from `lock(&data_dir)`) as long as it runs and
+/// hands it back when joined (unless it panicked), so whoever changes the folder after the core
+/// can keep it locked.
 pub fn spawn(
     lock: File,
     data_dir: PathBuf,
@@ -255,13 +259,12 @@ pub fn spawn(
     let (ready_tx, ready_rx) = oneshot::channel();
     let thread = core_thread()
         .spawn(move || {
-            let _lock = lock; // held for the thread's lifetime
             let _guard = PanicReporter(listener.clone());
             let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
                 Ok(rt) => rt,
                 Err(e) => {
                     let _ = ready_tx.send(Err(CoreError::Storage { message: e.to_string() }));
-                    return;
+                    return lock;
                 }
             };
             tokio::task::LocalSet::new().block_on(
@@ -277,6 +280,7 @@ pub fn spawn(
                     ready_tx,
                 )),
             );
+            lock
         })
         .map_err(|e| CoreError::Storage { message: e.to_string() })?;
     match ready_rx.blocking_recv() {
