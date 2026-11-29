@@ -301,7 +301,8 @@ have one, and the window's frame where Hush draws the title bar.
   the bottom right; while an older page loads, a spinner sits at the top.
 - Hover: React, Reply and More (…) as 26 round ghost buttons in the free space beside the bubble; a
   right-click anywhere on the line opens More's menu. React offers the six quick reactions and "+"
-  for any emoji.
+  for any emoji. A chat without a composer (a request, a blocked chat) has no Reply button, and its
+  menus no Reply or Edit.
 - Reactions: a pill (field fill, a 2px window-coloured border) over the bubble's lower edge, each
   emoji at 12 (with its count when more than one), ours tinted. A click lists who reacted, ours
   with Remove.

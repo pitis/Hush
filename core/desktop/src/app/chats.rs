@@ -441,7 +441,7 @@ impl Hush {
     /// `--snapshot`'s chats: a message request open; else the family's chat, the archive listed
     /// or a row's menu open (`main.rs` right-clicks it).
     pub(super) fn demo_chats(&mut self, screen: crate::Demo, cx: &mut Context<Self>) {
-        if let crate::Demo::Request = screen {
+        if let crate::Demo::Request | crate::Demo::RequestMenu = screen {
             self.selected = Some(format!("c:{}", crate::demo::STRANGER));
             return self.set_messages(crate::demo::request(), cx);
         }

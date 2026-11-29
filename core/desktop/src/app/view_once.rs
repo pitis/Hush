@@ -433,7 +433,7 @@ mod tests {
         assert_eq!(label(&State::Sent), "View-once media");
         // the core keeps no caption: there is nothing to copy
         let theirs = message(MessageKind::ViewOnce { viewed: false });
-        assert!(!menu(&theirs, Some("me"), 1).contains(&Item::Copy));
+        assert!(!menu(&theirs, Some("me"), 1, true).contains(&Item::Copy));
     }
 }
 

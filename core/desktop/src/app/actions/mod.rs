@@ -188,13 +188,17 @@ pub enum Item {
     Delete,
 }
 
-/// The items a message's menu offers, in order (`MessageRow.menuItems`).
-pub fn menu(m: &Message, me: Option<&str>, now_ms: i64) -> Vec<Item> {
+/// The items a message's menu offers, in order (`MessageRow.menuItems`). Without a `composer` (a
+/// request, a blocked chat) no Reply or Edit: they'd go to a composer that isn't there.
+pub fn menu(m: &Message, me: Option<&str>, now_ms: i64, composer: bool) -> Vec<Item> {
     let mut items = vec![];
     if !m.deleted {
-        items.extend([Item::React, Item::Reply]);
+        items.push(Item::React);
+        if composer {
+            items.push(Item::Reply);
+        }
     }
-    if can_edit(m, me, now_ms) {
+    if composer && can_edit(m, me, now_ms) {
         items.push(Item::Edit);
     }
     if m.body.is_some() && !m.deleted {
@@ -373,7 +377,8 @@ pub(super) struct RowActions {
 }
 
 impl Hush {
-    pub(super) fn row_actions(&self, m: &Message, now_ms: i64) -> Rc<RowActions> {
+    /// `composer`: the chat has one (it isn't `view::answer_first`).
+    pub(super) fn row_actions(&self, m: &Message, composer: bool, now_ms: i64) -> Rc<RowActions> {
         let me = self.own_aci.as_deref();
         let k = key(m);
         let reactions = self.actions.reactions.get(&k).map(Vec::as_slice).unwrap_or_default();
@@ -388,7 +393,7 @@ impl Hush {
         Rc::new(RowActions {
             id: format!("{}:{}", m.author, m.sent_at).into(),
             deleted: m.deleted,
-            items: menu(m, me, now_ms),
+            items: menu(m, me, now_ms, composer),
             mine: self.my_reaction(m),
             quote,
             pill: pill(reactions, me),
@@ -413,11 +418,7 @@ impl Hush {
     /// in a chat without a composer (a request), where the keys stay.
     pub(super) fn timeline_key(&mut self, k: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let plain = !k.modifiers.modified();
-        let open = self
-            .selected
-            .as_ref()
-            .and_then(|id| self.chats.iter().find(|c| &c.id == id));
-        let composer = open.is_some_and(|c| !super::view::answer_first(c));
+        let composer = self.has_composer();
         match k.key.as_str() {
             _ if opens_menu(k, cfg!(target_os = "macos")) => self.open_message_menu(window, cx),
             "up" if plain => self.step_selection(-1, cx),
@@ -430,6 +431,15 @@ impl Hush {
             _ => return false,
         }
         true
+    }
+
+    /// The open chat has a composer: it isn't one answered first (a request, a blocked chat).
+    fn has_composer(&self) -> bool {
+        let open = self
+            .selected
+            .as_ref()
+            .and_then(|id| self.chats.iter().find(|c| &c.id == id));
+        open.is_some_and(|c| !super::view::answer_first(c))
     }
 
     /// ↑ (`by` -1) or ↓ (1): the message before or after the one selected (0: that one), brought
@@ -473,7 +483,7 @@ impl Hush {
         let Some(m) = self.selected_ix().map(|i| self.messages[i].clone()) else {
             return;
         };
-        let row = self.row_actions(&m, chrono::Utc::now().timestamp_millis());
+        let row = self.row_actions(&m, self.has_composer(), chrono::Utc::now().timestamp_millis());
         if row.items.is_empty() {
             return;
         }
@@ -944,13 +954,14 @@ impl Hush {
         }
     }
 
-    /// `--snapshot`'s timeline with the keys, Ana's long message selected; `menu`: its menu open.
-    pub(super) fn demo_selected(&mut self, menu: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let booked = self
+    /// `--snapshot`'s timeline with the keys, the message starting with `body` selected (Ana's long
+    /// one, the request's); `menu`: its menu open.
+    pub(super) fn demo_selected(&mut self, body: &str, menu: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let m = self
             .messages
             .iter()
-            .find(|m| m.body.as_deref().is_some_and(|b| b.starts_with("Mum says")));
-        self.actions.selected = Some(key(booked.expect("the demo has Ana's long message")));
+            .find(|m| m.body.as_deref().is_some_and(|b| b.starts_with(body)));
+        self.actions.selected = Some(key(m.expect("the demo has that message")));
         self.actions.timeline.focus(window, cx);
         if menu {
             cx.defer_in(window, |app, window, cx| app.open_message_menu(window, cx));
@@ -997,7 +1008,7 @@ mod tests {
     }
 
     fn items(m: &Message) -> Vec<Item> {
-        menu(m, Some(ME), NOW)
+        menu(m, Some(ME), NOW, true)
     }
 
     #[test]
@@ -1008,6 +1019,8 @@ mod tests {
             items(&message("ana", MessageStatus::Read, 60_000)),
             [React, Reply, Copy]
         );
+        // no composer (a request): nowhere to reply or edit
+        assert_eq!(menu(&ours(60_000), Some(ME), NOW, false), [React, Copy, Delete]);
     }
 
     #[test]
@@ -1266,8 +1279,8 @@ mod tests {
 #[cfg(all(test, feature = "snapshot"))]
 mod window_tests {
     use gpui_kit::{
-        gpui, point, px, AppContext as _, Context, Entity, EntityInputHandler as _, Focusable as _, Modifiers,
-        TestAppContext, VisualTestContext, Window, WindowOptions,
+        gpui, point, px, AppContext as _, ClipboardItem, Context, Entity, EntityInputHandler as _, Focusable as _,
+        Modifiers, MouseButton, TestAppContext, VisualTestContext, Window, WindowOptions,
     };
 
     use super::super::attach::window_tests::with_core;
@@ -1541,6 +1554,58 @@ mod window_tests {
         cx.simulate_keystrokes("escape");
         assert!(selected(&hush, &cx).is_some());
         assert!(cx.debug_bounds("focused messages").is_some());
+    }
+
+    #[gpui::test]
+    fn a_chat_without_a_composer_offers_no_reply_or_edit(cx: &mut TestAppContext) {
+        let (mut cx, hush) = chat(cx);
+        let request = |cx: &mut VisualTestContext, on: bool| {
+            hush.update(cx, |app, cx| {
+                let family = app.chats.iter_mut().find(|c| c.id == "g:01").expect("the demo's group");
+                family.message_request = on;
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        let right_click = |cx: &mut VisualTestContext| {
+            let row = cx.debug_bounds("selected message").expect("drawn");
+            cx.simulate_mouse_down(row.center(), MouseButton::Right, Modifiers::none());
+            cx.simulate_mouse_up(row.center(), MouseButton::Right, Modifiers::none());
+            cx.run_until_parked();
+        };
+        let copied = |cx: &mut VisualTestContext| {
+            let text = cx.read_from_clipboard().and_then(|c| c.text());
+            cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
+            text
+        };
+        let bar = |cx: &VisualTestContext| hush.read_with(cx, |app, _| app.composer_bar().map(|(_, title, ..)| title));
+        let on_my_way = Some("On my way, 20 minutes".to_string());
+
+        // our "On my way", four up: with a composer React, Reply, Edit, Copy, Delete for Everyone…;
+        // in a request Copy is second, so neither Reply nor Edit is there
+        request(&mut cx, true);
+        tab_to(&mut cx, "messages");
+        cx.simulate_keystrokes("up up up up enter down down enter");
+        assert_eq!(copied(&mut cx), on_my_way, "the keys' menu");
+        right_click(&mut cx);
+        cx.simulate_keystrokes("down down enter");
+        assert_eq!(copied(&mut cx), on_my_way, "the right-click menu");
+        assert_eq!(bar(&cx), None);
+
+        // with a composer, both offer them
+        request(&mut cx, false);
+        right_click(&mut cx);
+        cx.simulate_keystrokes("down down enter");
+        assert_eq!(
+            bar(&cx).as_deref(),
+            Some("Replying to yourself"),
+            "the right-click menu"
+        );
+        // Esc drops the reply
+        cx.simulate_keystrokes("escape");
+        tab_to(&mut cx, "messages");
+        cx.simulate_keystrokes("enter down down down enter");
+        assert_eq!(bar(&cx).as_deref(), Some("Editing message"), "the keys' menu");
     }
 
     #[gpui::test]

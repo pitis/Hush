@@ -167,7 +167,7 @@ impl Hush {
             edited: m.edited && !m.deleted,
             time,
             status,
-            actions: self.row_actions(m, now.timestamp_millis()),
+            actions: self.row_actions(m, !answer_first(c), now.timestamp_millis()),
             found: self.is_found(&m.key()),
             events: self.event_lines(c, i, now),
             after: match next {

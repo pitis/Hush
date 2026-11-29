@@ -339,7 +339,11 @@ pub(in crate::app) fn beside(bubble: Div, row: &Rc<RowActions>, outgoing: bool, 
             })
             .content(move |_, _, cx| picker(&row, &act, cx.entity(), p))
     };
-    let reply = row_button("reply-button", "reply", "Reply", p).on_click(on(act, row, Hush::reply));
+    // as the menu: none where there is no composer
+    let reply = row
+        .items
+        .contains(&Item::Reply)
+        .then(|| row_button("reply-button", "reply", "Reply", p).on_click(on(act, row, Hush::reply)));
     let more = {
         let (row, act) = (row.clone(), act.clone());
         row_button("more-button", "ellipsis", "More", p)
@@ -358,13 +362,13 @@ pub(in crate::app) fn beside(bubble: Div, row: &Rc<RowActions>, outgoing: bool, 
             .right(relative(1.))
             .pr(px(2.))
             .child(more)
-            .child(reply)
+            .children(reply)
             .child(react),
         false => buttons
             .left(relative(1.))
             .pl(px(2.))
             .child(react)
-            .child(reply)
+            .children(reply)
             .child(more),
     };
     wrap.child(buttons)
