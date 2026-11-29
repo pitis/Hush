@@ -195,14 +195,27 @@ pub struct Handles {
     pub commands: mpsc::UnboundedSender<Command>,
     pub projection: ProjectionDb,
     /// Joined, it hands back the data folder's lock.
-    pub thread: JoinHandle<File>,
+    pub thread: JoinHandle<FolderLock>,
+}
+
+/// The data folder's lock, held until this is dropped. It is let go of explicitly, not only by
+/// closing it: a program another thread is starting at that moment holds a copy of every
+/// descriptor until it runs (close-on-exec closes them only then), which would keep the folder
+/// locked meanwhile, and a launch or core opened then would find it `AlreadyOpen`.
+pub struct FolderLock(File);
+
+impl Drop for FolderLock {
+    fn drop(&mut self) {
+        // failing, the lock still goes once every copy of the file is closed
+        let _ = self.0.unlock();
+    }
 }
 
 /// Makes `data_dir` if needed and takes its lock, before anything else in it changes (`AlreadyOpen`
 /// if another core has it), then makes it ours alone. Two cores on one presage store would fight
 /// over the websocket and corrupt sessions. Hand the lock to `spawn`, or hold it while changing
 /// the folder with no core running.
-pub fn lock(data_dir: &Path) -> Result<File, CoreError> {
+pub fn lock(data_dir: &Path) -> Result<FolderLock, CoreError> {
     std::fs::create_dir_all(data_dir).map_err(|e| CoreError::Storage {
         message: format!("can't make the data folder: {e}"),
     })?;
@@ -226,7 +239,7 @@ pub fn lock(data_dir: &Path) -> Result<File, CoreError> {
             tracing::warn!(error = %e, "the data folder couldn't be made private");
         }
     }
-    Ok(lock)
+    Ok(FolderLock(lock))
 }
 
 /// Only a lock another core holds is `AlreadyOpen` (std reports Windows' lock violation as
@@ -245,7 +258,7 @@ fn lock_failed(e: std::fs::TryLockError) -> CoreError {
 /// hands it back when joined (unless it panicked), so whoever changes the folder after the core
 /// can keep it locked.
 pub fn spawn(
-    lock: File,
+    lock: FolderLock,
     data_dir: PathBuf,
     key: String,
     listener: Arc<dyn EventListener>,
@@ -3111,6 +3124,20 @@ mod tests {
     struct Quiet;
     impl EventListener for Quiet {
         fn on_event(&self, _: CoreEvent) {}
+    }
+
+    /// A lock let go is free at once, though a copy of its descriptor lives on: a program another
+    /// thread is starting just then has one until it runs (close-on-exec closes it only then).
+    #[test]
+    fn a_lock_let_go_is_free_while_a_copy_of_it_lives_on() {
+        let dir = std::env::temp_dir().join(format!("sig-core-lock-copy-{}", std::process::id()));
+        let lock = super::lock(&dir).unwrap();
+        let copy = lock.0.try_clone().unwrap();
+        drop(lock);
+        let again = super::lock(&dir).map(drop);
+        drop(copy);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(again.is_ok(), "{again:?}");
     }
 
     /// Only a lock another core holds is `AlreadyOpen`; a file system that can't lock says so.
