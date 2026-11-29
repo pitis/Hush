@@ -7,6 +7,7 @@ use std::hash::Hash;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
+use std::time::{Duration, Instant};
 
 use async_compat::Compat;
 use futures::channel::mpsc::{unbounded, UnboundedSender};
@@ -278,6 +279,11 @@ impl EventListener for Listener {
     }
 }
 
+/// How long a launch waits for the data while the Hush that has it quits (its core stops within
+/// 5 s), trying again this often.
+const QUITTING_WITHIN: Duration = Duration::from_millis(if cfg!(test) { 1000 } else { 6000 });
+const TRY_AGAIN: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 250 });
+
 /// The core over this computer's data folder, and that folder.
 fn open(home: &Home, events: UnboundedSender<CoreEvent>) -> Result<(Arc<Client>, PathBuf), String> {
     let data_dir = home.folder.clone();
@@ -286,8 +292,17 @@ fn open(home: &Home, events: UnboundedSender<CoreEvent>) -> Result<(Arc<Client>,
         .ok_or("the data folder's path isn't valid text")?
         .to_owned();
     let key = (home.key)()?;
-    let client = Client::open(dir, key, Arc::new(Listener(events))).map_err(|e| match e {
-        // another Hush has it, one this launch couldn't reach (`running`)
+    let listener = Arc::new(Listener(events));
+    // another Hush has it, one this launch couldn't reach (`running`): it may be quitting. Off the
+    // window's thread, which shows the spinner meanwhile.
+    let waits = Instant::now() + QUITTING_WITHIN;
+    let client = loop {
+        match Client::open(dir.clone(), key.clone(), listener.clone()) {
+            Err(CoreError::AlreadyOpen) if Instant::now() < waits => std::thread::sleep(TRY_AGAIN),
+            opened => break opened,
+        }
+    }
+    .map_err(|e| match e {
         CoreError::AlreadyOpen => "Hush is already running.".to_owned(),
         e => format!("couldn't open the data: {e}"),
     })?;
