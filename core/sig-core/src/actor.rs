@@ -198,15 +198,16 @@ pub struct Handles {
     pub thread: JoinHandle<FolderLock>,
 }
 
-/// The data folder's lock, held until this is dropped. It is let go of explicitly, not only by
-/// closing it: a program another thread is starting at that moment holds a copy of every
-/// descriptor until it runs (close-on-exec closes them only then), which would keep the folder
-/// locked meanwhile, and a launch or core opened then would find it `AlreadyOpen`.
+/// The data folder's lock, held until this is dropped. Dropped, it unlocks the file before closing
+/// it: on Unix a program another thread is starting holds a copy of every descriptor until it runs
+/// (close-on-exec closes them only then), and that copy alone would keep the folder locked, so a
+/// launch or core opened meanwhile would find it `AlreadyOpen`. Unlocking frees it for every copy
+/// at once.
 pub struct FolderLock(File);
 
 impl Drop for FolderLock {
     fn drop(&mut self) {
-        // failing, the lock still goes once every copy of the file is closed
+        // failing, the lock still goes once every copy of its descriptor is closed
         let _ = self.0.unlock();
     }
 }
@@ -3126,8 +3127,7 @@ mod tests {
         fn on_event(&self, _: CoreEvent) {}
     }
 
-    /// A lock let go is free at once, though a copy of its descriptor lives on: a program another
-    /// thread is starting just then has one until it runs (close-on-exec closes it only then).
+    /// A lock let go is free at once, though a copy of its descriptor lives on (see `FolderLock`).
     #[test]
     fn a_lock_let_go_is_free_while_a_copy_of_it_lives_on() {
         let dir = std::env::temp_dir().join(format!("sig-core-lock-copy-{}", std::process::id()));

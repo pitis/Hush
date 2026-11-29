@@ -90,10 +90,18 @@ pub(super) enum Gutter {
     },
 }
 
+#[cfg(all(test, feature = "snapshot"))]
+thread_local! {
+    /// The rows `Hush::row` built on this thread: a test counts those the timeline draws.
+    pub(super) static ROWS_BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Hush {
     /// The open chat's message `i` as its row shows it; built only for the rows on screen, so a
     /// long history costs nothing until it is scrolled to.
     pub(super) fn row(&self, c: &Conversation, i: usize, now: chrono::DateTime<chrono::Local>) -> Option<Row> {
+        #[cfg(all(test, feature = "snapshot"))]
+        ROWS_BUILT.set(ROWS_BUILT.get() + 1);
         let group = c.kind == ConversationKind::Group;
         let ms = &self.messages;
         let m = ms.get(i)?;
@@ -1023,15 +1031,7 @@ impl Hush {
     }
 }
 
-#[cfg(all(test, feature = "snapshot"))]
-thread_local! {
-    /// The timeline's rows built on this thread: a test counts those a frame draws.
-    pub(super) static ROWS_BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
 fn render_row(row: &Row, out_fill: &Background, act: &ActionCx, this: &WeakEntity<Hush>, p: Palette) -> Stateful<Div> {
-    #[cfg(all(test, feature = "snapshot"))]
-    ROWS_BUILT.set(ROWS_BUILT.get() + 1);
     let (fill, color, behind) = if row.outgoing {
         (*out_fill, p.on_accent, p.bubble_out)
     } else {

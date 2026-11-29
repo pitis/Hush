@@ -370,31 +370,25 @@ mod window_tests {
         assert_eq!(depth(&hush, cx), 2 * PAGE);
     }
 
-    /// The rows one frame builds: what it costs, however busy the machine is.
-    fn rows_drawn(window: AnyWindowHandle, cx: &mut TestAppContext) -> usize {
-        window
-            .update(cx, |_, window, cx| {
-                ROWS_BUILT.set(0);
-                window.refresh();
-                let _ = window.draw(cx);
-                ROWS_BUILT.get()
-            })
-            .expect("the window is open")
+    /// The rows built as `n` messages load and the window draws, and in the frame after: what
+    /// drawing them costs, however busy the machine is.
+    fn rows_drawn(n: usize, window: AnyWindowHandle, hush: &Entity<Hush>, cx: &mut TestAppContext) -> (usize, usize) {
+        ROWS_BUILT.set(0);
+        show(hush, &crate::demo::history(n), cx);
+        draw(window, cx);
+        let first = ROWS_BUILT.replace(0);
+        draw(window, cx);
+        (first, ROWS_BUILT.get())
     }
 
     #[gpui::test]
     fn a_long_history_draws_only_the_rows_in_view(cx: &mut TestAppContext) {
         let (window, hush) = open(cx);
-        let drawn = |n: usize, cx: &mut TestAppContext| {
-            show(&hush, &crate::demo::history(n), cx);
-            draw(window, cx);
-            rows_drawn(window, cx)
-        };
-        let short = drawn(100, cx);
-        let long = drawn(5_000, cx);
+        let short = rows_drawn(100, window, &hush, cx);
+        let long = rows_drawn(5_000, window, &hush, cx);
         assert!(
-            long < short * 2,
-            "rows drawn with 100 messages: {short}; with 5,000: {long}"
+            long.0 < short.0 * 2 && long.1 < short.1 * 2,
+            "rows drawn (as they load, then the next frame) with 100 messages: {short:?}; with 5,000: {long:?}"
         );
     }
 }
