@@ -2,11 +2,11 @@
 //! launcher (the Mac app's `Notifications.swift`, `AppStore.notify` and `ChatList.badge`). With its
 //! content shown, a message's notification has Reply (typed into it) and Mark as Read; it asks for
 //! the system's sound and groups by chat, as far as each platform lets it. Windows' toasts do all
-//! three, a chat's under its name (`toast`). Linux's freedesktop notifications ask for the message
-//! sound (played where the server plays sounds) and have Reply where the server takes a reply typed
-//! in (KDE Plasma, not GNOME), and don't group: there is no standard for it, and the shade lists
-//! them under the app (`freedesktop`). On macOS they are GPUI's, shown only from the app bundle,
-//! with Mark as Read alone (`show`).
+//! three, a chat's under its name (`toast`), and so does macOS's Notification Center, a chat's in its
+//! thread, shown only from the app bundle (`center`). Linux's freedesktop notifications ask for the
+//! message sound (played where the server plays sounds) and have Reply where the server takes a
+//! reply typed in (KDE Plasma, not GNOME), and don't group: there is no standard for it, and the
+//! shade lists them under the app (`freedesktop`).
 
 use std::time::Duration;
 
@@ -32,10 +32,14 @@ const REPLY: &str = "reply";
 /// What to do after a reply that wasn't sent (`AppStore.replyFailed`).
 const SEND_AGAIN: &str = "Open the chat to send it again.";
 
+#[cfg(any(test, target_os = "macos"))]
+mod center;
 #[cfg(any(test, not(any(target_os = "macos", windows))))]
 mod freedesktop;
 #[cfg(any(test, windows))]
 mod toast;
+#[cfg(all(target_os = "macos", not(test)))]
+use center as system;
 #[cfg(all(not(any(target_os = "macos", windows)), not(test)))]
 use freedesktop as system;
 #[cfg(all(windows, not(test)))]
@@ -67,8 +71,8 @@ struct Posted {
     chat_name: Option<String>,
 }
 
-/// A click on a notification or one of its buttons (GPUI's `SystemNotificationResponse`), with
-/// what was typed into it.
+/// A click on a notification or one of its buttons, with what was typed into it, as each system
+/// tells it (in tests GPUI's `SystemNotificationResponse`).
 #[derive(Debug)]
 struct Response {
     tag: String,
@@ -442,6 +446,10 @@ impl Hush {
 
     /// A click on a notification opens its chat, ready to type; its Mark as Read marks it read, and
     /// its Reply sends what was typed (`NotificationDelegate`).
+    /// shortcut: one that launched Hush (macOS keeps them after it quits) comes before the core and
+    /// the chats: a click brings up the window only, Mark as Read does nothing, and a reply is said
+    /// not sent; hold it until the chats load (the Mac app waited up to 10 s, `AppStore.ready`) if
+    /// answering a Hush that quit should work.
     fn used(&mut self, response: Response, window: &mut Window, cx: &mut Context<Self>) {
         let Some(asked) = asked(&response) else { return };
         if asked == Asked::Open {
@@ -554,13 +562,8 @@ pub(super) fn quitting() {
     system::clear();
 }
 
-/// GPUI's notifications, on macOS and in tests (its test platform records them). macOS shows them
-/// only to an app bundle (`make bundle`; `cargo run`'s bare program has none); GPUI asks for
-/// permission at the first one (macOS asks once per bundle id).
-/// shortcut: no Reply (GPUI's actions are buttons only), no sound and no thread per chat; when
-/// they're wanted on macOS, post them with UNUserNotificationCenter and a delegate of our own,
-/// calling none of GPUI's (the center keeps one delegate).
-#[cfg(any(test, target_os = "macos"))]
+/// GPUI's notifications, in tests only: its test platform records them.
+#[cfg(test)]
 fn show(n: Posted, cx: &mut App) {
     let mark_read = SystemNotificationAction {
         id: MARK_READ.into(),
@@ -574,12 +577,12 @@ fn show(n: Posted, cx: &mut App) {
     });
 }
 
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(test)]
 fn dismiss(tag: &str, cx: &mut App) {
     cx.dismiss_system_notification(tag);
 }
 
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(test)]
 fn listen(used: impl Fn(Response, &mut App) + 'static, cx: &mut App) {
     cx.on_system_notification_response(move |r, cx| {
         let (tag, action) = (r.tag.to_string(), r.action_id.map(|a| a.to_string()));
@@ -594,20 +597,20 @@ fn listen(used: impl Fn(Response, &mut App) + 'static, cx: &mut App) {
     });
 }
 
-/// Ours on Windows and Linux (`system`): GPUI's take no reply typed in and play no sound, and on
-/// Linux take none back.
-#[cfg(not(any(test, target_os = "macos")))]
+/// Ours (`system`): GPUI's take no reply typed in and play no sound, on Linux take none back, and
+/// on macOS group none by chat. None of GPUI's is called outside tests.
+#[cfg(not(test))]
 fn show(n: Posted, _: &mut App) {
     system::show(n);
 }
 
-#[cfg(not(any(test, target_os = "macos")))]
+#[cfg(not(test))]
 fn dismiss(tag: &str, _: &mut App) {
     system::dismiss(tag);
 }
 
 /// `system` tells what was done with them from a thread of its own.
-#[cfg(not(any(test, target_os = "macos")))]
+#[cfg(not(test))]
 fn listen(used: impl Fn(Response, &mut App) + 'static, cx: &mut App) {
     use futures::StreamExt as _;
     let (told, mut heard) = futures::channel::mpsc::unbounded();
