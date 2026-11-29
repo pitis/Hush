@@ -1112,7 +1112,7 @@ fn render_row(row: &Row, out_fill: &Background, act: &ActionCx, this: &WeakEntit
             this.aria_selected(true)
                 .aria_active_descendant()
                 .relative()
-                .child(actions::view::reveal(act))
+                .child(actions::view::in_view(act))
                 // where the window tests find it (recorded only in debug builds with `snapshot`)
                 .debug_selector(|| "selected message".into())
         })
