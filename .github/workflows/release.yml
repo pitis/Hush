@@ -34,9 +34,18 @@ jobs:
           # nothing here pushes: the write token stays out of .git/config
           persist-credentials: false
       - name: Rust (core/rust-toolchain.toml) and protoc
+        env:
+          # protobuf's own win64 zip, checked by its SHA-256 (choco install can fail on its feed and
+          # still exit 0); 36.2 is the version Chocolatey installed for v0.1 to v0.1.6
+          PROTOC_URL: https://github.com/protocolbuffers/protobuf/releases/download/v36.2/protoc-36.2-win64.zip
+          PROTOC_SHA256: f0c128dc0d8492eceece83bb459a4c0e316764b929ffbf1aa416357fd644edd3
         run: |
           (cd core && rustup toolchain install)
-          choco install protoc --no-progress -y
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 5 -o protoc.zip "$PROTOC_URL"
+          echo "$PROTOC_SHA256  protoc.zip" | sha256sum -c -
+          7z x -bd -oprotoc protoc.zip
+          echo "$RUNNER_TEMP/protoc/bin" >> "$GITHUB_PATH"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: core
@@ -49,6 +58,8 @@ jobs:
           # RingRTC's prebuilt WebRTC is built with the static C runtime (libcmt)
           RUSTFLAGS: -C target-feature=+crt-static
         run: |
+          # the protoc the build will find, or the step fails here rather than minutes in
+          protoc --version
           # the SQLite build script asks for OpenSSL's folders on Windows, though SQLCipher uses
           # Rust crypto here (CLAUDE.md): empty ones do
           export OPENSSL_DIR="$RUNNER_TEMP/no-openssl"

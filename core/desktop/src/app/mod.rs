@@ -13,8 +13,9 @@ use async_compat::Compat;
 use futures::channel::mpsc::{unbounded, UnboundedSender};
 use futures::future::LocalBoxFuture;
 use futures::{FutureExt, StreamExt};
-use gpui_kit::component::input::{InputEditsEvent, InputEvent, InputState, TextareaState};
+use gpui_kit::component::input::{CursorBlink, InputEditsEvent, InputEvent, InputState, TextareaState};
 use gpui_kit::component::message_scroller::MessageScrollerState;
+use gpui_kit::component::Theme;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use sig_core::projection::{Conversation, ConversationKind, Message, TextStyle};
@@ -357,8 +358,10 @@ impl Hush {
     /// Whether the window is active and seen, and its times current: registered once, outside
     /// `window`, which starting over runs again.
     fn observe(window: &mut Window, cx: &mut Context<Self>) {
+        blink_while_active(window, cx);
         cx.observe_window_activation(window, |this, window, cx| {
             this.window_active = window.is_window_active();
+            blink_while_active(window, cx);
             // another app (or a dialog's window) is in front: the window's spare drawables go
             if !this.window_active {
                 drawables::let_go_soon(window, cx);
@@ -617,7 +620,7 @@ impl Hush {
                     app.demo_compose(window, cx);
                 }
                 if let crate::Demo::Selected | crate::Demo::SelectedMenu = screen {
-                    app.demo_selected(matches!(screen, crate::Demo::SelectedMenu), window, cx);
+                    app.demo_selected("Mum says", matches!(screen, crate::Demo::SelectedMenu), window, cx);
                 }
                 if let crate::Demo::Search | crate::Demo::SearchInChat = screen {
                     app.demo_search(matches!(screen, crate::Demo::SearchInChat), window, cx);
@@ -664,10 +667,13 @@ impl Hush {
                     app.demo_safety_number(window, cx);
                 }
             }
-            crate::Demo::ChatMenu | crate::Demo::Request | crate::Demo::Archive => {
+            crate::Demo::ChatMenu | crate::Demo::Request | crate::Demo::RequestMenu | crate::Demo::Archive => {
                 app.screen = Screen::Chats;
                 app.chats = crate::demo::chats();
                 app.demo_chats(screen, cx);
+                if let crate::Demo::RequestMenu = screen {
+                    app.demo_selected("Hi!", true, window, cx);
+                }
             }
             crate::Demo::Settings | crate::Demo::Unlinked => {
                 app.screen = Screen::Chats;
@@ -1610,6 +1616,19 @@ fn server_failure(what: &str, e: &CoreError) -> String {
 fn now_ms(executor: &BackgroundExecutor) -> i64 {
     let clock = executor.scheduler_executor().scheduler().clock();
     clock.utc_now().timestamp_millis()
+}
+
+/// A field's caret blinks only while the window is active; otherwise nothing redraws for it. GPUI
+/// blurs the field on the first frame an inactive window draws, which stops gpui-base's blink, but
+/// a minimised window draws none, and a field given the keys while inactive would blink on. The
+/// setting is the app's, following this window's activation: Hush has one window.
+fn blink_while_active(window: &Window, cx: &mut App) {
+    let blink = if window.is_window_active() {
+        CursorBlink::default()
+    } else {
+        CursorBlink::steady()
+    };
+    Theme::update(cx, |theme| theme.cursor_blink = blink);
 }
 
 /// How long from `now` (ms since 1970) until the next minute starts, as the Mac app's
