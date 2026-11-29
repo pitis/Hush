@@ -11,7 +11,7 @@ use presage::libsignal_service::websocket::profile::SignalServiceProfile;
 use presage::libsignal_service::Profile;
 
 /// Our name and about as the server has them; empty for what isn't set.
-#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OwnProfile {
     pub given_name: String,
     pub family_name: String,

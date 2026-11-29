@@ -942,7 +942,7 @@ async fn run(
                     {
                         tracing::warn!("the server couldn't be told about the relink");
                         listener.on_event(CoreEvent::Error {
-                            message: "The old link couldn't be removed; if linking ever fails, remove                                       this Mac's old entry on your phone under Linked Devices."
+                            message: "The old link couldn't be removed; if linking ever fails, remove this computer's old entry on your phone under Linked Devices."
                                 .into(),
                         });
                     }
