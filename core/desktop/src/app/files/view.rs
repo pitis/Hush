@@ -13,7 +13,7 @@ use sig_core::projection::{Attachment, AttachmentState};
 use super::{byte_count, clock, display_size, openable, Audio, Look, Shown, Sticker, TRACK};
 use crate::app::actions::view::{build_menu, ActionCx};
 use crate::app::actions::RowActions;
-use crate::app::view::icon;
+use crate::app::view::{icon, pressable};
 use crate::app::Hush;
 
 /// A message's files, one under the other. `color` is the bubble's words', `behind` its fill;
@@ -47,37 +47,46 @@ fn picture(
     behind: Hsla,
 ) -> AnyElement {
     let (w, h) = display_size(a.width, a.height);
-    let frame = div()
+    let control = div()
         .id(("file", a.id as u64))
-        // where a window test right-clicks it (recorded only in debug builds with `snapshot`)
+        // where a window test right-clicks it (recorded only in debug builds with `snapshot`; while it
+        // has the keys, `pressable`'s takes its place)
         .debug_selector(|| format!("file-{}", a.id))
         .w(px(w))
         .h(px(h))
         .flex_none()
-        .rounded(px(12.))
-        .overflow_hidden();
+        .rounded(px(12.));
+    // clipped in here, not on the control: clipping the control would cut its focus ring, drawn outside it
+    let frame = div().size_full().rounded(px(12.)).overflow_hidden();
     match thumb {
-        Some(thumb) => frame
+        Some(thumb) => pressable(control)
             .role(Role::Button)
             .aria_label(a.file_name.clone().unwrap_or_else(|| "Photo".into()))
             .cursor_pointer()
             // GPUI clips children to a rectangle: the picture rounds its own corners
-            .child(img(thumb).size_full().rounded(px(12.)).object_fit(ObjectFit::Cover))
+            .child(frame.child(img(thumb).size_full().rounded(px(12.)).object_fit(ObjectFit::Cover)))
             .on_click(on(this, a, Hush::open_file))
             .context_menu(menu(this, a, row, act))
             .into_any_element(),
-        None => frame
-            .role(Role::Image)
-            .aria_label(format!("Photo, {}", byte_count(a.size)))
-            .bg(black().opacity(0.25))
-            .flex()
-            .items_center()
-            .justify_center()
-            .children(download_state(a, color, behind))
-            .when(wants_download(a), |this_| {
-                this_.cursor_pointer().on_click(on(this, a, Hush::download))
-            })
-            .into_any_element(),
+        None => {
+            let photo = control.aria_label(format!("Photo, {}", byte_count(a.size))).child(
+                frame
+                    .bg(black().opacity(0.25))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .children(download_state(a, color, behind)),
+            );
+            match keeps_keys(a) {
+                true => pressable(photo)
+                    .role(Role::Button)
+                    .when(wants_download(a), |photo| {
+                        photo.cursor_pointer().on_click(on(this, a, Hush::download))
+                    })
+                    .into_any_element(),
+                false => photo.role(Role::Image).into_any_element(),
+            }
+        }
     }
 }
 
@@ -95,14 +104,14 @@ pub fn sticker(s: &Sticker, this: &WeakEntity<Hush>, color: Hsla, behind: Hsla) 
             .flex_none()
             .bg(black().opacity(0.25))
             .into_any_element(),
-        Sticker::Fetch(a) => div()
-            .id(("file", a.id as u64))
-            .flex_none()
-            .children(download_state(a, color, behind))
-            .when(wants_download(a), |this_| {
-                this_.cursor_pointer().on_click(on(this, a, Hush::download))
-            })
-            .into_any_element(),
+        Sticker::Fetch(a) => downloads(
+            div()
+                .id(("file", a.id as u64))
+                .flex_none()
+                .children(download_state(a, color, behind)),
+            a,
+            this,
+        ),
     }
 }
 
@@ -149,19 +158,20 @@ fn playable(
     behind: Hsla,
 ) -> Stateful<Div> {
     let control = match a.state {
-        AttachmentState::Ready => div()
-            .id(("play", a.id as u64))
+        AttachmentState::Ready => pressable(div().id(("play", a.id as u64)))
             .role(Role::Button)
             .aria_label(if audio.playing { "Pause" } else { "Play" })
             .cursor_pointer()
             .child(disc(if audio.playing { "pause" } else { "play" }, 28., color, behind))
-            .on_click(on(this, a, Hush::toggle_play)),
-        _ => div()
-            .id(("play", a.id as u64))
-            .children(download_state(a, color, behind))
-            .when(wants_download(a), |this_| {
-                this_.cursor_pointer().on_click(on(this, a, Hush::download))
-            }),
+            .on_click(on(this, a, Hush::toggle_play))
+            .into_any_element(),
+        _ => downloads(
+            div()
+                .id(("play", a.id as u64))
+                .children(download_state(a, color, behind)),
+            a,
+            this,
+        ),
     };
     let time = if audio.playing || audio.elapsed > 0. {
         audio.elapsed
@@ -232,17 +242,43 @@ fn file_row(
         )
         .children(download_state(a, color, behind).map(|state| div().pl(px(8.)).child(state)));
     match a.state {
-        AttachmentState::Ready => line
+        AttachmentState::Ready => pressable(line)
             .cursor_pointer()
             .on_click(on(this, a, Hush::open_file))
             .context_menu(menu(this, a, row, act))
             .into_any_element(),
-        _ if wants_download(a) => line
-            .cursor_pointer()
-            .on_click(on(this, a, Hush::download))
+        _ if keeps_keys(a) => pressable(line)
+            .when(wants_download(a), |line| {
+                line.cursor_pointer().on_click(on(this, a, Hush::download))
+            })
             .into_any_element(),
         _ => line.into_any_element(),
     }
+}
+
+/// A sticker's or a recording's download, pressed as its button says.
+fn downloads(fetch: Stateful<Div>, a: &Attachment, this: &WeakEntity<Hush>) -> AnyElement {
+    if !keeps_keys(a) {
+        return fetch.into_any_element();
+    }
+    let says = match a.state {
+        AttachmentState::Downloading => "Downloading",
+        AttachmentState::Failed => "Retry",
+        _ => "Download",
+    };
+    pressable(fetch)
+        .role(Role::Button)
+        .aria_label(says)
+        .when(wants_download(a), |fetch| {
+            fetch.cursor_pointer().on_click(on(this, a, Hush::download))
+        })
+        .into_any_element()
+}
+
+/// Its control keeps the keys while it downloads, and while it decodes, so the next Tab goes on
+/// from it; a file that can't be had takes none.
+fn keeps_keys(a: &Attachment) -> bool {
+    a.available || a.state == AttachmentState::Ready
 }
 
 /// Not here yet, not on its way, and can still be fetched.

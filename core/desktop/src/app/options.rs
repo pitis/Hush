@@ -15,7 +15,7 @@ use sig_core::GroupChange;
 
 use super::actions::view::Trigger;
 use super::search::SearchInChat;
-use super::view::icon;
+use super::view::{icon, pressable};
 use super::Hush;
 use crate::style::{self, Palette};
 use crate::text;
@@ -219,8 +219,7 @@ fn swatches(
     let shown = presets.into_iter().enumerate().map(|(i, c)| {
         let chosen = current == Some(&c);
         let name = format!("{title} {}", i + 1);
-        div()
-            .id(("swatch", i))
+        pressable(div().id(("swatch", i)))
             .role(Role::Button)
             .aria_label(name.clone())
             .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
@@ -360,8 +359,23 @@ mod window_tests {
     };
 
     use super::super::attach::window_tests::with_core;
+    use super::super::view::window_tests::{open, press, said, tab_to};
     use super::super::Hush;
     use crate::Demo;
+
+    #[gpui::test]
+    fn a_swatch_is_chosen_from_the_keyboard(cx: &mut TestAppContext) {
+        let (mut cx, hush) = open(Demo::ChatStyle, cx);
+        let data = std::env::temp_dir().join(format!("hush-desktop-swatch-keys-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        // not linked, and the made-up chat isn't the core's: the change it asks for fails at once
+        with_core(&hush, &data, &mut cx);
+        cx.executor().allow_parking();
+        tab_to(&mut cx, "swatch-0");
+        press(&mut cx, "enter");
+        assert!(said(&hush, &mut cx).starts_with("Couldn't set the chat colour: "));
+        let _ = std::fs::remove_dir_all(&data);
+    }
 
     /// `screen`'s open chat with its Chat Options menu open.
     fn open_menu(screen: Demo, cx: &mut TestAppContext) -> (VisualTestContext, Entity<Hush>) {

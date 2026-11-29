@@ -9,7 +9,7 @@ use gpui_kit::*;
 use sig_core::projection::Conversation;
 
 use super::{answers, mute_until, prompt, Item, MUTES};
-use crate::app::view::{icon, label};
+use crate::app::view::{icon, label, pressable};
 use crate::app::Hush;
 use crate::style::Palette;
 use crate::text;
@@ -95,29 +95,25 @@ impl Hush {
     }
 
     /// The way into the archive, under the inbox (`SidebarView.archiveRow`).
-    pub(in crate::app) fn render_archive_row(&self, p: Palette, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+    pub(in crate::app) fn render_archive_row(&self, p: Palette, cx: &mut Context<Self>) -> Option<Div> {
         let count = self.chats.iter().filter(|c| c.archived).count();
         if count == 0 || self.chat_actions.archive || !self.query.is_empty() || self.find.scope.is_some() {
             return None;
         }
-        let row = h_flex()
+        // the row inside the list's margin, which leaves its focus ring room
+        let row = pressable(h_flex().id("archived-chats"))
+            .role(Role::Button)
+            .aria_label(format!("Archived Chats, {count}"))
             .h(px(32.))
             .px(px(8.))
             .gap(px(8.))
+            .rounded(px(8.))
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, _, cx| this.show_archive(true, cx)))
             .child(icon("archive", 15., p.secondary))
             .child(div().flex_1().child("Archived Chats"))
             .child(div().text_color(p.secondary).child(count.to_string()));
-        Some(
-            div()
-                .id("archived-chats")
-                .role(Role::Button)
-                .aria_label(format!("Archived Chats, {count}"))
-                .px(px(10.))
-                .pt(px(4.))
-                .cursor_pointer()
-                .on_click(cx.listener(|this, _, _, cx| this.show_archive(true, cx)))
-                .child(row),
-        )
+        Some(div().px(px(10.)).pt(px(4.)).child(row))
     }
 
     /// Out of the archive: before the search field while New Chat is away (the Mac app's toolbar).
