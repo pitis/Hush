@@ -1,5 +1,6 @@
 //! The menu bar's actions on the window (the Mac app's standard Window menu and About Hush), and
 //! the sheets they open over it: About and the Core Log, windows of their own in the Mac app.
+//! Settings opens both too: Windows and Linux have no menu bar.
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{h_flex, FocusTrapElement};

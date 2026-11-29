@@ -113,6 +113,7 @@ impl Hush {
                 }))
                 .child(
                     h_flex()
+                        .gap(px(8.))
                         // the Mac app's Hush ▸ About Hush and Window ▸ Core Log: Windows and Linux
                         // have no menu bar
                         .child(
