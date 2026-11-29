@@ -31,6 +31,8 @@ const IMAGE_BOX: f64 = 320.;
 const MAX_PIXELS: u32 = 640;
 /// A sticker in the timeline: at most 160×160, at 2×.
 pub(super) const STICKER_PIXELS: u32 = 320;
+/// A chat's or person's picture, drawn round at most 64pt across (Group Info's): its shorter side at 2×.
+const AVATAR_PIXELS: u32 = 128;
 
 /// Decoded pictures are kept up to this many bytes (20 photos), least recently drawn going first,
 /// as the Mac app's `Thumbnails` does: a chat with hundreds of photos holds no more.
@@ -1235,6 +1237,20 @@ pub(super) fn thumbnail(bytes: &[u8]) -> Result<RenderImage, String> {
     picture(bytes, MAX_PIXELS)
 }
 
+/// A chat's or person's picture, which fills its circle: decoded with its shorter side at most
+/// `AVATAR_PIXELS`, not whole as GPUI decodes an `Image` (and keeps it); or why not. One wider
+/// than 4:1 has its longer side capped at 4× that, so it draws a little soft (the circle shows
+/// only its middle).
+pub(super) fn avatar(bytes: &[u8]) -> Result<RenderImage, String> {
+    let (w, h) = image::ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| e.to_string())?
+        .into_dimensions()
+        .map_err(|e| e.to_string())?;
+    let longer = (u64::from(AVATAR_PIXELS) * u64::from(w.max(h))).div_ceil(u64::from(w.min(h).max(1)));
+    picture(bytes, longer.min(u64::from(AVATAR_PIXELS) * 4) as u32)
+}
+
 /// A picture decoded at most `max` pixels either way, turned as its photo says, in GPUI's BGRA;
 /// or why not. An animated picture's first frame (as the Mac app's `Thumbnails`).
 pub(super) fn picture(bytes: &[u8], max: u32) -> Result<RenderImage, String> {
@@ -1335,9 +1351,9 @@ pub(super) fn mark_from_elsewhere(_: &Path) -> std::io::Result<()> {
 mod tests {
     // not `super::*`: GPUI's `test` attribute would come with it
     use super::{
-        byte_count, clear_open_copies, clock, display_size, file_name, is_audio, is_image, length, openable, picture,
-        picture_bytes, thumbnail, view, with_details, Attachment, Clock, Copy, Duration, Files, Look, Sticker, Thumb,
-        Tick, MAX_PIXELS, PICTURE_BUDGET, PLAY_LIMIT, STICKER_PIXELS,
+        avatar, byte_count, clear_open_copies, clock, display_size, file_name, is_audio, is_image, length, openable,
+        picture, picture_bytes, thumbnail, view, with_details, Attachment, Clock, Copy, Duration, Files, Look, Sticker,
+        Thumb, Tick, MAX_PIXELS, PICTURE_BUDGET, PLAY_LIMIT, STICKER_PIXELS,
     };
     use gpui_kit::{DevicePixels, Size};
     use sig_core::projection::{AttachmentState, Message, MessageDetails, MessageKey, MessageKind, MessageStatus};
@@ -1388,6 +1404,27 @@ mod tests {
             (a.state, a.available) = (state, available);
             assert_eq!(view::wants_download(&a), wants, "{state:?}, available: {available}");
         }
+    }
+
+    #[test]
+    fn a_chats_picture_is_decoded_to_fill_its_circle() {
+        let side = |w, h| {
+            let p = avatar(&png(w, h)).unwrap();
+            (p.size(0).width.0, p.size(0).height.0)
+        };
+        assert_eq!(side(640, 640), (128, 128));
+        // its shorter side fills the circle, so a wide one isn't soft
+        assert_eq!(side(960, 640), (192, 128));
+        assert_eq!(side(640, 960), (128, 192));
+        assert_eq!(
+            side(1000, 700),
+            (183, 128),
+            "rounded up: never a pixel short of the circle"
+        );
+        // a small one stays as it is; a very wide one, cropped by the circle anyway, is capped
+        assert_eq!(side(96, 96), (96, 96));
+        assert_eq!(side(6400, 640), (512, 51));
+        assert!(avatar(b"HUSHFIL1").is_err(), "still encrypted: nothing to show");
     }
 
     #[test]

@@ -29,6 +29,7 @@ mod chats;
 pub mod compose;
 pub mod core_log;
 mod drafts;
+mod drawables;
 mod events;
 mod files;
 mod group;
@@ -144,9 +145,10 @@ pub struct Hush {
     names: HashMap<String, String>,
     /// ACIs whose name was asked for (asked again only after a failed lookup).
     asked: HashSet<String>,
-    /// Chats' pictures by their file, decrypted by the core (they are encrypted on disk); None
-    /// while asked for, or one that isn't a picture. One that didn't read is asked for again.
-    pictures: HashMap<String, Option<Arc<Image>>>,
+    /// Chats' pictures by their file, decrypted by the core (they are encrypted on disk) and
+    /// decoded small (`files::avatar`); None while asked for, or one that doesn't decode as a
+    /// picture. One that didn't read is asked for again.
+    pictures: HashMap<String, Option<Arc<RenderImage>>>,
     /// Unsent text, kept by the core: a chat that isn't open shows "Draft: …".
     drafts: drafts::Drafts,
     /// The chat whose `mark_read` is running, so a refresh in between doesn't start another.
@@ -154,6 +156,10 @@ pub struct Hush {
     window_active: bool,
     /// Not behind other windows, minimized or on a sleeping or locked display.
     window_visible: bool,
+    /// When the window last drew (its view rendered), by the executor's clock:
+    /// `drawables::let_go_soon` lets go of its spare drawables only once it hasn't drawn for a
+    /// second (while it's in front).
+    drawn_at: Instant,
     composer: Entity<TextareaState>,
     /// Nothing to send: the send button hides.
     composer_empty: bool,
@@ -353,6 +359,10 @@ impl Hush {
     fn observe(window: &mut Window, cx: &mut Context<Self>) {
         cx.observe_window_activation(window, |this, window, cx| {
             this.window_active = window.is_window_active();
+            // another app (or a dialog's window) is in front: the window's spare drawables go
+            if !this.window_active {
+                drawables::let_go_soon(window, cx);
+            }
             this.mark_read(false, cx);
         })
         .detach();
@@ -383,11 +393,17 @@ impl Hush {
         })
         .detach();
         // the times are worked out as they're drawn: an idle window draws them again on the
-        // minute (the Mac app's `TimelineView(.everyMinute)` and its midnight refresh)
-        cx.spawn(async move |this, cx| loop {
+        // minute (the Mac app's `TimelineView(.everyMinute)` and its midnight refresh), then lets go
+        // of the spare drawables frames since left (someone typing, reconnecting): behind another
+        // app, or in front once it draws nothing for a second (no caret blinking)
+        cx.spawn_in(window, async move |this, cx| loop {
             let wait = to_next_minute(now_ms(cx.background_executor()));
             cx.background_executor().timer(wait).await;
-            if this.update(cx, |_, cx| cx.notify()).is_err() {
+            let ticked = this.update_in(cx, |_, window, cx| {
+                cx.notify();
+                drawables::let_go_soon(window, cx);
+            });
+            if ticked.is_err() {
                 break;
             }
         })
@@ -507,6 +523,7 @@ impl Hush {
             marking_read: None,
             window_active: window.is_window_active(),
             window_visible: window.is_visible(),
+            drawn_at: cx.background_executor().now(),
             composer,
             composer_empty: true,
             tray: vec![],
@@ -946,15 +963,29 @@ impl Hush {
         }
         cx.spawn(async move |this, cx| {
             for path in wanted {
-                let bytes = Compat::new(client.file_bytes(path.clone())).await;
-                let shown = this.update(cx, |app, cx| match bytes {
+                let read = match Compat::new(client.file_bytes(path.clone())).await {
                     Ok(b) => {
-                        let image = image_format(&b).map(|f| Arc::new(Image::from_bytes(f, b)));
-                        app.pictures.insert(path, image);
+                        let decoded = cx.background_spawn(async move { files::avatar(&b) }).await;
+                        // its initials show instead: say why, by the file's name (as the core does)
+                        let file = Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned());
+                        Some(
+                            decoded
+                                .inspect_err(
+                                    |e| tracing::warn!(file = ?file, error = %e, "a chat's picture isn't shown"),
+                                )
+                                .ok()
+                                .map(Arc::new),
+                        )
+                    }
+                    Err(_) => None,
+                };
+                let shown = this.update(cx, |app, cx| match read {
+                    Some(picture) => {
+                        app.pictures.insert(path, picture);
                         cx.notify();
                     }
                     // the core logs why; the next refresh asks again
-                    Err(_) => {
+                    None => {
                         app.pictures.remove(&path);
                     }
                 });
@@ -967,12 +998,12 @@ impl Hush {
     }
 
     /// The decrypted picture of a chat whose picture is `path`, once read.
-    pub(crate) fn picture(&self, path: &str) -> Option<Arc<Image>> {
+    pub(crate) fn picture(&self, path: &str) -> Option<Arc<RenderImage>> {
         self.pictures.get(path).cloned().flatten()
     }
 
     /// A person's picture: their chat's, unless it's blocked or a request (a stranger chose it).
-    fn person_picture(&self, aci: &str) -> Option<Arc<Image>> {
+    fn person_picture(&self, aci: &str) -> Option<Arc<RenderImage>> {
         let chat = format!("c:{aci}");
         self.chats
             .iter()
@@ -1624,22 +1655,6 @@ fn mentioned(ranges: &[sig_core::projection::BodyRange]) -> impl Iterator<Item =
     })
 }
 
-/// A picture's format from its first bytes, of those GPUI decodes from memory (as `img` of a
-/// file guessed them; chat pictures are JPEG, PNG, GIF or WebP).
-fn image_format(bytes: &[u8]) -> Option<ImageFormat> {
-    match bytes {
-        [0xFF, 0xD8, 0xFF, ..] => Some(ImageFormat::Jpeg),
-        [0x89, b'P', b'N', b'G', ..] => Some(ImageFormat::Png),
-        [b'G', b'I', b'F', b'8', ..] => Some(ImageFormat::Gif),
-        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => Some(ImageFormat::Webp),
-        [b'B', b'M', ..] => Some(ImageFormat::Bmp),
-        [b'I', b'I', 42, 0, ..] | [b'M', b'M', 0, 42, ..] => Some(ImageFormat::Tiff),
-        [0, 0, 1, 0, ..] => Some(ImageFormat::Ico),
-        [b'P', b'1'..=b'7', ..] => Some(ImageFormat::Pnm),
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::{addable, changed_rows, describe, join_step, matching, to_next_minute, JoinStep};
@@ -1763,22 +1778,6 @@ mod tests {
             message: "timed out".into(),
         };
         assert_eq!(describe(&network), "The server couldn't be reached: timed out");
-    }
-
-    #[test]
-    fn a_pictures_format_is_told_by_its_first_bytes() {
-        use super::{image_format, ImageFormat};
-        assert_eq!(image_format(&[0xFF, 0xD8, 0xFF, 0xE0]), Some(ImageFormat::Jpeg));
-        assert_eq!(image_format(b"\x89PNG\r\n"), Some(ImageFormat::Png));
-        assert_eq!(image_format(b"GIF89a"), Some(ImageFormat::Gif));
-        assert_eq!(image_format(b"RIFF\0\0\0\0WEBPVP8 "), Some(ImageFormat::Webp));
-        assert_eq!(image_format(b"BM6\0"), Some(ImageFormat::Bmp));
-        assert_eq!(image_format(b"II*\0"), Some(ImageFormat::Tiff));
-        assert_eq!(image_format(b"MM\0*"), Some(ImageFormat::Tiff));
-        assert_eq!(image_format(&[0, 0, 1, 0, 1, 0]), Some(ImageFormat::Ico));
-        assert_eq!(image_format(b"P6\n"), Some(ImageFormat::Pnm));
-        assert_eq!(image_format(b"HUSHFIL1"), None, "still encrypted: nothing to show");
-        assert_eq!(image_format(b""), None);
     }
 
     #[test]

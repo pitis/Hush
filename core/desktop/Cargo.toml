@@ -50,9 +50,9 @@ resvg = { version = "0.46", default-features = false }
 [target.'cfg(target_os = "macos")'.dependencies]
 # the quarantine mark on files from chats, as the Mac app sets it
 libc = "0.2"
-# the Dock's unread badge (GPUI has none); already GPUI's
+# the Dock's unread badge (GPUI has none), and GPUI's view for `app::drawables`; already GPUI's
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSResponder"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSResponder", "NSView", "objc2-quartz-core"] }
 # and the locale's short time, for its 12/24-hour clock; the Mac app's settings, in its user defaults;
 # the notification center's lists, sets, errors and bundle check
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSFormatter", "NSDateFormatter", "NSUserDefaults", "NSDictionary", "NSValue", "NSArray", "NSBundle", "NSError", "NSSet"] }
@@ -61,6 +61,11 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNNotification", "UNNotificationAction", "UNNotificationCategory", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSound", "UNUserNotificationCenter"] }
 # the network monitor's handler (Network.framework takes a block); already GPUI's
 block2 = "0.6"
+# GPUI's view and its Metal layer, made to let go of its spare drawables (`app::drawables`);
+# already GPUI's
+objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "CALayer", "CAMetalLayer", "objc2-core-foundation"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes"] }
+raw-window-handle = "0.6"
 
 [target.'cfg(unix)'.dependencies]
 # SIGTERM (what logging out sends on Linux) and SIGINT quit as Quit does; already smol's

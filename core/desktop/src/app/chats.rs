@@ -825,4 +825,89 @@ mod window_tests {
         }
         std::fs::remove_dir_all(&data).unwrap();
     }
+
+    /// A chat's picture is decoded only as large as its largest drawing (Group Info's 64pt at 2×),
+    /// never whole by GPUI: a phone's 640×640 picture took 1.6 MB, and as much again on the GPU,
+    /// for every chat in the list.
+    #[gpui::test]
+    fn chat_pictures_are_held_no_larger_than_their_largest_drawing(cx: &mut TestAppContext) {
+        use gpui_kit::{Image, ImageFormat};
+        let (window, hush, data) = open_with_core("pictures", cx);
+        let mut bytes = std::io::Cursor::new(vec![]);
+        image::RgbaImage::from_pixel(640, 640, image::Rgba([90, 120, 200, 255]))
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        let bytes = bytes.into_inner();
+        // a file of the user's: the core reads it as it is
+        let file = data.join("ana.png");
+        std::fs::write(&file, &bytes).unwrap();
+        let path = file.to_str().unwrap().to_owned();
+        let ana = format!("c:{ANA}");
+        let (chat, picture) = (ana.clone(), path.clone());
+        act(window, &hush, cx, move |app, _, cx| {
+            app.chats.iter_mut().find(|c| c.id == chat).unwrap().avatar = Some(picture);
+            app.load_pictures(cx);
+        });
+        // read by the core on its own threads, then drawn in the list
+        for _ in 0..200 {
+            cx.run_until_parked();
+            if hush.read_with(cx, |app, _| app.picture(&path).is_some()) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let held = hush.read_with(cx, |app, _| app.picture(&path)).expect("read");
+        assert_eq!(
+            held.size(0),
+            gpui_kit::size(128.into(), 128.into()),
+            "Group Info's 64pt at 2×"
+        );
+        act(window, &hush, cx, |_, window, _| window.refresh());
+        let whole = std::sync::Arc::new(Image::from_bytes(ImageFormat::Png, bytes));
+        assert!(
+            !cx.update(|cx| whole.is_asset_cached(cx)),
+            "GPUI decoded the whole picture"
+        );
+        std::fs::remove_dir_all(&data).unwrap();
+    }
+
+    /// A picture that doesn't decode isn't read again (its initials show); one that didn't read is,
+    /// at the next refresh.
+    #[gpui::test]
+    fn a_chat_picture_that_doesnt_decode_stays_unread_and_one_that_didnt_read_is_asked_again(cx: &mut TestAppContext) {
+        let (window, hush, data) = open_with_core("broken-pictures", cx);
+        // files of the user's, read as they are: one isn't a picture, one isn't there
+        let broken = data.join("broken.png");
+        std::fs::write(&broken, b"not a picture").unwrap();
+        let (broken, missing) = (
+            broken.to_str().unwrap().to_owned(),
+            data.join("missing.png").to_str().unwrap().to_owned(),
+        );
+        let (first, second) = (broken.clone(), missing.clone());
+        // read in the list's order: the broken one first
+        act(window, &hush, cx, move |app, _, cx| {
+            app.chats[0].avatar = Some(first);
+            app.chats[1].avatar = Some(second);
+            app.load_pictures(cx);
+        });
+        for _ in 0..200 {
+            cx.run_until_parked();
+            if !hush.read_with(cx, |app, _| app.pictures.contains_key(&missing)) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        hush.read_with(cx, |app, _| {
+            assert!(!app.pictures.contains_key(&missing), "didn't read: let go");
+            assert!(
+                matches!(app.pictures.get(&broken), Some(None)),
+                "isn't a picture: kept as none"
+            );
+        });
+        act(window, &hush, cx, move |app, _, cx| {
+            app.load_pictures(cx);
+            assert!(app.pictures.contains_key(&missing), "asked for again");
+        });
+        std::fs::remove_dir_all(&data).unwrap();
+    }
 }
