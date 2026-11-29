@@ -33,7 +33,7 @@ const STOP_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
 #[derive(uniffi::Object)]
 pub struct Client {
     commands: Mutex<Option<mpsc::UnboundedSender<Command>>>,
-    thread: Mutex<Option<JoinHandle<()>>>,
+    thread: Mutex<Option<JoinHandle<std::fs::File>>>,
     db: ProjectionDb,
     linked: Arc<AtomicBool>,
     own_aci: Arc<Mutex<Option<String>>>,
@@ -53,6 +53,10 @@ pub struct Client {
     /// The block and request jobs queued, by name (tests can't see the core's commands).
     #[cfg(test)]
     sent_jobs: Mutex<Vec<String>>,
+    /// Runs once the core thread is joined, before the folder changes (a test opens a second
+    /// core there).
+    #[cfg(test)]
+    after_join: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl Drop for Client {
@@ -550,14 +554,33 @@ impl Client {
         Ok(())
     }
 
-    /// Waits for the core thread to end, so nothing writes the files again.
-    async fn join_core(&self, why: &str) {
+    /// Waits for the core thread to end, so nothing writes the files again, and takes back the
+    /// data folder's lock it held (none if it panicked, or another call joined it).
+    async fn join_core(&self, why: &str) -> Option<std::fs::File> {
         drop(self.commands.lock().ok().and_then(|mut c| c.take()));
-        if let Some(thread) = self.thread.lock().ok().and_then(|mut t| t.take()) {
-            if !matches!(tokio::task::spawn_blocking(move || thread.join()).await, Ok(Ok(()))) {
+        let thread = self.thread.lock().ok().and_then(|mut t| t.take())?;
+        match tokio::task::spawn_blocking(move || thread.join()).await {
+            Ok(Ok(lock)) => Some(lock),
+            _ => {
                 tracing::error!(why, "the core thread ended abnormally");
+                None
             }
         }
+    }
+
+    /// `join_core`, keeping the lock: no other Hush opens the data while the caller changes the
+    /// folder, until the caller drops it (before the app opens a new `Client`).
+    async fn join_core_locked(&self, why: &str) -> Result<std::fs::File, CoreError> {
+        let lock = match self.join_core(why).await {
+            Some(lock) => lock,
+            // released with the thread: taken again, unless another core has it by now
+            None => actor::lock(&self.data_dir)?,
+        };
+        #[cfg(test)]
+        if let Some(hook) = self.after_join.lock().ok().and_then(|mut h| h.take()) {
+            hook();
+        }
+        Ok(lock)
     }
 
     /// Removes presage's store (the core stopped): this Mac links as a new device.
@@ -571,23 +594,25 @@ impl Client {
         remove(&self.data_dir.join("history.tmp"), false).map_err(&removing)
     }
 
-    /// Stops the core and drops presage's store if still unlinked (true); false: it was linked
+    /// Stops the core and drops presage's store if still unlinked (true; its lock is in `lock`
+    /// then, for the caller to hold while it changes the folder); false: it was linked
     /// meanwhile, and runs on.
-    async fn stop_unlinked(&self) -> Result<bool, CoreError> {
+    async fn stop_unlinked(&self, lock: &mut Option<std::fs::File>) -> Result<bool, CoreError> {
         let (done, stopped) = tokio::sync::oneshot::channel();
         self.send(Command::StopUnlinked { done })?;
         if !stopped.await.map_err(|_| CoreError::Closed)? {
             return Ok(false);
         }
-        self.join_core("restoring").await;
+        *lock = Some(self.join_core_locked("restoring").await?);
         self.db.close().await;
         self.drop_presage()?;
         Ok(true)
     }
 
-    /// The restore after the backup is read in `work`: stop the core, mark, swap.
-    async fn swap_restore(&self, work: &std::path::Path) -> Result<(), CoreError> {
-        if !self.stop_unlinked().await? {
+    /// The restore after the backup is read in `work`: stop the core (its lock in `lock`), mark,
+    /// swap.
+    async fn swap_restore(&self, work: &std::path::Path, lock: &mut Option<std::fs::File>) -> Result<(), CoreError> {
+        if !self.stop_unlinked(lock).await? {
             return Err(CoreError::InvalidInput {
                 message: "this Mac was linked meanwhile: nothing was restored".into(),
             });
@@ -648,6 +673,8 @@ impl Client {
             storage_sync_requests: Default::default(),
             #[cfg(test)]
             sent_jobs: Default::default(),
+            #[cfg(test)]
+            after_join: Default::default(),
         }))
     }
 
@@ -1081,12 +1108,7 @@ impl Client {
             .map_err(|_| CoreError::Closed)?
             .map_err(|message| CoreError::Network { message })?;
         // the core thread is ending: wait for it, so nothing writes the files again
-        drop(self.commands.lock().ok().and_then(|mut c| c.take()));
-        if let Some(thread) = self.thread.lock().ok().and_then(|mut t| t.take()) {
-            if !matches!(tokio::task::spawn_blocking(move || thread.join()).await, Ok(Ok(()))) {
-                tracing::error!("the core thread ended abnormally while unlinking");
-            }
-        }
+        let _lock = self.join_core_locked("unlinking").await?;
         // this handle's own connection to the projection too, before its file goes
         self.db.close().await;
         let storage = |e: std::io::Error| CoreError::Storage { message: e.to_string() };
@@ -1135,7 +1157,7 @@ impl Client {
         let (done, stopped) = tokio::sync::oneshot::channel();
         self.send(Command::Relink { done })?;
         stopped.await.map_err(|_| CoreError::Closed)?;
-        self.join_core("relinking").await;
+        let _lock = self.join_core_locked("relinking").await?;
         // a stale import (its key belongs to the old link) must not resume against the new one
         self.db.clear_history_state().await?;
         self.db.close().await;
@@ -1212,6 +1234,8 @@ impl Client {
             });
         }
         let work = self.data_dir.join(RESTORING);
+        // the core's lock once it stopped, held until the restore is over (cleaning up included)
+        let mut lock = None;
         let restored = async {
             let read = match remove(&work, true) {
                 Ok(()) => self.read_backup(&path, passphrase, &work).await,
@@ -1223,7 +1247,7 @@ impl Client {
                 },
                 e => e,
             })?;
-            self.swap_restore(&work).await
+            self.swap_restore(&work, &mut lock).await
         }
         .await;
         if let Err(e) = &restored {
@@ -2567,6 +2591,51 @@ mod tests {
         assert!(matches!(second, Err(CoreError::AlreadyOpen)));
         for file in &work {
             assert!(file.exists(), "{} stays", file.display());
+        }
+    }
+
+    /// A second Hush is refused the data (`AlreadyOpen`) until a restore, an unlink or a relink is
+    /// done with it, also once the core thread has ended and the folder still changes; then the
+    /// data is free, while the app still holds the old handle.
+    #[test]
+    fn the_data_stays_locked_until_a_restore_unlink_or_relink_is_done() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        for case in ["restore", "unlink", "relink"] {
+            let dir = temp_dir(&format!("client-lock-{case}"));
+            let path = dir.0.to_string_lossy().into_owned();
+            let sink = Arc::new(Sink(Mutex::new(vec![])));
+            let client = Client::open(path.clone(), "ab".repeat(32), sink.clone()).unwrap();
+            let backup = dir.0.join("backup.hushbackup").to_string_lossy().into_owned();
+            rt.block_on(client.back_up(backup.clone(), "correct horse".into()))
+                .unwrap();
+            let second = Arc::new(Mutex::new(None));
+            *client.after_join.lock().unwrap() = Some(Box::new({
+                let (second, path, sink) = (second.clone(), path.clone(), sink.clone());
+                move || {
+                    // on a thread of its own: an open waits for its core, which a runtime's can't
+                    let open = std::thread::spawn(move || Client::open(path, "ab".repeat(32), sink).map(drop));
+                    *second.lock().unwrap() = Some(open.join().unwrap());
+                }
+            }));
+            let done = rt.block_on(async {
+                match case {
+                    "restore" => client.restore_backup(backup, "correct horse".into()).await,
+                    "unlink" => client.unlink(false).await,
+                    _ => client.relink().await,
+                }
+            });
+            assert!(
+                matches!(*second.lock().unwrap(), Some(Err(CoreError::AlreadyOpen))),
+                "{case}: a second Hush is refused while the folder changes"
+            );
+            done.unwrap();
+            assert!(
+                Client::open(path, "ab".repeat(32), sink).is_ok(),
+                "{case}: free once done"
+            );
         }
     }
 
