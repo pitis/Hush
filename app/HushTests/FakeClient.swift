@@ -160,7 +160,11 @@ final class FakeClient: ClientProtocol, @unchecked Sendable {
     /// This change is refused (the server's word: "refused"); the others go through.
     var failingGroupChange: GroupChange?
     var safetyNumbers: [String: SafetyNumber] = [:]
-    func safetyNumber(aci: String) async throws -> SafetyNumber? { lock.withLock { safetyNumbers[aci] } }
+    var safetyNumberError: CoreError?
+    func safetyNumber(aci: String) async throws -> SafetyNumber? {
+        if let safetyNumberError { throw safetyNumberError }
+        return lock.withLock { safetyNumbers[aci] }
+    }
     func groupInfo(conversationId: String) async throws -> GroupInfo? {
         if let groupInfoError { throw groupInfoError }
         return lock.withLock { groupInfoAnswers[conversationId] }

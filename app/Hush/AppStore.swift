@@ -1898,6 +1898,8 @@ final class AppStore {
         guard let client else { return .failed("Not linked yet.") }
         do {
             return try await client.safetyNumber(aci: aci).map(SafetyRead.known) ?? .unknown
+        } catch CoreError.NotLinked {
+            return .failed("Not linked yet.")
         } catch {
             append("safety number failed: \(error)")
             return .failed("Couldn't read the safety number: \(Self.describe(error))")

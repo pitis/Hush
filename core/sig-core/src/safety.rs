@@ -2,11 +2,12 @@
 
 use presage::libsignal_service::prelude::Uuid;
 use presage::libsignal_service::protocol::{
-    DeviceId, Fingerprint, IdentityKey, IdentityKeyStore, ProtocolAddress, ServiceId,
+    DeviceId, Fingerprint, IdentityKey, IdentityKeyStore, ProtocolAddress, ServiceId, SignalProtocolError,
 };
 use presage::store::{ContentsStore as _, Store as _};
 use presage_store_sqlite::SqliteStore;
 
+use crate::error::CoreError;
 use crate::events::{CoreEvent, EventListener};
 use crate::projection::{ChatEventKind, ProjectionDb};
 use crate::send::Recipient;
@@ -126,18 +127,17 @@ pub(crate) async fn notice_known(store: &SqliteStore, db: &ProjectionDb, l: &dyn
 }
 
 /// Our (`me`) safety number with `them` (ACIs); None before any session with them (no key of
-/// theirs yet).
-pub(crate) async fn ours_with(store: &SqliteStore, me: Uuid, them: Uuid) -> Result<Option<SafetyNumber>, String> {
+/// theirs yet). Keys the store can't read fail as storage; keys that make no number, as input.
+pub(crate) async fn ours_with(store: &SqliteStore, me: Uuid, them: Uuid) -> Result<Option<SafetyNumber>, CoreError> {
+    let storage = |e: SignalProtocolError| CoreError::Storage { message: e.to_string() };
     let store = store.aci_protocol_store();
-    let ours = store.get_identity_key_pair().await.map_err(|e| e.to_string())?;
-    let Some(theirs) = store
-        .get_identity(&address(&them.to_string()))
-        .await
-        .map_err(|e| e.to_string())?
-    else {
+    let ours = store.get_identity_key_pair().await.map_err(storage)?;
+    let Some(theirs) = store.get_identity(&address(&them.to_string())).await.map_err(storage)? else {
         return Ok(None);
     };
-    safety_number(me.as_bytes(), ours.identity_key(), them.as_bytes(), &theirs).map(Some)
+    safety_number(me.as_bytes(), ours.identity_key(), them.as_bytes(), &theirs)
+        .map(Some)
+        .map_err(|message| CoreError::InvalidInput { message })
 }
 
 /// Where presage keeps an ACI's identity key: one per account, whatever the device.
