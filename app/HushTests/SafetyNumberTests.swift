@@ -25,4 +25,16 @@ final class SafetyNumberTests: XCTestCase {
         let stranger = await store.safetyNumber("bob-aci")
         XCTAssertEqual(stranger, .unknown, "no session with them yet")
     }
+
+    func testANumberThatCantBeReadSaysTheCoresReason() async {
+        let fake = FakeClient(linked: true)
+        let store = AppStore(open: { _ in fake })
+        await store.boot()
+        fake.safetyNumberError = .NotLinked
+        let unlinked = await store.safetyNumber("alice-aci")
+        XCTAssertEqual(unlinked, .failed("Not linked yet."), "as without a core")
+        fake.safetyNumberError = .InvalidInput(message: "invalid fingerprint iterations")
+        let invalid = await store.safetyNumber("alice-aci")
+        XCTAssertEqual(invalid, .failed("Couldn't read the safety number: invalid fingerprint iterations"))
+    }
 }

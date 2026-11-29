@@ -1900,6 +1900,7 @@ final class AppStore {
             return try await client.safetyNumber(aci: aci).map(SafetyRead.known) ?? .unknown
         } catch {
             append("safety number failed: \(error)")
+            if case CoreError.NotLinked = error { return .failed("Not linked yet.") }
             return .failed("Couldn't read the safety number: \(Self.describe(error))")
         }
     }

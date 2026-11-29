@@ -10,6 +10,7 @@ use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, FocusTrapElement};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use sig_core::CoreError;
 
 use super::view::{card, label, modal};
 use super::{describe, Hush, Screen};
@@ -81,6 +82,7 @@ impl Hush {
                                 scannable: n.scannable,
                             },
                             Ok(None) => Read::Unknown,
+                            Err(CoreError::NotLinked) => Read::Failed("Not linked yet.".into()),
                             Err(e) => Read::Failed(format!("Couldn't read the safety number: {}", describe(&e))),
                         };
                         cx.notify();
@@ -292,13 +294,18 @@ mod window_tests {
 
         let data = std::env::temp_dir().join(format!("hush-desktop-safety-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&data);
-        // a core not linked yet: it refuses, and the sheet says why
         with_core(&hush, &data, cx);
+        // any other failure: the core's reason, as the Mac says it
+        act(window, &hush, cx, |app, window, cx| {
+            app.open_safety_number("not-an-aci".into(), "Ana Popescu".into(), window, cx)
+        });
+        assert_eq!(
+            read(&hush, cx),
+            Some(Read::Failed("Couldn't read the safety number: not an ACI".into()))
+        );
+        // a core not linked yet: it refuses, and the sheet says why, as without a core
         view(window, cx);
-        let Some(Read::Failed(why)) = read(&hush, cx) else {
-            panic!("it says why")
-        };
-        assert!(why.starts_with("Couldn't read the safety number: "), "{why}");
+        assert_eq!(read(&hush, cx), Some(Read::Failed("Not linked yet.".into())));
         // the chat behind waits for it, and Settings; Esc closes it
         assert!(!hush.read_with(cx, |app, _| app.can_search() || app.can_attach()));
         let ana = Some(format!("c:{ANA}"));
