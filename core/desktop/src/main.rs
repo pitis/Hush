@@ -1,7 +1,8 @@
 //! Hush for Windows, Linux and macOS: a GPUI window over the core (`sig-core`).
 
 // Windows: no console window with it (at every login, with Open at login). Its stderr, where the
-// core logs there, then goes nowhere unless the launcher hands it one (`cargo run`, a redirect)
+// core logs there, then goes nowhere unless the launcher hands it one (`cargo run`, a redirect): the
+// log goes to `hush.log` in the data folder too (`sig_core::logging::keep_in`)
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod app;
@@ -23,14 +24,26 @@ const QUIT_KEY: &str = "cmd-q";
 const QUIT_KEY: &str = "ctrl-q";
 
 fn main() {
+    // from the start, not from the core's open (`Client::open` starts it too): what goes wrong
+    // before is logged
+    sig_core::logging::init();
     #[cfg(feature = "snapshot")]
     if let [_, flag, dir] = std::env::args().collect::<Vec<_>>().as_slice() {
         if flag == "--snapshot" {
             return snapshot(dir.into());
         }
     }
+    let folder = app::folder();
+    #[cfg(windows)]
+    if let Ok(folder) = &folder {
+        sig_core::logging::keep_in(folder);
+        // each launch's first line in the file, with its version (and the release check's sign that
+        // lines reach it)
+        let version = option_env!("HUSH_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"));
+        tracing::info!(version, "Hush started");
+    }
     // one Hush over the data: a later launch brings the running one's window up instead
-    if app::folder().is_ok_and(|folder| app::running::show_running(&folder)) {
+    if folder.is_ok_and(|folder| app::running::show_running(&folder)) {
         return;
     }
     // the whole Lucide set: the default one lacks icons used here (the clock, for one)

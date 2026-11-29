@@ -60,19 +60,25 @@ jobs:
         shell: pwsh
         run: |
           # the zip's hush.exe, with its own data folder and key file: still running after 20 s, its
-          # key and both databases made (the core opened its store)
+          # key and both databases made (the core opened its store), and its first line in its log
+          # file (it has no console; stderr is kept too, for a log file that can't be written)
           Expand-Archive "Hush-$($env:TAG -replace '^v')-windows-x64.zip" "$env:RUNNER_TEMP\app"
           $env:HUSH_DATA_DIR = "$env:RUNNER_TEMP\hush-data"
-          $p = Start-Process "$env:RUNNER_TEMP\app\hush.exe" -PassThru -RedirectStandardError "$env:RUNNER_TEMP\hush.log"
+          $p = Start-Process "$env:RUNNER_TEMP\app\hush.exe" -PassThru -RedirectStandardError "$env:RUNNER_TEMP\stderr.log"
           # held, the handle keeps the exit code readable after it quits
           $null = $p.Handle
           Start-Sleep 20
           $up = -not $p.HasExited
           if ($up) { Stop-Process $p }
-          Get-Content "$env:RUNNER_TEMP\hush.log"
+          Get-Content "$env:RUNNER_TEMP\stderr.log"
           if (-not $up) { throw "hush.exe quit within 20 s (exit $($p.ExitCode))" }
-          foreach ($f in 'dev-key', 'presage.db', 'projection.db') {
+          foreach ($f in 'dev-key', 'presage.db', 'projection.db', 'hush.log') {
             if (-not (Test-Path "$env:HUSH_DATA_DIR\$f")) { throw "hush.exe made no $f in its data folder" }
+          }
+          "hush.log:"
+          Get-Content "$env:HUSH_DATA_DIR\hush.log"
+          if (-not (Select-String -Quiet -SimpleMatch 'Hush started' -Path "$env:HUSH_DATA_DIR\hush.log")) {
+            throw "hush.exe wrote no line to hush.log"
           }
       - name: Upload
         env:
