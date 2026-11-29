@@ -31,6 +31,10 @@ const MARK_READ: &str = "mark-read";
 const REPLY: &str = "reply";
 /// What to do after a reply that wasn't sent (`AppStore.replyFailed`).
 const SEND_AGAIN: &str = "Open the chat to send it again.";
+/// How long a click on a notification waits for the core and the chats (one that launched Hush),
+/// and how often it looks (`AppStore.ready`); short in tests.
+const WAIT: Duration = Duration::from_millis(if cfg!(test) { 200 } else { 10_000 });
+const EVERY: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 100 });
 
 #[cfg(any(test, target_os = "macos"))]
 mod center;
@@ -445,16 +449,37 @@ impl Hush {
     }
 
     /// A click on a notification opens its chat, ready to type; its Mark as Read marks it read, and
-    /// its Reply sends what was typed (`NotificationDelegate`).
-    /// shortcut: one that launched Hush (macOS keeps them after it quits) comes before the core and
-    /// the chats: a click brings up the window only, Mark as Read does nothing, and a reply is said
-    /// not sent (Hush wasn't ready); hold it until the chats load (the Mac app waited up to 10 s, `AppStore.ready`) if
-    /// answering a Hush that quit should work.
+    /// its Reply sends what was typed (`NotificationDelegate`). One that launched Hush (macOS keeps
+    /// them after it quits) comes before the core and the chats: it waits for them, up to `WAIT`
+    /// (`AppStore.ready`), the window brought up meanwhile.
     fn used(&mut self, response: Response, window: &mut Window, cx: &mut Context<Self>) {
         let Some(asked) = asked(&response) else { return };
         if asked == Asked::Open {
             super::running::show(window, cx);
         }
+        if self.chats_in() {
+            return self.act_on(response, asked, window, cx);
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            let until = cx.background_executor().now() + WAIT;
+            while cx.background_executor().now() < until {
+                cx.background_executor().timer(EVERY).await;
+                if this.read_with(cx, |app, _| app.chats_in()).unwrap_or(true) {
+                    break;
+                }
+            }
+            let _ = this.update_in(cx, |app, window, cx| app.act_on(response, asked, window, cx));
+        })
+        .detach();
+    }
+
+    /// The core is open and the chats are in.
+    fn chats_in(&self) -> bool {
+        self.client.is_some() && !self.chats.is_empty()
+    }
+
+    /// What `used` asked for, done now: a reply whose chat still isn't listed is said not sent.
+    fn act_on(&mut self, response: Response, asked: Asked, window: &mut Window, cx: &mut Context<Self>) {
         let reply = matches!(asked, Asked::Reply(_));
         let Some(client) = self.client.clone() else {
             if reply {
@@ -463,7 +488,7 @@ impl Hush {
             return tracing::warn!("a notification was used before Hush was ready");
         };
         let opaque = |id: &str| client.opaque_id(id.to_owned());
-        // the chats not loaded yet (a click that launched the app), or it has left the list
+        // the chats never loaded, or it has left the list
         let Some(id) = self.notifications.chat_named(&response.tag, &self.chats, opaque) else {
             if reply {
                 let (reason, then) = match self.chats.is_empty() {
@@ -1415,15 +1440,20 @@ mod window_tests {
         let said = hush.update(cx, |app, _| app.error.take());
         assert_eq!(said.as_deref(), Some("Your reply couldn't be sent: its chat is gone"));
 
-        // one that launched Hush (macOS) comes before the chats
+        // the chats never loaded: said once the wait is over
         let chats = hush.update(cx, |app, _| std::mem::take(&mut app.chats));
         reply(window, &hush, "#club|m", "on my way", cx);
+        assert!(hush.read_with(cx, |app, _| app.error.is_none()), "waiting");
+        cx.executor().advance_clock(super::WAIT);
+        cx.run_until_parked();
         let said = hush.update(cx, |app, _| app.error.take());
         assert_eq!(said.as_deref(), Some("Your reply couldn't be sent: Hush wasn't ready"));
         hush.update(cx, |app, _| app.chats = chats);
 
         let client = hush.update(cx, |app, _| app.client.take());
         reply(window, &hush, "#ana|m", "on my way", cx);
+        cx.executor().advance_clock(super::WAIT);
+        cx.run_until_parked();
         let said = hush.update(cx, |app, _| app.error.take());
         assert_eq!(said.as_deref(), Some("Your reply couldn't be sent: Hush wasn't ready"));
         let shown = cx.shown_system_notifications();
@@ -1441,6 +1471,39 @@ mod window_tests {
             ["#gone|reply-failed", "#club|reply-failed", "#ana|reply-failed"]
         );
         hush.update(cx, |app, _| app.client = client);
+        std::fs::remove_dir_all(&data).unwrap();
+    }
+
+    #[gpui::test]
+    fn a_click_or_a_reply_before_the_core_and_the_chats_waits_for_them(cx: &mut TestAppContext) {
+        let (window, hush, data) = open("held", cx);
+        let ana = format!("c:{ANA}");
+        post(&hush, "#ana|m", &ana, key(ANA, 1), false, cx);
+        post(&hush, "#club|m", "g:02", key(ANA, 2), false, cx);
+        // as when they launched Hush
+        let client = hush.update(cx, |app, _| app.client.take());
+        let chats = hush.update(cx, |app, _| std::mem::take(&mut app.chats));
+        click("#ana|m", None, cx);
+        reply(window, &hush, "#club|m", "on my way", cx);
+        assert!(
+            hush.read_with(cx, |app, _| app.window_active),
+            "a click brings up the window at once"
+        );
+        assert_eq!(open_chat(&hush, cx).as_deref(), Some("g:01"), "its chat waits");
+        assert!(hush.read_with(cx, |app, _| app.error.is_none()), "the reply waits");
+
+        hush.update(cx, |app, _| {
+            app.client = client;
+            app.chats = chats;
+        });
+        cx.executor().advance_clock(super::EVERY);
+        cx.run_until_parked();
+        assert_eq!(open_chat(&hush, cx), Some(ana));
+        // sent to its chat: a core that isn't linked refuses it
+        until(cx, |cx| hush.read_with(cx, |app, _| app.error.is_some()));
+        let said = hush.update(cx, |app, _| app.error.take()).unwrap();
+        let unsent = ["Hush wasn't ready", "its chat is gone"];
+        assert!(!unsent.iter().any(|u| said.ends_with(u)), "{said}");
         std::fs::remove_dir_all(&data).unwrap();
     }
 
