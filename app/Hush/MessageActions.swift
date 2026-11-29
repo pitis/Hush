@@ -27,25 +27,29 @@ enum MessageActions {
             }
     }
 
-    /// A picked character that can be a reaction: one emoji. That is one character made only of
-    /// emoji and their joiners, shown as an emoji: alone (😀, a flag's letter), in its emoji form
-    /// (❤️), with a skin tone (☝🏽) or as a keycap (1️⃣); joined emoji (👩‍👩‍👧) begin so. Not
-    /// text: a digit or symbol that only has an emoji form ("1", "#", "©"), letters, combined or
-    /// not, punctuation, space, or two emoji.
+    /// A picked character that can be a reaction: one emoji, as a picker gives it. That is one
+    /// character made only of emoji and their joiners that begins as an emoji: one shown as an emoji
+    /// alone (😀, a flag's letter), in its emoji form (❤️), with a skin tone on an emoji that takes
+    /// one (☝🏽), or a keycap (1️⃣), the only way a digit, "#" or "*" is one. The rest of a longer
+    /// one (joined emoji 👩‍👩‍👧, a flag) isn't checked. Not text: a digit or symbol without its
+    /// keycap or emoji form ("1", "1️", "#", "©"), letters with marks or not, punctuation, space, or
+    /// two emoji.
     static func isReaction(_ s: String) -> Bool {
         let scalars = Array(s.unicodeScalars)
-        guard s.count == 1, let first = scalars.first,
-            // the joiners: the joiner, the emoji form, the keycap and the tags (a subdivision's flag)
+        guard s.count == 1, let first = scalars.first, first.properties.isEmoji,
+            // the joiners are the emoji components that aren't emoji: the joiner, the emoji form,
+            // the keycap and the tags (a subdivision's flag)
             scalars.allSatisfy({
                 $0.properties.isEmoji || [0x200D, 0xFE0F, 0x20E3].contains($0.value)
                     || (0xE0020...0xE007F).contains($0.value)
             })
         else { return false }
-        // a digit, "#" or "*" is an emoji only as a keycap
+        // a digit, "#" or "*" (the only ASCII emoji) is an emoji only as a keycap
         if first.isASCII { return scalars.last == "\u{20E3}" }
         let second = scalars.dropFirst().first
+        // a skin tone goes only on an emoji that takes one
+        if second?.properties.isEmojiModifier == true { return first.properties.isEmojiModifierBase }
         return first.properties.isEmojiPresentation || second == "\u{FE0F}"
-            || (first.properties.isEmojiModifierBase && second?.properties.isEmojiModifier == true)
     }
 
     /// Our reaction among a message's reactions.
