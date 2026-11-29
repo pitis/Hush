@@ -612,6 +612,8 @@ impl Client {
         let linked = Arc::new(AtomicBool::new(false));
         let own_aci = Arc::new(Mutex::new(None));
         let data_dir = PathBuf::from(data_dir);
+        // first: a second Hush, refused the data, must leave the running one's folders alone
+        let lock = actor::lock(&data_dir)?;
         // preview images of drafts from before (never sent) don't stay, nor a backup's leftovers,
         // nor sticker images from before they were encrypted (copies of presage's, written again
         // encrypted); a restore stopped while it swapped finishes
@@ -624,6 +626,7 @@ impl Client {
             }
         }
         let h = actor::spawn(
+            lock,
             data_dir.clone(),
             db_key_hex.clone(),
             listener.clone(),
@@ -2538,6 +2541,33 @@ mod tests {
         assert!(matches!(second, Err(CoreError::AlreadyOpen)));
         drop(first);
         assert!(Client::open(dir.0.to_string_lossy().into(), "ab".repeat(32), sink).is_ok());
+    }
+
+    /// A second Hush, refused the data, leaves the running one's work folders as they are: its
+    /// drafts' preview images, an older Hush's plain sticker images, a backup or a restore being
+    /// read. A restore ready to swap in stays for the Hush holding the lock to finish.
+    #[test]
+    fn a_refused_client_leaves_the_work_folders_alone() {
+        let dir = temp_dir("client-lock-untouched");
+        let sink = Arc::new(Sink(Mutex::new(vec![])));
+        let _first = Client::open(dir.0.to_string_lossy().into(), "ab".repeat(32), sink.clone()).unwrap();
+        let work = [
+            dir.0.join(crate::files::PREVIEWS).join("1"),
+            dir.0.join("stickers").join("1"),
+            dir.0.join(BACKING_UP).join("1"),
+            dir.0.join(RESTORING).join(READY),
+            // with READY, an unlocked open would move this over the running one's projection.db
+            dir.0.join(RESTORING).join(RESTORED),
+        ];
+        for file in &work {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, b"x").unwrap();
+        }
+        let second = Client::open(dir.0.to_string_lossy().into(), "ab".repeat(32), sink);
+        assert!(matches!(second, Err(CoreError::AlreadyOpen)));
+        for file in &work {
+            assert!(file.exists(), "{} stays", file.display());
+        }
     }
 
     /// Other users of the computer can't read the chats: the data folder is ours alone, made so
