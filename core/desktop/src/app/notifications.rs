@@ -540,6 +540,17 @@ pub fn responses(window: AnyWindowHandle, hush: WeakEntity<Hush>, cx: &mut App) 
     listen(used, cx);
 }
 
+/// Hush quits: on Windows none of its toasts stay, unread ones too, as a click on one, its Mark as
+/// Read or a reply typed into it would reach nothing (no COM activator relaunches Hush). macOS
+/// relaunches Hush with the click.
+/// shortcut: a crash leaves Windows' toasts until the next quit, and Linux's stay, a reply typed
+/// into one (KDE) reaching nothing; register a COM activator, and close Linux's
+/// (`CloseNotification`), if that matters.
+pub(super) fn quitting() {
+    #[cfg(all(windows, not(test)))]
+    system::clear();
+}
+
 /// GPUI's notifications, on macOS and in tests (its test platform records them).
 /// shortcut: no Reply (GPUI's actions are buttons only), no sound, no thread per chat, and none at
 /// all unless run from an app bundle; once the app ships as a bundle, post them with

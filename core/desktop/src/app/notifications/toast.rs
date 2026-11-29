@@ -1,6 +1,6 @@
 //! Windows' toasts, sent here rather than through GPUI, whose toasts are silent and have buttons
 //! only: a box to reply in, the system's sound, and a chat's under its name in the notification
-//! center (its header).
+//! center (its header). None stays once Hush quits (`clear`).
 
 use super::{escape, group, Posted, MARK_READ, REPLY};
 
@@ -40,7 +40,7 @@ fn id(tag: &str) -> String {
 }
 
 #[cfg(not(test))]
-pub(super) use system::{dismiss, show, start};
+pub(super) use system::{clear, dismiss, show, start};
 
 #[cfg(not(test))]
 mod system {
@@ -158,6 +158,21 @@ mod system {
             .inspect_err(|e| tracing::warn!(error = %e, "a reply typed into a notification didn't read"))
             .ok();
         (action, text)
+    }
+
+    /// None of Hush's stays, on screen or in the notification center, earlier runs' too: Hush quits.
+    pub fn clear() {
+        TOASTS.with_borrow_mut(|toasts| {
+            let Some(toasts) = toasts else { return };
+            for (_, toast) in toasts.shown.drain() {
+                // the history's clearing below says if that failed
+                let _ = toasts.notifier.Hide(&toast);
+            }
+        });
+        let cleared = ToastNotificationManager::History().and_then(|h| h.ClearWithId(&HSTRING::from(APP_ID)));
+        if let Err(e) = cleared {
+            tracing::warn!(error = %e, "Hush's notifications stayed after it quit");
+        }
     }
 
     /// From the screen, and from the notification center by tag and group: also one shown before
