@@ -8,7 +8,7 @@ Pitis wants to replace Signal Desktop (Electron) with a native Mac app for perso
 - M3 Voice/video calls (RingRTC).
 - M4 Long tail: stories, stickers, usernames, settings parity.
 
-Personal, unofficial build; no "Signal" branding if ever distributed; AGPL-3.0 (inherited from presage).
+Unofficial build; no "Signal" branding; AGPL-3.0 (inherited from presage). Since 2026-11-29 (#277) it is released for anyone, on macOS, Windows and Linux.
 
 Environment verified: arm64, macOS 26.6, Xcode 27, Rust 1.96. Missing: `protoc`, `xcodegen` (brew install).
 

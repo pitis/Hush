@@ -110,7 +110,8 @@ impl Hush {
             Sheet::About => {
                 let version = format!(
                     "Version {} (core {})",
-                    env!("CARGO_PKG_VERSION"),
+                    // the release's (`make publish`, the release workflow), else Cargo's
+                    option_env!("HUSH_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")),
                     sig_core::core_version()
                 );
                 let body = label("about-version", Role::Label, version).text_color(p.secondary);

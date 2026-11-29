@@ -1,0 +1,133 @@
+# Builds Hush for Windows and Linux and attaches them to a release: the one `make publish` makes
+# (with the macOS app), or any release's tag again: gh workflow run release.yml -f tag=v0.1
+name: Release builds
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The release's tag, like v0.1
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  TAG: ${{ inputs.tag || github.event.release.tag_name }}
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    permissions:
+      # the upload to the release
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TAG }}
+          # nothing here pushes: the write token stays out of .git/config
+          persist-credentials: false
+      - name: Rust (core/rust-toolchain.toml) and protoc
+        run: |
+          (cd core && rustup toolchain install)
+          choco install protoc --no-progress -y
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: core
+          # a run for a tag restores main's caches, never another tag's: only a run from main
+          # (workflow_dispatch) saves one a later release can use
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Build
+        working-directory: core
+        env:
+          # RingRTC's prebuilt WebRTC is built with the static C runtime (libcmt)
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: |
+          # the SQLite build script asks for OpenSSL's folders on Windows, though SQLCipher uses
+          # Rust crypto here (CLAUDE.md): empty ones do
+          export OPENSSL_DIR="$RUNNER_TEMP/no-openssl"
+          mkdir -p "$OPENSSL_DIR/lib" "$OPENSSL_DIR/include"
+          HUSH_VERSION=${TAG#v} cargo build --release --locked -p hush-desktop
+      - name: Package
+        run: (cd core/target/release && 7z a -tzip "$GITHUB_WORKSPACE/Hush-${TAG#v}-windows-x64.zip" hush.exe)
+      - name: It starts
+        shell: pwsh
+        run: |
+          # the zip's hush.exe, with its own data folder and key file: still running after 20 s, its
+          # key and both databases made (the core opened its store)
+          Expand-Archive "Hush-$($env:TAG -replace '^v')-windows-x64.zip" "$env:RUNNER_TEMP\app"
+          $env:HUSH_DATA_DIR = "$env:RUNNER_TEMP\hush-data"
+          $p = Start-Process "$env:RUNNER_TEMP\app\hush.exe" -PassThru -RedirectStandardError "$env:RUNNER_TEMP\hush.log"
+          # held, the handle keeps the exit code readable after it quits
+          $null = $p.Handle
+          Start-Sleep 20
+          $up = -not $p.HasExited
+          if ($up) { Stop-Process $p }
+          Get-Content "$env:RUNNER_TEMP\hush.log"
+          if (-not $up) { throw "hush.exe quit within 20 s (exit $($p.ExitCode))" }
+          foreach ($f in 'dev-key', 'presage.db', 'projection.db') {
+            if (-not (Test-Path "$env:HUSH_DATA_DIR\$f")) { throw "hush.exe made no $f in its data folder" }
+          }
+      - name: Upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" "Hush-${TAG#v}-windows-x64.zip" --clobber --repo "$GITHUB_REPOSITORY"
+
+  linux:
+    # its glibc (2.39) is the oldest the build runs on: Ubuntu 24.04, Debian 13, Fedora 40 and later
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TAG }}
+          persist-credentials: false
+      - name: Rust (core/rust-toolchain.toml) and system packages
+        run: |
+          (cd core && rustup toolchain install)
+          sudo apt-get update -q
+          # the build's (README), then the icon's, the desktop file check's and the start check's (a
+          # display, software Vulkan). Not libpulse-dev: with it cubeb links its PulseAudio backend,
+          # a Rust static library with its own std, and the link fails on duplicate symbols
+          sudo apt-get install -yq --no-install-recommends protobuf-compiler clang cmake pkg-config \
+            libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libfontconfig-dev libfreetype-dev \
+            libvulkan-dev libasound2-dev \
+            librsvg2-bin desktop-file-utils xvfb xauth mesa-vulkan-drivers
+          desktop-file-validate core/desktop/dev.pitis.hush.desktop
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: core
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Build
+        working-directory: core
+        run: HUSH_VERSION=${TAG#v} cargo build --release --locked -p hush-desktop
+      - name: Package
+        run: |
+          mkdir hush
+          cp core/target/release/hush core/desktop/dev.pitis.hush.desktop hush/
+          rsvg-convert -w 512 -h 512 core/desktop/AppIcon.icon/Assets/girl.svg -o hush/dev.pitis.hush.png
+          tar -czf "Hush-${TAG#v}-linux-x64.tar.gz" hush
+      - name: It starts
+        run: |
+          # the tarball's hush, with its own data folder and key file: still running after 20 s
+          # (timeout's 124: it was then stopped), its key and both databases made (the core opened
+          # its store)
+          tar -xzf "Hush-${TAG#v}-linux-x64.tar.gz" -C "$RUNNER_TEMP"
+          export HUSH_DATA_DIR=$RUNNER_TEMP/hush-data
+          status=0
+          xvfb-run -a timeout -k 5 20 "$RUNNER_TEMP/hush/hush" || status=$?
+          [ "$status" = 124 ] || { echo "✗ hush quit within 20 s, or didn't stop when told (exit $status)"; exit 1; }
+          for f in dev-key presage.db projection.db; do
+            [ -f "$HUSH_DATA_DIR/$f" ] || { echo "✗ hush made no $f in its data folder"; exit 1; }
+          done
+      - name: Upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" "Hush-${TAG#v}-linux-x64.tar.gz" --clobber --repo "$GITHUB_REPOSITORY"
