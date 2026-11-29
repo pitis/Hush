@@ -438,8 +438,8 @@ mod window_tests {
 
     use gpui_kit::prelude::*;
     use gpui_kit::{
-        div, gpui, point, px, size, Action, AppContext as _, Bounds, Context, Modifiers, MouseButton, OwnedMenuItem,
-        TestAppContext, VisualTestContext, Window, WindowBounds, WindowOptions,
+        div, gpui, point, px, size, Action, Bounds, Context, Modifiers, MouseButton, OwnedMenuItem, TestAppContext,
+        VisualTestContext, Window, WindowBounds, WindowOptions,
     };
 
     use super::super::{DialogKind, Home, Hush};
