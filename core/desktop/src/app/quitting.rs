@@ -1,15 +1,12 @@
 //! Quitting waits for the core to stop, 6 s at most, however Hush is asked to quit, as the Mac app's
-//! `applicationShouldTerminate` does (`HushApp.swift`): ⌘Q (Ctrl+Q elsewhere) and the tray's Quit
-//! (`quit`), the Dock's Quit and logging out on macOS (AppKit's ask, which GPUI's app delegate
-//! doesn't answer: answered here), SIGTERM (logging out on Linux) and SIGINT, and GPUI's own quit
-//! (Windows' end of session, Linux losing its display).
+//! `applicationShouldTerminate` does (`HushApp.swift`): ⌘Q (Ctrl+Q elsewhere), the tray's Quit and
+//! a launch handing over (`quit`), SIGTERM (logging out on Linux) and SIGINT, and GPUI's own quit
+//! (the Dock's Quit and logging out on macOS, Windows' end of session, Linux losing its display).
 
 use std::future::Future;
 use std::pin::pin;
 use std::time::Duration;
 
-#[cfg(target_os = "macos")]
-use futures::channel::mpsc::{unbounded, UnboundedReceiver, UnboundedSender};
 use futures::future::{self, Either, Shared};
 use futures::FutureExt;
 #[cfg(unix)]
@@ -48,16 +45,10 @@ pub(super) async fn within(stopped: impl Future<Output = ()>, timer: impl Future
     }
 }
 
-/// Quits, the core stopped (`quit`).
-pub(super) fn now(cx: &mut App) {
-    #[cfg(target_os = "macos")]
-    STOPPED.set(true);
-    cx.quit();
-}
-
 /// GPUI's own quit, which gives what it runs 200 ms: waits for the stop here, the main thread
-/// blocked. Comes this way with the core still running: Windows' end of session (in
-/// `WM_ENDSESSION`), Linux losing its display, macOS without `install`'s answer.
+/// blocked. Comes this way with the core still running: the Dock's Quit and logging out (macOS,
+/// the window frozen while it waits), Windows' end of session (in `WM_ENDSESSION`), Linux losing
+/// its display; after `quit` the stop has ended, and this ends at once.
 /// shortcut: past 5 s Windows lists Hush as keeping the PC from shutting down, with no reason
 /// given; give one (`ShutdownBlockReasonCreate` on a window of ours) if a stop that long should
 /// say why.
@@ -70,107 +61,12 @@ pub(super) fn ended(cx: &mut App) {
     }
 }
 
-/// Answers the system's asks to quit for as long as Hush runs: AppKit's (macOS, `install` first),
-/// SIGTERM and SIGINT (Linux and macOS).
+/// SIGTERM and SIGINT quit as `quit` does, for as long as Hush runs (Linux and macOS).
+#[cfg(unix)]
 pub fn start(cx: &mut App) {
-    #[cfg(target_os = "macos")]
-    {
-        let (asked, asks) = unbounded();
-        if ASKS.set(asked).is_ok() {
-            answer(asks, reply, cx);
-        }
-    }
-    #[cfg(unix)]
     match async_signal::Signals::new([async_signal::Signal::Term, async_signal::Signal::Int]) {
         Ok(signals) => on_signals(signals, cx),
         Err(e) => tracing::error!(error = %e, "SIGTERM and SIGINT end Hush without stopping the core"),
-    }
-}
-
-/// AppKit's asks to quit, for `answer`. Set once a process (`start`, or the one test of it).
-#[cfg(target_os = "macos")]
-pub(super) static ASKS: std::sync::OnceLock<UnboundedSender<()>> = std::sync::OnceLock::new();
-
-#[cfg(target_os = "macos")]
-thread_local! {
-    /// `now` ran, on the main thread: the ask that follows comes from inside the main-queue block
-    /// GPUI quits from, where no main-queue reply (GPUI's tasks) could ever run.
-    static STOPPED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Gives GPUI's app delegate an `applicationShouldTerminate:`, so the stop runs with the main
-/// thread free (without it `ended` waits with it blocked). Before GPUI sets its delegate: AppKit
-/// may check which methods a delegate has only as it is set.
-#[cfg(target_os = "macos")]
-pub fn install() {
-    use objc2::runtime::{AnyClass, Imp};
-
-    type ShouldTerminate = extern "C-unwind" fn(
-        &objc2::runtime::AnyObject,
-        objc2::runtime::Sel,
-        *mut objc2::runtime::AnyObject,
-    ) -> objc2_app_kit::NSApplicationTerminateReply;
-    let Some(delegate) = AnyClass::get(c"GPUIApplicationDelegate") else {
-        return tracing::error!("GPUI's app delegate isn't there: quitting from the Dock blocks the window");
-    };
-    // SAFETY: `should_terminate`'s types: self, the selector and the sender in (`@:@`), an
-    // NSUInteger back (`Q`, NSApplicationTerminateReply)
-    let added = unsafe {
-        objc2::ffi::class_addMethod(
-            (delegate as *const AnyClass).cast_mut(),
-            objc2::sel!(applicationShouldTerminate:),
-            std::mem::transmute::<ShouldTerminate, Imp>(should_terminate),
-            c"Q@:@".as_ptr(),
-        )
-    };
-    // refused if the class has one already: GPUI's own, which may not wait
-    if !added.as_bool() {
-        tracing::warn!("GPUI's app delegate answers quitting itself: quitting from the Dock may not wait for the core");
-    }
-}
-
-/// Quits later, once `answer` replies; at once after `now` (the core stopped) or before Hush
-/// starts (nothing runs to stop).
-#[cfg(target_os = "macos")]
-extern "C-unwind" fn should_terminate(
-    _: &objc2::runtime::AnyObject,
-    _: objc2::runtime::Sel,
-    _: *mut objc2::runtime::AnyObject,
-) -> objc2_app_kit::NSApplicationTerminateReply {
-    use objc2_app_kit::NSApplicationTerminateReply;
-    if STOPPED.get() {
-        return NSApplicationTerminateReply::TerminateNow;
-    }
-    match ASKS.get().map(|asks| asks.unbounded_send(())) {
-        Some(Ok(())) => NSApplicationTerminateReply::TerminateLater,
-        Some(Err(_)) => {
-            tracing::error!("nothing answers quitting: quitting without stopping the core");
-            NSApplicationTerminateReply::TerminateNow
-        }
-        None => NSApplicationTerminateReply::TerminateNow,
-    }
-}
-
-/// Replies to each of AppKit's asks once the core has stopped, 6 s at most (`stopping`).
-#[cfg(target_os = "macos")]
-pub(super) fn answer(mut asks: UnboundedReceiver<()>, mut reply: impl FnMut() + 'static, cx: &mut App) {
-    cx.spawn(async move |cx| {
-        while asks.next().await.is_some() {
-            cx.update(stopping).await;
-            reply();
-        }
-    })
-    .detach();
-}
-
-/// AppKit may quit now. `answer` runs it on GPUI's main thread, AppKit's.
-#[cfg(target_os = "macos")]
-fn reply() {
-    use objc2::MainThreadMarker;
-    use objc2_app_kit::NSApplication;
-    match MainThreadMarker::new() {
-        Some(main) => NSApplication::sharedApplication(main).replyToApplicationShouldTerminate(true),
-        None => tracing::error!("AppKit can't be told off its main thread: Hush stays until forced to quit"),
     }
 }
 
@@ -235,25 +131,5 @@ mod tests {
         cx.executor().set_block_on_ticks(usize::MAX..=usize::MAX);
         cx.update(ended);
         assert!(stopping.peek().is_some());
-    }
-
-    /// The Dock's Quit, then logging out, while the stop is under way.
-    #[cfg(target_os = "macos")]
-    #[gpui::test]
-    fn appkit_is_answered_once_the_stop_under_way_ends(cx: &mut TestAppContext) {
-        let (stopped, stop) = oneshot::channel::<()>();
-        let stopping = cx.background_spawn(stop.map(drop)).shared();
-        cx.update(|cx| cx.set_global(Stopping(stopping)));
-        let (asked, asks) = futures::channel::mpsc::unbounded();
-        let replies = Rc::new(Cell::new(0));
-        let seen = replies.clone();
-        cx.update(|cx| super::answer(asks, move || seen.set(seen.get() + 1), cx));
-        asked.unbounded_send(()).unwrap();
-        asked.unbounded_send(()).unwrap();
-        cx.run_until_parked();
-        assert_eq!(replies.get(), 0, "not before it ends");
-        stopped.send(()).unwrap();
-        cx.run_until_parked();
-        assert_eq!(replies.get(), 2, "both, by the one stop");
     }
 }

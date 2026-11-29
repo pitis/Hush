@@ -36,8 +36,8 @@ pub fn start(window: AnyWindowHandle, hush: WeakEntity<Hush>, cx: &mut App) {
     let _ = window.update(cx, |_, window, cx| {
         window.on_window_should_close(cx, move |window, cx| closing(&hush, window, cx))
     });
-    // GPUI's own quit: Windows' end of session, among others, gets here with the core running
-    // (`quitting::ended`)
+    // GPUI's own quit: the Dock's Quit and logging out (macOS), Windows' end of session, among
+    // others, get here with the core running (`quitting::ended`); the window freezes while it waits
     cx.on_app_quit(|cx| {
         quitting::ended(cx);
         async {}
@@ -322,13 +322,14 @@ mod window_tests {
     use std::collections::HashMap;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use async_compat::Compat;
     use gpui_kit::{gpui, AnyWindowHandle, AppContext as _, Entity, TestAppContext, VisualTestContext, WindowOptions};
     use sig_core::Client;
 
     use super::super::menus::CloseWindow;
+    use super::super::quitting::Stopping;
     use super::super::{Core, Home, Hush};
     use super::{show_running, FILE};
     use crate::demo::ANA;
@@ -488,9 +489,17 @@ mod window_tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// Windows' end of session: GPUI's own quit, not `quit`.
+    /// Until the stop the first ask to quit started has ended.
+    fn until_stopped(cx: &mut TestAppContext) {
+        until("stopped", cx, |cx| {
+            cx.update(|cx| cx.try_global::<Stopping>().is_some_and(|s| s.0.peek().is_some()))
+        });
+    }
+
+    /// The Dock's Quit and logging out (macOS), Windows' end of session: GPUI's own quit, not
+    /// `quit`.
     #[gpui::test]
-    fn quitting_at_the_end_of_the_session_keeps_the_draft_and_stops_the_core(cx: &mut TestAppContext) {
+    fn quitting_from_the_dock_or_at_logout_keeps_the_draft_and_stops_the_core(cx: &mut TestAppContext) {
         let (window, hush, dir) = open("quit", Demo::Chat, cx);
         let client = with_core(&dir, &hush, cx);
         assert!(dir.join(FILE).exists(), "later launches find it");
@@ -502,58 +511,34 @@ mod window_tests {
         quit_keeping_the_draft(&dir);
     }
 
-    /// AppKit's ask before quitting from the Dock or at logout, as GPUI's app delegate gets it.
-    #[cfg(target_os = "macos")]
+    /// ⌘Q (and the tray's Quit, a launch handing over): `quit` stops, then GPUI's own quit, which
+    /// follows it, ends at once with no stop of its own.
     #[gpui::test]
-    fn quitting_from_the_dock_or_at_logout_waits_for_the_core_to_stop(cx: &mut TestAppContext) {
-        use std::cell::Cell;
-        use std::rc::Rc;
-
-        use objc2::rc::Retained;
-        use objc2::runtime::{AnyClass, AnyObject};
-        use objc2::{msg_send, sel};
-        use objc2_app_kit::NSApplicationTerminateReply;
-
-        use super::super::quitting::{answer, install, Stopping, ASKS};
-
-        install();
-        let class = AnyClass::get(c"GPUIApplicationDelegate").expect("GPUI's app delegate");
-        // SAFETY: GPUI's delegate, never set on an app: only NSObject's methods and the one added
-        // are called
-        let delegate: Retained<AnyObject> = unsafe { msg_send![class, new] };
-        let answers: bool = unsafe { msg_send![&*delegate, respondsToSelector: sel!(applicationShouldTerminate:)] };
-        assert!(answers);
-        let ask = || -> NSApplicationTerminateReply {
-            unsafe { msg_send![&*delegate, applicationShouldTerminate: std::ptr::null_mut::<AnyObject>()] }
-        };
-        assert_eq!(
-            ask(),
-            NSApplicationTerminateReply::TerminateNow,
-            "before Hush starts nothing runs to stop"
-        );
-
-        let (window, hush, dir) = open("dock", Demo::Chat, cx);
+    fn quit_stops_once_and_gpuis_own_quit_after_it_ends_at_once(cx: &mut TestAppContext) {
+        let (window, hush, dir) = open("cmd-q", Demo::Chat, cx);
         let client = with_core(&dir, &hush, cx);
         cx.simulate_input(window, "half");
-        let (asked, asks) = futures::channel::mpsc::unbounded();
-        // once a process: no other test may set it
-        ASKS.set(asked).unwrap();
-        let replied = Rc::new(Cell::new(false));
-        let seen = replied.clone();
-        cx.update(|cx| answer(asks, move || seen.set(true), cx));
-        assert_eq!(ask(), NSApplicationTerminateReply::TerminateLater);
-        until("AppKit told", cx, |_| replied.get());
-        assert!(
-            cx.update(|cx| cx.global::<Stopping>().0.peek().is_some()),
-            "only once stopped"
-        );
-        // ⌘Q's: `quit` stops first, then GPUI asks from inside a main-queue block, where no reply
-        // could run
         cx.update(super::super::quit);
-        cx.run_until_parked();
-        assert_eq!(ask(), NSApplicationTerminateReply::TerminateNow);
+        until_stopped(cx);
+        let stopped = cx.update(|cx| cx.global::<Stopping>().0.clone());
+        let asked = Instant::now();
+        cx.quit();
+        assert!(asked.elapsed() < Duration::from_secs(1), "no second wait");
+        assert!(
+            cx.update(|cx| cx.global::<Stopping>().0.ptr_eq(&stopped)),
+            "no second stop"
+        );
         drop((hush, client));
         quit_keeping_the_draft(&dir);
+    }
+
+    /// A launch the Hush that has the data took (it brought its window up) quits as `quit` does.
+    #[gpui::test]
+    fn a_launch_handed_over_quits(cx: &mut TestAppContext) {
+        let (_, hush, dir) = open("handed-over", Demo::Chat, cx);
+        hush.update(cx, |app, cx| app.opened(Ok(None), cx));
+        until_stopped(cx);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// SIGTERM, which logging out sends on Linux.
@@ -562,7 +547,7 @@ mod window_tests {
     fn sigterm_quits_as_quit_does(cx: &mut TestAppContext) {
         use async_signal::{Signal, Signals};
 
-        use super::super::quitting::{on_signals, Stopping};
+        use super::super::quitting::on_signals;
 
         let (window, hush, dir) = open("sigterm", Demo::Chat, cx);
         let client = with_core(&dir, &hush, cx);
@@ -572,9 +557,7 @@ mod window_tests {
         // SAFETY: caught from here on (and ignored by the test binary once this test ends:
         // signal-hook keeps its handler)
         assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
-        until("stopped", cx, |cx| {
-            cx.update(|cx| cx.try_global::<Stopping>().is_some_and(|s| s.0.peek().is_some()))
-        });
+        until_stopped(cx);
         drop((hush, client));
         quit_keeping_the_draft(&dir);
     }

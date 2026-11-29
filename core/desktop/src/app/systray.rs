@@ -372,14 +372,14 @@ mod tests {
 mod window_tests {
     use gpui_kit::{gpui, AppContext as _, TestAppContext, VisualTestContext, WindowOptions};
 
+    use super::super::quitting::Stopping;
     use super::super::Hush;
-    use super::{CHAT, OPEN};
+    use super::{CHAT, OPEN, QUIT};
     use crate::demo::ANA;
     use crate::Demo;
 
-    #[gpui::test]
-    fn a_pick_brings_up_the_window_and_its_chat(cx: &mut TestAppContext) {
-        let (window, hush) = cx.update(|cx| {
+    fn chat(cx: &mut TestAppContext) -> (gpui_kit::AnyWindowHandle, gpui_kit::Entity<Hush>) {
+        let opened = cx.update(|cx| {
             gpui_kit::init(cx);
             gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
                 cx.new(|cx| Hush::demo(Demo::Chat, window, cx))
@@ -387,6 +387,12 @@ mod window_tests {
             .expect("the window opens")
         });
         cx.run_until_parked();
+        opened
+    }
+
+    #[gpui::test]
+    fn a_pick_brings_up_the_window_and_its_chat(cx: &mut TestAppContext) {
+        let (window, hush) = chat(cx);
         let pick = |id: String, cx: &mut TestAppContext| {
             VisualTestContext::from_window(window, cx).deactivate_window();
             window
@@ -402,5 +408,17 @@ mod window_tests {
         // gone from the list since the menu was drawn (unlinked, deleted): the window only
         assert_eq!(pick(format!("{CHAT}c:gone"), cx), (true, Some(ana.clone())));
         assert_eq!(pick(OPEN.into(), cx), (true, Some(ana)));
+    }
+
+    #[gpui::test]
+    fn quit_stops_then_quits_as_cmd_q_does(cx: &mut TestAppContext) {
+        let (window, hush) = chat(cx);
+        window
+            .update(cx, |_, window, cx| {
+                hush.update(cx, |app, cx| app.tray_picked(QUIT, window, cx))
+            })
+            .expect("the window is open");
+        cx.run_until_parked();
+        assert!(cx.update(|cx| cx.try_global::<Stopping>().is_some_and(|s| s.0.peek().is_some())));
     }
 }

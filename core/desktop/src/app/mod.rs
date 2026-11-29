@@ -245,7 +245,7 @@ pub fn quit(cx: &mut App) {
     let stopped = quitting::stopping(cx);
     cx.spawn(async move |cx| {
         stopped.await;
-        cx.update(quitting::now);
+        cx.update(|cx| cx.quit());
     })
     .detach();
 }
