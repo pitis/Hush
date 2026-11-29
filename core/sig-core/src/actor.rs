@@ -1698,7 +1698,7 @@ fn spawn_call_router(
                 if calls.is_empty() {
                     continue; // not for this device, or nothing we handle: no audio stack for it
                 }
-                if hold_back_unaccepted_call(&db, listener.as_ref(), &sender_aci, &calls).await {
+                if hold_back_unaccepted_call(&db, listener.as_ref(), &sender_aci, &calls, envelope.sent_at_ms).await {
                     continue;
                 }
                 let Some(engine) = ensure_engine() else {
@@ -1744,6 +1744,7 @@ fn spawn_call_router(
                     sender_aci,
                     sender_device_id: envelope.sender_device,
                     age_secs,
+                    sent_at_ms: envelope.sent_at_ms,
                     sender_identity_key: theirs,
                     receiver_identity_key: ours,
                     calls,
@@ -1808,9 +1809,13 @@ fn spawn_call_router(
                             }
                         });
                     }
-                    CallOutput::ChatEvent { peer_aci, kind, value } => {
+                    CallOutput::ChatEvent {
+                        peer_aci,
+                        kind,
+                        value,
+                        at,
+                    } => {
                         let conversation_id = format!("c:{peer_aci}");
-                        let at = chrono::Utc::now().timestamp_millis();
                         match db.add_chat_event(&conversation_id, at, kind, &peer_aci, value).await {
                             Ok(()) => {
                                 listener.on_event(CoreEvent::ChatEventAdded { conversation_id, kind });
@@ -2378,6 +2383,7 @@ async fn handle(
                 let _ = queues.calls.send(crate::calls::IncomingEnvelope {
                     sender: content.metadata.sender,
                     sender_device: content.metadata.sender_device.into(),
+                    sent_at_ms: content.metadata.client_timestamp.timestamp_millis(),
                     server_timestamp_ms: content.metadata.server_timestamp.timestamp_millis(),
                     message: cm.clone(),
                 });
@@ -2502,7 +2508,8 @@ struct Outcome {
 /// As on Signal, a call from a chat we haven't accepted (a message request, a stranger with no
 /// chat yet, or a blocked chat) doesn't ring: none of its messages reach the call engine, so no
 /// connection is set up and the caller can't learn our IP. Its offer (not a blocked chat's) is
-/// recorded as a missed call and lists the chat: a stranger's first contact may be this call.
+/// recorded as a missed call at `at`, when it was sent, and lists the chat then: a stranger's first
+/// contact may be this call.
 /// Nothing is answered: the caller hears no answer, as receipts to requests wait too. True if it
 /// was held back, which it also is when the check fails.
 async fn hold_back_unaccepted_call(
@@ -2510,6 +2517,7 @@ async fn hold_back_unaccepted_call(
     l: &dyn EventListener,
     sender_aci: &str,
     calls: &[crate::calls::wire::IncomingCall],
+    at: i64,
 ) -> bool {
     let id = format!("c:{sender_aci}");
     let held = async {
@@ -2522,7 +2530,6 @@ async fn hold_back_unaccepted_call(
             .any(|c| matches!(c.message, ringrtc::core::signaling::Message::Offer(_)));
         // a blocked sender's (past a failed `drop_blocked` lookup) leaves nothing, as it should
         if offer && !db.is_blocked(&id).await? {
-            let at = chrono::Utc::now().timestamp_millis();
             db.add_chat_event(&id, at, ChatEventKind::MissedCall, sender_aci, None)
                 .await?;
             db.list_chat(&id, at).await?;
@@ -3497,7 +3504,7 @@ mod tests {
         let ice = || call(Message::Ice(Ice { candidates: vec![] }));
         let held = |sender: &'static str, calls: Vec<IncomingCall>| {
             let (db, sink) = (&db, &sink);
-            async move { super::hold_back_unaccepted_call(db, sink, sender, &calls).await }
+            async move { super::hold_back_unaccepted_call(db, sink, sender, &calls, 1_000).await }
         };
         let chat = format!("c:{STRANGER}");
         let missed = || {
@@ -3538,6 +3545,44 @@ mod tests {
         );
     }
 
+    /// A held-back call that reached us late is missed when it was made, and its request is
+    /// listed then: below a chat that was active since, not on top as if it were new.
+    #[tokio::test]
+    async fn a_held_back_call_is_missed_when_it_was_made() {
+        use crate::calls::wire::IncomingCall;
+        use crate::projection::ChatEventKind;
+        use ringrtc::common::{CallId, CallMediaType};
+        use ringrtc::core::signaling::{Message, Offer};
+        const STRANGER: &str = "22222222-2222-2222-2222-222222222222";
+        let bob = "c:33333333-3333-3333-3333-333333333333";
+        let db = ProjectionDb::open("sqlite::memory:", None).await.unwrap();
+        phone_state_known(&db).await;
+        let now = chrono::Utc::now().timestamp_millis();
+        db.set_phone_contact(bob, true).await.unwrap();
+        db.list_chat(bob, now - 3_600_000).await.unwrap();
+        let offered = now - 86_400_000;
+        let offer = IncomingCall {
+            call_id: CallId::new(7),
+            message: Message::Offer(Offer::new(CallMediaType::Audio, vec![]).unwrap()),
+        };
+        let sink = Sink(Default::default());
+        assert!(super::hold_back_unaccepted_call(&db, &sink, STRANGER, &[offer], offered).await);
+        let chat = format!("c:{STRANGER}");
+        let events = db.chat_events(&chat, 0).await.unwrap();
+        assert_eq!(
+            events.iter().map(|e| (e.kind, e.at)).collect::<Vec<_>>(),
+            [(ChatEventKind::MissedCall, offered)]
+        );
+        let listed: Vec<_> = db
+            .conversations()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|c| (c.id, c.last_message_at))
+            .collect();
+        assert_eq!(listed, [(bob.to_owned(), now - 3_600_000), (chat, offered)]);
+    }
+
     /// A call that can't be checked is held back too (ringing by mistake gives our IP away), and
     /// says why once.
     #[tokio::test]
@@ -3552,7 +3597,9 @@ mod tests {
             call_id: CallId::new(7),
             message: Message::Offer(Offer::new(CallMediaType::Audio, vec![]).unwrap()),
         };
-        assert!(super::hold_back_unaccepted_call(&db, &sink, "22222222-2222-2222-2222-222222222222", &[offer]).await);
+        assert!(
+            super::hold_back_unaccepted_call(&db, &sink, "22222222-2222-2222-2222-222222222222", &[offer], 1_000).await
+        );
         let events = sink.0.lock().unwrap();
         assert!(matches!(&events[..], [CoreEvent::Error { .. }]), "{events:?}");
     }

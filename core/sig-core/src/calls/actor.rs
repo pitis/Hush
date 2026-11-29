@@ -37,6 +37,8 @@ pub(crate) enum CallCommand {
         sender_aci: String,
         sender_device_id: u32,
         age_secs: u64,
+        /// When the envelope was sent (`IncomingEnvelope::sent_at_ms`).
+        sent_at_ms: i64,
         sender_identity_key: Vec<u8>,
         receiver_identity_key: Vec<u8>,
         calls: Vec<wire::IncomingCall>,
@@ -70,11 +72,12 @@ pub(crate) enum CallOutput {
     },
     /// Fetch relays and answer with `CallCommand::Relays` for this call.
     NeedRelays { call_id_u64: u64 },
-    /// Write a chat event into the peer's conversation.
+    /// Write a chat event into the peer's conversation, at `at` (ms).
     ChatEvent {
         peer_aci: String,
         kind: ChatEventKind,
         value: Option<i64>,
+        at: i64,
     },
 }
 
@@ -103,6 +106,8 @@ struct Shared {
     ringing: bool,
     /// The user accepted before that: taken as soon as it rings.
     accept_pending: bool,
+    /// When each offer handed to RingRTC was sent, by call id, until RingRTC's first state for it.
+    offers: std::collections::HashMap<u64, i64>,
 }
 
 /// A panic in one callback must not take the whole engine down with a poisoned lock.
@@ -204,6 +209,7 @@ fn run(
                 sender_aci,
                 sender_device_id,
                 age_secs,
+                sent_at_ms,
                 sender_identity_key,
                 receiver_identity_key,
                 calls,
@@ -211,18 +217,21 @@ fn run(
                 for incoming in calls {
                     let call_id = incoming.call_id;
                     match incoming.message {
-                        signaling::Message::Offer(offer) => engine.call_manager.received_offer(
-                            sender_aci.clone(),
-                            call_id,
-                            signaling::ReceivedOffer {
-                                offer,
-                                age: std::time::Duration::from_secs(age_secs),
-                                sender_device_id,
-                                receiver_device_id: our_device_id,
-                                sender_identity_key: sender_identity_key.clone(),
-                                receiver_identity_key: receiver_identity_key.clone(),
-                            },
-                        ),
+                        signaling::Message::Offer(offer) => {
+                            lock(&shared).offers.insert(call_id.as_u64(), sent_at_ms);
+                            engine.call_manager.received_offer(
+                                sender_aci.clone(),
+                                call_id,
+                                signaling::ReceivedOffer {
+                                    offer,
+                                    age: std::time::Duration::from_secs(age_secs),
+                                    sender_device_id,
+                                    receiver_device_id: our_device_id,
+                                    sender_identity_key: sender_identity_key.clone(),
+                                    receiver_identity_key: receiver_identity_key.clone(),
+                                },
+                            )
+                        }
                         signaling::Message::Answer(answer) => engine.call_manager.received_answer(
                             sender_aci.clone(),
                             call_id,
@@ -401,13 +410,15 @@ impl Bridge {
             other => tracing::info!(call = %call_id, state = %other, "call state"),
         }
         let mut shared = lock(&self.shared);
+        let offered_at = shared.offers.remove(&call_id.as_u64());
         // an offer that couldn't start a call (expired while we were away, or we were busy)
-        // still was a call we missed; it needs no active call to be recorded
+        // still was a call we missed, made when it was sent; it needs no active call to be recorded
         if let CallState::Rejected(_) = state {
             let _ = self.out_tx.send(CallOutput::ChatEvent {
                 peer_aci: remote_peer_id.to_owned(),
                 kind: ChatEventKind::MissedCall,
                 value: None,
+                at: offered_at.unwrap_or(now),
             });
             return;
         }
@@ -422,6 +433,8 @@ impl Bridge {
                 starting: false,
                 ringing: false,
                 accept_pending: false,
+                // others may be on their way to RingRTC still
+                offers: std::mem::take(&mut shared.offers),
             };
         }
         let Some(active) = shared.active.clone() else {
@@ -462,10 +475,14 @@ impl Bridge {
                 peer_aci: remote_peer_id.to_owned(),
                 kind,
                 value,
+                at: now,
             });
         }
         if mapped.call_over {
-            *shared = Shared::default();
+            *shared = Shared {
+                offers: std::mem::take(&mut shared.offers),
+                ..Shared::default()
+            };
         }
         drop(shared);
         if let Some((phase, reason)) = mapped.phase {
@@ -705,26 +722,73 @@ mod tests {
     }
 
     /// Offers that sat in the queue while we were away arrive expired: no call starts, but the
-    /// chat still shows the missed call.
+    /// chat still shows the missed call, when it was made rather than when it reached us.
     #[test]
     fn an_expired_offer_is_a_missed_call() {
         let mut h = harness();
+        const OFFERED: i64 = 1_000;
+        h.bridge.shared.lock().unwrap().offers.insert(5, OFFERED); // what the thread does for an offer
         h.bridge.state_changed(
             BOB,
             CallId::new(5),
             CallState::Rejected(RejectReason::ReceivedOfferExpired {
-                age: std::time::Duration::from_secs(120),
+                age: std::time::Duration::from_secs(86_400),
             }),
-            1_000,
+            OFFERED + 86_400_000,
         );
         match h.out_rx.try_recv() {
-            Ok(CallOutput::ChatEvent { peer_aci, kind, value }) => {
-                assert_eq!((peer_aci.as_str(), kind, value), (BOB, ChatEventKind::MissedCall, None));
+            Ok(CallOutput::ChatEvent {
+                peer_aci,
+                kind,
+                value,
+                at,
+            }) => {
+                assert_eq!(
+                    (peer_aci.as_str(), kind, value, at),
+                    (BOB, ChatEventKind::MissedCall, None, OFFERED)
+                );
             }
             other => panic!("expected a missed-call event, got {}", other.is_ok()),
         }
         assert!(h.bridge.shared.lock().unwrap().active.is_none());
+        assert!(h.bridge.shared.lock().unwrap().offers.is_empty(), "its time is let go");
         assert!(phases(&h).is_empty(), "nothing to show");
+    }
+
+    /// Through the engine: an offer delivered a day late is missed when it was sent.
+    #[test]
+    fn an_offer_delivered_late_is_missed_when_it_was_sent() {
+        use ringrtc::core::signaling::{Message, Offer};
+        const OFFERED: i64 = 1_000;
+        let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel();
+        let tx = spawn(1, Arc::new(Quiet), out_tx);
+        tx.send(CallCommand::Incoming {
+            sender_aci: BOB.into(),
+            sender_device_id: 1,
+            age_secs: 86_400,
+            sent_at_ms: OFFERED,
+            sender_identity_key: vec![],
+            receiver_identity_key: vec![],
+            calls: vec![wire::IncomingCall {
+                call_id: CallId::new(5),
+                message: Message::Offer(Offer::new(CallMediaType::Audio, vec![]).unwrap()),
+            }],
+        })
+        .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            match out_rx.try_recv() {
+                Ok(CallOutput::ChatEvent { peer_aci, kind, at, .. }) => {
+                    assert_eq!((peer_aci.as_str(), kind, at), (BOB, ChatEventKind::MissedCall, OFFERED));
+                    return;
+                }
+                Ok(_) => {}
+                Err(_) => {
+                    assert!(std::time::Instant::now() < deadline, "no missed call in 5s");
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            }
+        }
     }
 
     #[test]
@@ -733,6 +797,7 @@ mod tests {
         h.bridge
             .state_changed(ALICE, CallId::new(7), CallState::Incoming(CallMediaType::Audio), 1_000);
         let _ = h.out_rx.try_recv();
+        h.bridge.shared.lock().unwrap().offers.insert(8, 1_900);
         h.bridge.state_changed(
             BOB,
             CallId::new(8),
@@ -740,13 +805,41 @@ mod tests {
             2_000,
         );
         match h.out_rx.try_recv() {
-            Ok(CallOutput::ChatEvent { peer_aci, kind, .. }) => {
-                assert_eq!((peer_aci.as_str(), kind), (BOB, ChatEventKind::MissedCall));
+            Ok(CallOutput::ChatEvent { peer_aci, kind, at, .. }) => {
+                assert_eq!((peer_aci.as_str(), kind, at), (BOB, ChatEventKind::MissedCall, 1_900));
             }
             _ => panic!("expected bob's missed call"),
         }
         assert_eq!(h.bridge.shared.lock().unwrap().active.as_ref().unwrap().call_id_u64, 7);
         assert_eq!(phases(&h).len(), 1, "no phase change for the active call");
+    }
+
+    /// Offers reach RingRTC in a batch (a queue drained on reconnect): one keeps its time while
+    /// another call comes and goes. A call that rang is recorded when it ends.
+    #[test]
+    fn an_offer_keeps_its_time_while_another_call_comes_and_goes() {
+        let mut h = harness();
+        h.bridge.shared.lock().unwrap().offers.extend([(7, 900), (8, 950)]);
+        h.bridge
+            .state_changed(ALICE, CallId::new(7), CallState::Incoming(CallMediaType::Audio), 1_000);
+        h.bridge
+            .state_changed(ALICE, CallId::new(7), ended(CallEndReason::RemoteHangup), 2_000);
+        h.bridge.state_changed(
+            BOB,
+            CallId::new(8),
+            CallState::Rejected(RejectReason::ReceivedOfferExpired {
+                age: std::time::Duration::from_secs(120),
+            }),
+            3_000,
+        );
+        let mut missed = vec![];
+        while let Ok(output) = h.out_rx.try_recv() {
+            if let CallOutput::ChatEvent { peer_aci, at, .. } = output {
+                missed.push((peer_aci, at));
+            }
+        }
+        assert_eq!(missed, [(ALICE.to_owned(), 2_000), (BOB.to_owned(), 950)]);
+        assert!(h.bridge.shared.lock().unwrap().offers.is_empty());
     }
 
     /// An accept given before RingRTC can take it is replayed the moment the call rings.

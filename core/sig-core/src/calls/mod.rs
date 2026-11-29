@@ -27,6 +27,8 @@ pub enum CallEnd {
 pub(crate) struct IncomingEnvelope {
     pub sender: ServiceId,
     pub sender_device: u32,
+    /// When it was sent, on the sender's clock, as a message's time is.
+    pub sent_at_ms: i64,
     pub server_timestamp_ms: i64,
     pub message: presage::proto::CallMessage,
 }
