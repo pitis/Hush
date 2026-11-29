@@ -18,7 +18,9 @@ use crate::style::Palette;
 
 actions!(hush, [ToggleSidebar]);
 
-/// The Mac app's split view: the sidebar drags between these widths (`ContentView.swift`).
+/// The Mac app's split view: the sidebar starts at its ideal width and drags between the others
+/// (`ContentView.swift`).
+const IDEAL: f32 = 340.;
 const NARROWEST: f32 = 300.;
 pub(super) const WIDEST: f32 = 460.;
 /// Its space from the window's edges: macOS 26's sidebar floats inside the window.
@@ -68,14 +70,14 @@ pub(super) struct Sidebar {
 impl Default for Sidebar {
     fn default() -> Self {
         Self {
-            width: 320.,
+            width: IDEAL,
             hidden: false,
         }
     }
 }
 
 impl Sidebar {
-    /// "320", or "320 hidden"; one not kept, or not read, is the default.
+    /// "380", or "380 hidden"; one not kept, or not read, is the default.
     pub(super) fn read(folder: &Path) -> Self {
         let Some(kept) = read(folder, SIDEBAR_FILE) else {
             return Self::default();
@@ -365,12 +367,12 @@ mod window_tests {
     fn the_sidebar_drags_between_the_mac_apps_widths(cx: &mut TestAppContext) {
         let (mut cx, hush) = open(Demo::Chat, cx);
         let width = |cx: &mut VisualTestContext| cx.debug_bounds("sidebar").expect("drawn").size.width;
-        assert_eq!(width(&mut cx), px(320.));
+        assert_eq!(width(&mut cx), px(340.), "the Mac app's ideal at first");
         // its edge, between it and the chat
-        let edge = point(px(8. + 320.), px(300.));
+        let edge = point(px(8. + 340.), px(300.));
         cx.simulate_mouse_down(edge, MouseButton::Left, Modifiers::none());
         // the drag starts once the pointer has gone a few pixels
-        cx.simulate_mouse_move(point(px(340.), px(300.)), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(point(px(360.), px(300.)), MouseButton::Left, Modifiers::none());
         for (x, drawn) in [(600., 460.), (100., 300.), (408., 400.)] {
             cx.simulate_mouse_move(point(px(x), px(300.)), MouseButton::Left, Modifiers::none());
             assert_eq!(width(&mut cx), px(drawn), "dragged to {x}");
@@ -490,7 +492,7 @@ mod window_tests {
         cx.run_until_parked();
         assert_eq!(
             std::fs::read_to_string(folder.join(SIDEBAR_FILE)).unwrap(),
-            "320 hidden"
+            "340 hidden"
         );
 
         // the next launch opens it there: on its display, while that's connected
