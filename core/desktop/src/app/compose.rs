@@ -774,7 +774,11 @@ mod tests {
 /// GPUI's test support, which `snapshot` turns on: `cargo test -p hush-desktop --features snapshot`.
 #[cfg(all(test, feature = "snapshot"))]
 mod window_tests {
-    use gpui_kit::{gpui, AnyWindowHandle, AppContext as _, Entity, TestAppContext, WindowOptions};
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use std::time::Duration;
+
+    use gpui_kit::{gpui, AnyWindowHandle, AppContext as _, Entity, TestAppContext, VisualTestContext, WindowOptions};
     use sig_core::projection::{BodyRange, Message, TextStyle};
 
     use super::super::Hush;
@@ -928,5 +932,42 @@ mod window_tests {
         cx.simulate_keystrokes(window, "secondary-b secondary-b");
         cx.simulate_input(window, "y");
         assert_eq!(sent(&hush, cx), ("y".into(), vec![]), "twice: off again");
+    }
+
+    #[gpui::test]
+    fn the_caret_blinks_only_while_the_window_is_in_front(cx: &mut TestAppContext) {
+        let (window, hush) = open(Demo::Chat, cx);
+        let mut cx = VisualTestContext::from_window(window, cx);
+        let composer = hush.read_with(&cx, |app, _| app.composer.clone());
+        let notified = Rc::new(Cell::new(0));
+        let _counting = cx.update(|_, cx| {
+            let notified = notified.clone();
+            cx.observe(&composer, move |_, _| notified.set(notified.get() + 1))
+        });
+        // the composer's notifies over 3 s: 6 blinks at gpui-base's 500 ms
+        let notifies = |cx: &mut VisualTestContext| {
+            let before = notified.get();
+            cx.executor().advance_clock(Duration::from_secs(3));
+            cx.run_until_parked();
+            notified.get() - before
+        };
+        // GPUI's test windows start behind: the composer got the keys there, as with a chat opened
+        // from the tray when the system won't bring the window up
+        assert!(!cx.update(|window, _| window.is_window_active()));
+        assert_eq!(notifies(&mut cx), 0, "given the keys behind, it doesn't blink");
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        assert!(notifies(&mut cx) >= 5, "in front, it blinks");
+        // (test windows draw a frame here, which stopped it before too; a minimised one draws none)
+        cx.deactivate_window();
+        cx.run_until_parked();
+        assert_eq!(notifies(&mut cx), 0, "behind another app, nothing redraws for it");
+        // the keys given again behind (they're still there, so no focus event): it stays still
+        cx.update(|window, cx| composer.update(cx, |c, cx| c.focus(window, cx)));
+        cx.run_until_parked();
+        assert_eq!(notifies(&mut cx), 0, "given the keys behind again, it doesn't blink");
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        assert!(notifies(&mut cx) >= 5, "in front again, it blinks again");
     }
 }
