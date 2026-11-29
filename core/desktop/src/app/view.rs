@@ -1336,8 +1336,10 @@ impl Render for Hush {
             Screen::Chats => h_flex()
                 .size_full()
                 .items_stretch()
+                // from the chats' own left edge: a window with client-side decorations has its
+                // frame (shadow and border) before it
                 .on_drag_move(cx.listener(|this, e: &DragMoveEvent<SidebarEdge>, _, cx| {
-                    this.resize_sidebar(e.event.position.x, cx)
+                    this.resize_sidebar(e.event.position.x - e.bounds.left(), cx)
                 }))
                 .when(!self.layout.sidebar.hidden, |row| {
                     row.child(self.render_sidebar(p, cx)).child(layout::sidebar_edge())

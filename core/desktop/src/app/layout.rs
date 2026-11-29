@@ -221,7 +221,7 @@ impl Hush {
         self.layout.sidebar.hidden
     }
 
-    /// Its edge dragged to `x` in the window.
+    /// Its edge dragged to `x` from the chats' left edge.
     pub(super) fn resize_sidebar(&mut self, x: Pixels, cx: &mut Context<Self>) {
         let width = (x.as_f32() - INSET).clamp(NARROWEST, WIDEST);
         if width != self.layout.sidebar.width {
@@ -436,9 +436,10 @@ mod tests {
 mod window_tests {
     use std::time::Duration;
 
+    use gpui_kit::prelude::*;
     use gpui_kit::{
-        gpui, point, px, size, Action, AppContext as _, Bounds, Modifiers, MouseButton, OwnedMenuItem, TestAppContext,
-        VisualTestContext, WindowBounds, WindowOptions,
+        div, gpui, point, px, size, Action, AppContext as _, Bounds, Context, Modifiers, MouseButton, OwnedMenuItem,
+        TestAppContext, VisualTestContext, Window, WindowBounds, WindowOptions,
     };
 
     use super::super::{DialogKind, Home, Hush};
@@ -498,6 +499,47 @@ mod window_tests {
         }
         cx.simulate_mouse_up(point(px(408.), px(300.)), MouseButton::Left, Modifiers::none());
         assert_eq!(hush.read_with(&cx, |app, _| app.layout.sidebar.width), 400.);
+    }
+
+    /// Hush inset as by gpui-component's frame (its shadow and border) around a window with
+    /// client-side decorations, which the test's window doesn't have.
+    struct Framed(gpui_kit::Entity<Hush>);
+
+    impl Render for Framed {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().p(px(21.)).child(self.0.clone())
+        }
+    }
+
+    #[gpui::test]
+    fn the_sidebar_edge_stays_under_the_pointer_inside_the_windows_frame(cx: &mut TestAppContext) {
+        let (window, hush) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            let mut hush = None;
+            let (window, _) = gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                let app = cx.new(|cx| Hush::demo(Demo::Chat, window, cx));
+                hush = Some(app.clone());
+                cx.new(|_| Framed(app))
+            })
+            .expect("the window opens");
+            (window, hush.expect("built"))
+        });
+        let mut cx = VisualTestContext::from_window(window, cx);
+        cx.run_until_parked();
+        with_title_bar(&hush, &mut cx);
+        let sidebar = cx.debug_bounds("sidebar").expect("drawn");
+        let y = sidebar.center().y;
+        cx.simulate_mouse_down(point(sidebar.right(), y), MouseButton::Left, Modifiers::none());
+        // the drag starts once the pointer has gone a few pixels
+        cx.simulate_mouse_move(
+            point(sidebar.right() + px(20.), y),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        let to = sidebar.left() + px(400.);
+        cx.simulate_mouse_move(point(to, y), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(point(to, y), MouseButton::Left, Modifiers::none());
+        assert_eq!(cx.debug_bounds("sidebar").expect("drawn").right(), to);
     }
 
     #[gpui::test]
