@@ -664,6 +664,7 @@ mod tests {
 mod window_tests {
     use gpui_kit::WindowOptions;
     use gpui_kit::{gpui, AnyWindowHandle, App, AppContext as _, Entity, FocusHandle, Focusable as _, TestAppContext};
+    use gpui_kit::{point, px, Modifiers, VisualTestContext};
 
     use super::super::{Hush, PAGE};
     use super::{keys, Search, SearchInChat};
@@ -759,6 +760,25 @@ mod window_tests {
         cx.simulate_keystrokes(window, "escape");
         assert_eq!(scope(&hush, cx), None);
         assert!(focused(window, &hush, |app, cx| app.composer.focus_handle(cx), cx));
+    }
+
+    #[gpui::test]
+    fn the_fields_x_clears_it_as_emptying_it_by_hand_does(cx: &mut TestAppContext) {
+        let (window, hush) = open(Demo::Chat, cx);
+        cx.simulate_keystrokes(window, "secondary-shift-f");
+        cx.simulate_input(window, "pot");
+        let mut vcx = VisualTestContext::from_window(window, cx);
+        let field = vcx.debug_bounds("search-field").expect("the field is drawn");
+        // the ✕ is last, past the field's 8pt and the input's 10pt of padding
+        let x = point(field.right() - px(24.), field.center().y);
+        vcx.simulate_click(x, Modifiers::none());
+        assert_eq!(hush.read_with(cx, |app, _| app.query.clone()), "");
+        assert_eq!(hush.read_with(cx, |app, cx| app.search.read(cx).value()), "");
+        // the chat search stays while the field has the keys, then ends as an emptied field's does
+        assert_eq!(scope(&hush, cx).as_deref(), Some("g:01"));
+        assert!(focused(window, &hush, search, cx));
+        cx.simulate_keystrokes(window, "escape");
+        assert_eq!(scope(&hush, cx), None);
     }
 
     #[gpui::test]
