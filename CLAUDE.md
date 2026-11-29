@@ -79,14 +79,21 @@ answer, never for mechanics.
 - presage's `Manager`/store are `!Send`: call them only from one dedicated thread (the core's actor, Task 5).
 - Never log message content; ids and errors only.
 - On macOS the app ships as `Hush.app` (`make bundle`, `scripts/bundle.sh`), signed with the
-  owner's Apple Development identity (team `95KQ82C586`) when it is in the keychain, else ad-hoc:
-  the keychain trusts rebuilds only under a stable signature. Its bundle id is the removed Mac
-  app's, `dev.pitis.hush`: `make install` replaces that app's /Applications/Hush.app, and macOS's
-  notification permission for it carries over.
+  owner's Apple Development identity (team `95KQ82C586`) when it is in the keychain: the keychain
+  then trusts every rebuild with the key. Else ad-hoc, which it trusts for one build only (a prompt
+  per build). Its bundle id is the removed Mac app's, `dev.pitis.hush`: `make install` replaces that
+  app's /Applications/Hush.app, and macOS's notification permission for it carries over.
 - No "Signal" name or logo in the app.
 - The desktop app (`core/desktop`) uses GPUI through `gpui-kit`, which follows the latest stable
-  Rust: the toolchain is pinned in `core/rust-toolchain.toml`; bump it with gpui-kit. It keeps its
-  own data folder ("Hush Desktop") and keychain entry, never the Mac app's.
+  Rust: the toolchain is pinned in `core/rust-toolchain.toml`; bump it with gpui-kit. Its data
+  folder ("Hush") and key (`dev.pitis.hush`/`db-key`) are the same on every system, and on macOS
+  the former Swift app's own, opened as they are: renaming either orphans the data
+  (`core/desktop/src/app/home.rs`, `core/desktop/src/key.rs`).
+- `HUSH_DATA_DIR` points the app at another folder, its key in a file there (`dev-key`), never
+  the keychain: for development and testing only, the key sits next to the data. Agents and
+  scripts that launch the app set it to a throwaway folder: never run the app against the owner's
+  data. `make perf` is the exception: it measures the owner's linked data, and only the owner runs
+  it.
 
 ## Commands
 

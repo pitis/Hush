@@ -1971,8 +1971,8 @@ mod tests {
             Some("\"https://maps.example/@44.4,26.1,15z?q=a=b\"")
         );
         assert_eq!(
-            arg(r"C:\Users\me\Hush Desktop\open\ab\Menu, final=2.pdf").as_deref(),
-            Some(r#""C:\Users\me\Hush Desktop\open\ab\Menu, final=2.pdf""#)
+            arg(r"C:\Users\me\AppData\Local\Hush\open\ab\Menu, final=2.pdf").as_deref(),
+            Some(r#""C:\Users\me\AppData\Local\Hush\open\ab\Menu, final=2.pdf""#)
         );
         assert_eq!(arg("a\"b"), None, "a quote would end it early");
         assert_eq!(

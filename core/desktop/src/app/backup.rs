@@ -411,11 +411,11 @@ mod window_tests {
     const REFUSED: &str = "not opened again in a test";
     const RESTORED: &str = "Your backup is restored. Link this computer to your phone to finish.";
 
-    fn refused() -> Result<String, String> {
+    fn refused(_: &Path) -> Result<String, String> {
         Err(REFUSED.into())
     }
 
-    fn keep_key() -> Result<(), String> {
+    fn keep_key(_: &Path) -> Result<(), String> {
         panic!("a restore keeps the key")
     }
 

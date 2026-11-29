@@ -1,5 +1,5 @@
-//! The Mac app's look (`DESIGN.md`): macOS's own neutrals for the chrome, colour only in the
-//! content. Sizes are the Mac app's points.
+//! Hush's colours (`DESIGN.md`, Colors): macOS's own neutrals for the chrome on every system,
+//! colour only in the content.
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{rgb, rgba, App, Hsla};
@@ -12,7 +12,8 @@ pub struct Palette {
     pub separator: Hsla,
     pub text: Hsla,
     pub secondary: Hsla,
-    /// The system accent: selection, unread badges, the send button.
+    /// The accent (macOS's default blue, not the system's): selection, unread badges, the send
+    /// button.
     pub accent: Hsla,
     pub on_accent: Hsla,
     pub bubble_out: Hsla,
