@@ -200,7 +200,8 @@ pub struct Handles {
 
 /// Makes `data_dir` if needed and takes its lock, before anything else in it changes (`AlreadyOpen`
 /// if another core has it), then makes it ours alone. Two cores on one presage store would fight
-/// over the websocket and corrupt sessions. Hand the lock to `spawn`.
+/// over the websocket and corrupt sessions. Hand the lock to `spawn`, or hold it while changing
+/// the folder with no core running.
 pub fn lock(data_dir: &Path) -> Result<File, CoreError> {
     std::fs::create_dir_all(data_dir).map_err(|e| CoreError::Storage {
         message: format!("can't make the data folder: {e}"),
@@ -241,7 +242,8 @@ fn lock_failed(e: std::fs::TryLockError) -> CoreError {
 
 /// Starts the core thread, opens both databases and waits until they are ready. `linked` is kept
 /// up to date by the thread, which holds `lock` (from `lock(&data_dir)`) as long as it runs and
-/// hands it back when joined: whoever changes the folder after the core keeps it locked.
+/// hands it back when joined (unless it panicked), so whoever changes the folder after the core
+/// can keep it locked.
 pub fn spawn(
     lock: File,
     data_dir: PathBuf,

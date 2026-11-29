@@ -53,10 +53,10 @@ pub struct Client {
     /// The block and request jobs queued, by name (tests can't see the core's commands).
     #[cfg(test)]
     sent_jobs: Mutex<Vec<String>>,
-    /// Runs once the core thread is joined, before the folder changes (a test opens a second
-    /// core there).
+    /// Runs as a restore, unlink or relink starts changing the folder after the core, and as it
+    /// ends (a test tries a second core there).
     #[cfg(test)]
-    after_join: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    folder_hook: Mutex<Option<Box<dyn Fn() + Send>>>,
 }
 
 impl Drop for Client {
@@ -569,18 +569,26 @@ impl Client {
     }
 
     /// `join_core`, keeping the lock: no other Hush opens the data while the caller changes the
-    /// folder, until the caller drops it (before the app opens a new `Client`).
+    /// folder. The caller drops it before it returns: the app opens a new `Client` next, which
+    /// the lock would refuse.
     async fn join_core_locked(&self, why: &str) -> Result<std::fs::File, CoreError> {
         let lock = match self.join_core(why).await {
             Some(lock) => lock,
-            // released with the thread: taken again, unless another core has it by now
-            None => actor::lock(&self.data_dir)?,
+            // none handed back (a panic dropped it, or another call such as `stop` joined the
+            // thread): taken again; `AlreadyOpen` while it's still held, here or by another Hush
+            None => actor::lock(&self.data_dir)
+                .inspect_err(|e| tracing::error!(why, error = %e, "the data folder's lock couldn't be taken back"))?,
         };
         #[cfg(test)]
-        if let Some(hook) = self.after_join.lock().ok().and_then(|mut h| h.take()) {
+        self.run_folder_hook();
+        Ok(lock)
+    }
+
+    #[cfg(test)]
+    fn run_folder_hook(&self) {
+        if let Some(hook) = self.folder_hook.lock().unwrap().as_ref() {
             hook();
         }
-        Ok(lock)
     }
 
     /// Removes presage's store (the core stopped): this Mac links as a new device.
@@ -594,9 +602,9 @@ impl Client {
         remove(&self.data_dir.join("history.tmp"), false).map_err(&removing)
     }
 
-    /// Stops the core and drops presage's store if still unlinked (true; its lock is in `lock`
-    /// then, for the caller to hold while it changes the folder); false: it was linked
-    /// meanwhile, and runs on.
+    /// Stops the core and drops presage's store if still unlinked (true); false: it was linked
+    /// meanwhile, and runs on. Once the core is joined its lock is in `lock`, even if an error
+    /// follows: the caller holds it until it's done with the folder.
     async fn stop_unlinked(&self, lock: &mut Option<std::fs::File>) -> Result<bool, CoreError> {
         let (done, stopped) = tokio::sync::oneshot::channel();
         self.send(Command::StopUnlinked { done })?;
@@ -674,7 +682,7 @@ impl Client {
             #[cfg(test)]
             sent_jobs: Default::default(),
             #[cfg(test)]
-            after_join: Default::default(),
+            folder_hook: Default::default(),
         }))
     }
 
@@ -1128,6 +1136,8 @@ impl Client {
                 _ => {}
             }
         }
+        #[cfg(test)]
+        self.run_folder_hook();
         Ok(())
     }
 
@@ -1161,7 +1171,10 @@ impl Client {
         // a stale import (its key belongs to the old link) must not resume against the new one
         self.db.clear_history_state().await?;
         self.db.close().await;
-        self.drop_presage()
+        self.drop_presage()?;
+        #[cfg(test)]
+        self.run_folder_hook();
+        Ok(())
     }
 
     /// Stops the core as the app quits, within `STOP_WITHIN`: what the open connection has read
@@ -1252,11 +1265,14 @@ impl Client {
         .await;
         if let Err(e) = &restored {
             tracing::error!(error = %e, "restoring a backup failed");
-            // only a backup that is in place but not yet swapped in (READY) is kept
-            if !work.join(READY).exists() {
+            // only a backup that is in place but not yet swapped in (READY) is kept; and none
+            // once the lock went to another core (`AlreadyOpen`): the folder is that one's
+            if !matches!(e, CoreError::AlreadyOpen) && !work.join(READY).exists() {
                 let _ = std::fs::remove_dir_all(&work);
             }
         }
+        #[cfg(test)]
+        self.run_folder_hook();
         restored
     }
 
@@ -2594,9 +2610,9 @@ mod tests {
         }
     }
 
-    /// A second Hush is refused the data (`AlreadyOpen`) until a restore, an unlink or a relink is
-    /// done with it, also once the core thread has ended and the folder still changes; then the
-    /// data is free, while the app still holds the old handle.
+    /// A second Hush is refused the data (`AlreadyOpen`) while a restore, an unlink or a relink
+    /// changes it, even after the core thread has ended: as the folder work starts and as it ends.
+    /// Then the data is free, while the app still holds the old handle.
     #[test]
     fn the_data_stays_locked_until_a_restore_unlink_or_relink_is_done() {
         let rt = tokio::runtime::Builder::new_multi_thread()
@@ -2611,13 +2627,15 @@ mod tests {
             let backup = dir.0.join("backup.hushbackup").to_string_lossy().into_owned();
             rt.block_on(client.back_up(backup.clone(), "correct horse".into()))
                 .unwrap();
-            let second = Arc::new(Mutex::new(None));
-            *client.after_join.lock().unwrap() = Some(Box::new({
-                let (second, path, sink) = (second.clone(), path.clone(), sink.clone());
+            let seen = Arc::new(Mutex::new(vec![]));
+            *client.folder_hook.lock().unwrap() = Some(Box::new({
+                let (seen, path, sink) = (seen.clone(), path.clone(), sink.clone());
                 move || {
-                    // on a thread of its own: an open waits for its core, which a runtime's can't
+                    let (path, sink) = (path.clone(), sink.clone());
+                    // on a thread of its own: `open` blocks until its core is ready, which tokio
+                    // forbids on a runtime's thread
                     let open = std::thread::spawn(move || Client::open(path, "ab".repeat(32), sink).map(drop));
-                    *second.lock().unwrap() = Some(open.join().unwrap());
+                    seen.lock().unwrap().push(open.join().unwrap());
                 }
             }));
             let done = rt.block_on(async {
@@ -2627,9 +2645,10 @@ mod tests {
                     _ => client.relink().await,
                 }
             });
+            let seen = seen.lock().unwrap();
             assert!(
-                matches!(*second.lock().unwrap(), Some(Err(CoreError::AlreadyOpen))),
-                "{case}: a second Hush is refused while the folder changes"
+                seen.len() == 2 && seen.iter().all(|r| matches!(r, Err(CoreError::AlreadyOpen))),
+                "{case}: a second Hush is refused as the folder work starts and as it ends: {seen:?}"
             );
             done.unwrap();
             assert!(
