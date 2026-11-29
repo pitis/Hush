@@ -16,7 +16,7 @@ gpui-kit = "0.9.0"
 keyring = "4.2"
 dirs = "7"
 qrcode = { version = "0.14", default-features = false }
-# the core's async calls need a tokio context; the Swift app gets the same one through uniffi
+# the core's async calls need a tokio context
 async-compat = "0.2"
 futures = "0.3"
 hex = "0.4"
@@ -29,7 +29,7 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 rodio = { version = "0.23", default-features = false, features = ["playback", "mp4", "mp3", "vorbis", "flac", "wav", "tracing"] }
 # a file's type by its extension, for the files sent (already in the tree through reqwest)
 mime_guess = { version = "2", default-features = false }
-# warnings (ids and errors only) into the core's log
+# warnings (ids and errors only) and the chat list's count into the core's log
 tracing = "0.1"
 # links parsed as the core and the browser parse them (already the core's)
 url = "2"

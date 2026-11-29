@@ -1,6 +1,6 @@
 //! What the screen says, ported from the Mac app (`MessageText.swift`, `ChatList.swift`,
-//! `Placeholder.swift`, `Files.swift`, `AppStore.swift`'s titles) so both clients word things
-//! alike. Times and delivery states are simpler than the Mac app's.
+//! `Placeholder.swift`, `Files.swift`, `AppStore.swift`'s titles) so Hush words things as it did
+//! there. Times and delivery states are simpler than the Mac app's.
 
 use std::ops::Range;
 

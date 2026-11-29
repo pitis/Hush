@@ -1,73 +1,42 @@
 .DEFAULT_GOAL := help
 SHELL := /bin/bash -o pipefail
-XCB := xcodebuild -project app/Hush.xcodeproj -scheme Hush -destination 'platform=macOS,arch=arm64' -derivedDataPath build
-# the test host app prints harmless linkd/XPC noise on stderr; keep only what matters
-XCB_FILTER := { grep -vE 'com\.apple\.linkd|synchronousRemoteObjectProxy|Process Instance Registry|IDETestOperationsObserverDebug' || true; }
 
-.PHONY: help setup core project app run release perf desktop desktop-run test check format lint worktree update card
+.PHONY: help setup desktop run perf test check format lint worktree update card
 
 help: ## List available commands
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-10s\033[0m %s\n", $$1, $$2}'
 
-setup: ## One-time: tools, Rust target, git hooks
-	brew install protobuf xcodegen
-	rustup target add aarch64-apple-darwin
+setup: ## One-time on macOS: protobuf, git hooks
+	brew install protobuf
 	git config core.hooksPath .githooks
 
 ## ── Build ────────────────────────────────────────────────────────────
 
-core: ## Build the Rust core (debug) + Swift bindings + xcframework
-	scripts/build-core.sh debug
-
-project: ## Generate the Xcode project from app/project.yml
-	cd app && xcodegen -q
-
-app: core project ## Build the Debug app into build/
-	$(XCB) -configuration Debug build -quiet 2>&1 | $(XCB_FILTER)
-
-run: app ## Build and launch the Debug app
-	open build/Build/Products/Debug/Hush.app
-
-release: ## Build the Release app (release core: thin LTO, stripped) and install it in /Applications
-	scripts/build-core.sh release
-	cd app && xcodegen -q
-	$(XCB) -configuration Release build -quiet 2>&1 | $(XCB_FILTER)
-	@osascript -e 'quit app id "dev.pitis.hush"' 2>/dev/null; sleep 1
-	@# the app's old name: Hush moves its data over on first launch
-	@osascript -e 'quit app id "dev.pitis.semaphore"' 2>/dev/null; rm -rf /Applications/Semaphore.app
-	rm -rf /Applications/Hush.app
-	ditto build/Build/Products/Release/Hush.app /Applications/Hush.app
-	@# macOS refreshes a cached app icon only when the bundle's own date changes; ditto keeps the old one
-	touch /Applications/Hush.app
-	@echo "✓ /Applications/Hush.app"
-
-perf: ## Measure the installed app against the M1 budget (size, cold launch, idle RAM and CPU)
-	scripts/perf.sh
-
-desktop: ## Build the desktop app (GPUI: Windows, Linux, macOS) into core/target/debug/hush
+desktop: ## Build the app (GPUI: Windows, Linux, macOS) into core/target/debug/hush
 	cd core && cargo build -p hush-desktop
 
-desktop-run: ## Build and launch the desktop app
+run: ## Build and launch the app
 	cd core && cargo run -p hush-desktop
+
+perf: ## Build the release app and measure it against the M1 budget: size, launch, idle RAM and CPU (macOS, linked)
+	cd core && cargo build -p hush-desktop --release
+	scripts/perf.sh core/target/release/hush
 
 ## ── Gate ─────────────────────────────────────────────────────────────
 
-format: ## Format Rust and Swift sources
+format: ## Format the Rust sources
 	cd core && cargo fmt
-	xcrun swift-format format -i -r app/Hush app/HushTests
 
-lint: ## rustfmt check, clippy -D warnings, swift-format lint --strict
+lint: ## rustfmt check, clippy -D warnings
 	cd core && cargo fmt --check
 	cd core && cargo clippy --all-targets -q -- -D warnings
-	@# the desktop's window tests build only with this feature
+	@# the app's window tests build only with this feature
 	cd core && cargo clippy --all-targets --features hush-desktop/snapshot -q -- -D warnings
-	xcrun swift-format lint --strict -r app/Hush app/HushTests
 
-test: core project ## Rust tests + XCTest
-	@# with the desktop's window tests, which build only with this feature (workspace-wide, so the
-	@# core's dependencies keep the features of the plain build and aren't compiled twice)
+test: ## The Rust tests, the app's window tests too
+	@# the window tests build only with this feature (workspace-wide, so the core's dependencies
+	@# keep the features of the plain build and aren't compiled twice)
 	cd core && cargo test --features hush-desktop/snapshot -q
-	$(XCB) test -quiet 2>&1 | $(XCB_FILTER)
 
 check: lint test ## The full gate: run before every push
 

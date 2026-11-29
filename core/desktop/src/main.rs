@@ -1,4 +1,4 @@
-//! Hush for Windows, Linux and macOS: a GPUI window over the same core as the Mac app.
+//! Hush for Windows, Linux and macOS: a GPUI window over the core (`sig-core`).
 
 mod app;
 mod clock;

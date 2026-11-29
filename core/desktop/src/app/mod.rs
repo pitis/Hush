@@ -873,7 +873,11 @@ impl Hush {
             let found = Compat::new(client.conversations()).await;
             let again = this.update(cx, |app, cx| {
                 match found {
-                    Ok(found) => app.set_chats(found, cx),
+                    Ok(found) => {
+                        // a count only; `make perf`'s cold launch ends at this line
+                        tracing::info!("conversations: {}", found.len());
+                        app.set_chats(found, cx)
+                    }
                     Err(e) => app.error = Some(format!("Couldn't load the chats: {e}")),
                 }
                 app.chats_loading = std::mem::take(&mut app.chats_again);
