@@ -2023,7 +2023,7 @@ mod tests {
         let sink = Arc::new(Sink(Mutex::new(vec![])));
         let client = Client::open(dir.0.to_string_lossy().into(), "ab".repeat(32), sink.clone()).unwrap();
         assert!(!client.is_linked());
-        // the app calls these from its own runtime (async-compat's), not the core thread's
+        // the app polls these inside async-compat's tokio runtime, not the core thread's
         let rt = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()

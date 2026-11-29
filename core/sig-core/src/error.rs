@@ -1,4 +1,4 @@
-/// The errors the core's calls return.
+/// The errors the core's calls return; the app shows their text to the user.
 #[derive(Debug, thiserror::Error)]
 pub enum CoreError {
     #[error("storage: {message}")]
