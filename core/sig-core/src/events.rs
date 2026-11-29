@@ -1,7 +1,7 @@
 use crate::projection::db::Applied;
 use crate::projection::{ChatEventKind, MessageKey, Op};
 
-#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ConnectionState {
     Connecting,
     Online,
@@ -11,7 +11,7 @@ pub enum ConnectionState {
 }
 
 /// Everything the core tells the app, delivered on the core thread through `EventListener`.
-#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum CoreEvent {
     /// Show this `sgnl://linkdevice?…` URL as a QR code for the phone to scan.
     LinkUrl {
@@ -83,7 +83,6 @@ pub enum CoreEvent {
     },
 }
 
-#[uniffi::export(with_foreign)]
 pub trait EventListener: Send + Sync {
     fn on_event(&self, event: CoreEvent);
 }
