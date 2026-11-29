@@ -146,8 +146,8 @@ pub struct Hush {
     /// ACIs whose name was asked for (asked again only after a failed lookup).
     asked: HashSet<String>,
     /// Chats' pictures by their file, decrypted by the core (they are encrypted on disk) and
-    /// decoded small (`files::avatar`); None while asked for, or one that isn't a picture. One
-    /// that didn't read is asked for again.
+    /// decoded small (`files::avatar`); None while asked for, or one that doesn't decode as a
+    /// picture. One that didn't read is asked for again.
     pictures: HashMap<String, Option<Arc<RenderImage>>>,
     /// Unsent text, kept by the core: a chat that isn't open shows "Draft: …".
     drafts: drafts::Drafts,
@@ -156,8 +156,9 @@ pub struct Hush {
     window_active: bool,
     /// Not behind other windows, minimized or on a sleeping or locked display.
     window_visible: bool,
-    /// When the window last drew (its view rendered): a second after, it lets go of its spare
-    /// drawables (`drawables`).
+    /// When the window last drew (its view rendered), by the executor's clock:
+    /// `drawables::let_go_soon` lets go of its spare drawables only once it hasn't drawn for a
+    /// second (while it's in front).
     drawn_at: Instant,
     composer: Entity<TextareaState>,
     /// Nothing to send: the send button hides.
@@ -358,7 +359,7 @@ impl Hush {
     fn observe(window: &mut Window, cx: &mut Context<Self>) {
         cx.observe_window_activation(window, |this, window, cx| {
             this.window_active = window.is_window_active();
-            // another app is in use: what the window kept for drawing goes
+            // another app (or a dialog's window) is in front: the window's spare drawables go
             if !this.window_active {
                 drawables::let_go_soon(window, cx);
             }
@@ -392,8 +393,9 @@ impl Hush {
         })
         .detach();
         // the times are worked out as they're drawn: an idle window draws them again on the
-        // minute (the Mac app's `TimelineView(.everyMinute)` and its midnight refresh), then lets
-        // go of what frames drawn meanwhile kept (a chat's typing, reconnecting) if it waits
+        // minute (the Mac app's `TimelineView(.everyMinute)` and its midnight refresh), then lets go
+        // of the spare drawables frames since left (someone typing, reconnecting): behind another
+        // app, or in front once it draws nothing for a second (no caret blinking)
         cx.spawn_in(window, async move |this, cx| loop {
             let wait = to_next_minute(now_ms(cx.background_executor()));
             cx.background_executor().timer(wait).await;
@@ -521,7 +523,7 @@ impl Hush {
             marking_read: None,
             window_active: window.is_window_active(),
             window_visible: window.is_visible(),
-            drawn_at: Instant::now(),
+            drawn_at: cx.background_executor().now(),
             composer,
             composer_empty: true,
             tray: vec![],
@@ -957,10 +959,19 @@ impl Hush {
         cx.spawn(async move |this, cx| {
             for path in wanted {
                 let read = match Compat::new(client.file_bytes(path.clone())).await {
-                    Ok(b) => Some(
-                        cx.background_spawn(async move { files::avatar(&b).ok().map(Arc::new) })
-                            .await,
-                    ),
+                    Ok(b) => {
+                        let decoded = cx.background_spawn(async move { files::avatar(&b) }).await;
+                        // its initials show instead: say why, by the file's name (as the core does)
+                        let file = Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned());
+                        Some(
+                            decoded
+                                .inspect_err(
+                                    |e| tracing::warn!(file = ?file, error = %e, "a chat's picture isn't shown"),
+                                )
+                                .ok()
+                                .map(Arc::new),
+                        )
+                    }
                     Err(_) => None,
                 };
                 let shown = this.update(cx, |app, cx| match read {

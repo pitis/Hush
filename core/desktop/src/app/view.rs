@@ -1181,7 +1181,8 @@ pub(super) fn answer_first(c: &Conversation) -> bool {
     c.message_request || c.group_invitation || c.group_join_requested || c.blocked
 }
 
-/// A person's or chat's picture, or their initials on their colour.
+/// A person's or chat's picture, or their initials on their colour. Pictures are decoded for at
+/// most 64pt (`files::AVATAR_PIXELS`): a larger `size` must raise it.
 pub(super) fn avatar(id: &str, name: &str, picture: Option<Arc<RenderImage>>, size: f32) -> Div {
     let base = style::avatar_color(id);
     let top = Hsla {
@@ -1381,7 +1382,7 @@ impl RenderOnce for Pressable {
 impl Render for Hush {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.files.new_frame();
-        self.drawn_at = std::time::Instant::now();
+        self.drawn_at = cx.background_executor().now();
         let p = style::palette(cx);
         let screen = match &self.screen {
             Screen::Opening => div().size_full().flex().items_center().justify_center().child(

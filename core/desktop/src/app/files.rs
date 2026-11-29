@@ -1238,15 +1238,16 @@ pub(super) fn thumbnail(bytes: &[u8]) -> Result<RenderImage, String> {
 }
 
 /// A chat's or person's picture, which fills its circle: decoded with its shorter side at most
-/// `AVATAR_PIXELS` (GPUI's own decoding kept a phone's 640×640 one whole: 1.6 MB, and as much again
-/// on the GPU, for each chat in the list); or why not. A very wide one keeps 4:1 of it sharp.
+/// `AVATAR_PIXELS`, not whole as GPUI decodes an `Image` (and keeps it); or why not. One wider
+/// than 4:1 has its longer side capped at 4× that, so it draws a little soft (the circle shows
+/// only its middle).
 pub(super) fn avatar(bytes: &[u8]) -> Result<RenderImage, String> {
     let (w, h) = image::ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|e| e.to_string())?
         .into_dimensions()
         .map_err(|e| e.to_string())?;
-    let longer = u64::from(AVATAR_PIXELS) * u64::from(w.max(h)) / u64::from(w.min(h).max(1));
+    let longer = (u64::from(AVATAR_PIXELS) * u64::from(w.max(h))).div_ceil(u64::from(w.min(h).max(1)));
     picture(bytes, longer.min(u64::from(AVATAR_PIXELS) * 4) as u32)
 }
 
@@ -1415,7 +1416,12 @@ mod tests {
         // its shorter side fills the circle, so a wide one isn't soft
         assert_eq!(side(960, 640), (192, 128));
         assert_eq!(side(640, 960), (128, 192));
-        // a small one stays as it is; a very wide one, cropped by the circle anyway, keeps 4:1
+        assert_eq!(
+            side(1000, 700),
+            (183, 128),
+            "rounded up: never a pixel short of the circle"
+        );
+        // a small one stays as it is; a very wide one, cropped by the circle anyway, is capped
         assert_eq!(side(96, 96), (96, 96));
         assert_eq!(side(6400, 640), (512, 51));
         assert!(avatar(b"HUSHFIL1").is_err(), "still encrypted: nothing to show");

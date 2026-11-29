@@ -57,7 +57,8 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", 
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSFormatter", "NSDateFormatter", "NSUserDefaults", "NSDictionary", "NSValue"] }
 # the network monitor's handler (Network.framework takes a block); already GPUI's
 block2 = "0.6"
-# GPUI's Metal layer, which lets go of its spare drawables (`app::drawables`); already GPUI's
+# GPUI's view and its Metal layer, made to let go of its spare drawables (`app::drawables`);
+# already GPUI's
 objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "CALayer", "CAMetalLayer", "objc2-core-foundation"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes"] }
 raw-window-handle = "0.6"
