@@ -294,8 +294,16 @@ mod window_tests {
 
         let data = std::env::temp_dir().join(format!("hush-desktop-safety-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&data);
-        // a core not linked yet: it refuses, and the sheet says why, as without a core
         with_core(&hush, &data, cx);
+        // any other failure: the core's reason, as the Mac says it
+        act(window, &hush, cx, |app, window, cx| {
+            app.open_safety_number("not-an-aci".into(), "Ana Popescu".into(), window, cx)
+        });
+        assert_eq!(
+            read(&hush, cx),
+            Some(Read::Failed("Couldn't read the safety number: not an ACI".into()))
+        );
+        // a core not linked yet: it refuses, and the sheet says why, as without a core
         view(window, cx);
         assert_eq!(read(&hush, cx), Some(Read::Failed("Not linked yet.".into())));
         // the chat behind waits for it, and Settings; Esc closes it

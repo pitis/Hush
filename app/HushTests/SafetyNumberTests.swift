@@ -33,8 +33,8 @@ final class SafetyNumberTests: XCTestCase {
         fake.safetyNumberError = .NotLinked
         let unlinked = await store.safetyNumber("alice-aci")
         XCTAssertEqual(unlinked, .failed("Not linked yet."), "as without a core")
-        fake.safetyNumberError = .InvalidInput(message: "bad key")
+        fake.safetyNumberError = .InvalidInput(message: "invalid fingerprint iterations")
         let invalid = await store.safetyNumber("alice-aci")
-        XCTAssertEqual(invalid, .failed("Couldn't read the safety number: bad key"))
+        XCTAssertEqual(invalid, .failed("Couldn't read the safety number: invalid fingerprint iterations"))
     }
 }

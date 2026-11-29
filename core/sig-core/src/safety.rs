@@ -127,7 +127,8 @@ pub(crate) async fn notice_known(store: &SqliteStore, db: &ProjectionDb, l: &dyn
 }
 
 /// Our (`me`) safety number with `them` (ACIs); None before any session with them (no key of
-/// theirs yet). Keys the store can't read fail as storage; keys that make no number, as input.
+/// theirs yet). Keys the store can't read fail as storage; libsignal refusing the number (only
+/// for a bad iteration count, and ours is fixed) as input.
 pub(crate) async fn ours_with(store: &SqliteStore, me: Uuid, them: Uuid) -> Result<Option<SafetyNumber>, CoreError> {
     let storage = |e: SignalProtocolError| CoreError::Storage { message: e.to_string() };
     let store = store.aci_protocol_store();
@@ -391,6 +392,9 @@ mod tests {
         use presage::store::StateStore;
         let s = Stores::new("ours").await;
         let (me, them) = (Uuid::from_bytes([1; 16]), Uuid::from_bytes([2; 16]));
+        // no key pair of ours: the store can't give one, and says so as a storage failure
+        let read = ours_with(&s.presage, me, them).await;
+        assert!(matches!(read, Err(CoreError::Storage { .. })), "{read:?}");
         let pair = presage::libsignal_service::protocol::IdentityKeyPair::generate(&mut rand::rng());
         s.presage.set_aci_identity_key_pair(pair).await.unwrap();
         assert_eq!(
