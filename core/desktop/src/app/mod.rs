@@ -620,7 +620,7 @@ impl Hush {
                     app.demo_compose(window, cx);
                 }
                 if let crate::Demo::Selected | crate::Demo::SelectedMenu = screen {
-                    app.demo_selected(matches!(screen, crate::Demo::SelectedMenu), window, cx);
+                    app.demo_selected("Mum says", matches!(screen, crate::Demo::SelectedMenu), window, cx);
                 }
                 if let crate::Demo::Search | crate::Demo::SearchInChat = screen {
                     app.demo_search(matches!(screen, crate::Demo::SearchInChat), window, cx);
@@ -667,10 +667,13 @@ impl Hush {
                     app.demo_safety_number(window, cx);
                 }
             }
-            crate::Demo::ChatMenu | crate::Demo::Request | crate::Demo::Archive => {
+            crate::Demo::ChatMenu | crate::Demo::Request | crate::Demo::RequestMenu | crate::Demo::Archive => {
                 app.screen = Screen::Chats;
                 app.chats = crate::demo::chats();
                 app.demo_chats(screen, cx);
+                if let crate::Demo::RequestMenu = screen {
+                    app.demo_selected("Hi!", true, window, cx);
+                }
             }
             crate::Demo::Settings | crate::Demo::Unlinked => {
                 app.screen = Screen::Chats;

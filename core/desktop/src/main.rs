@@ -230,6 +230,8 @@ pub enum Demo {
     ChatMenu,
     /// A message request open: its answers in place of the composer.
     Request,
+    /// That request, its message's menu opened from the keys: only Copy.
+    RequestMenu,
     /// The archived chats listed.
     Archive,
     /// The Family group's info, as an admin sees it.
@@ -304,6 +306,7 @@ fn snapshot(dir: std::path::PathBuf) {
                 ("chat-options", Demo::ChatOptions),
                 ("chat-menu", Demo::ChatMenu),
                 ("request", Demo::Request),
+                ("request-menu", Demo::RequestMenu),
                 ("archive", Demo::Archive),
                 ("group-info", Demo::GroupInfo),
                 ("edit-group", Demo::EditGroup),
