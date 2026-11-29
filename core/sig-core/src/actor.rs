@@ -2357,9 +2357,9 @@ async fn handle(
             let _ = queues.storage.send(storage::Trigger::Connected);
         }
         Received::Contacts => sync_titles(m, db, l).await,
-        Received::DecryptionError { sender, error, story } => {
-            decryption_failed(db, l, sender, Some(&error), story).await
-        }
+        Received::DecryptionError {
+            sender, error, story, ..
+        } => decryption_failed(db, l, sender, Some(&error), story).await,
         // their device asks us to resend or restart the session; Hush doesn't, so a reset is offered
         Received::RetryReceipt { sender, .. } => decryption_failed(db, l, sender, None, false).await,
         Received::Content(content) => {
