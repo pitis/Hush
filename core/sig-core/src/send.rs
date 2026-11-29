@@ -667,10 +667,13 @@ pub async fn sender(
                 }
             }
             Job::RetryReceipt { to, message } => {
-                // not retried: the message's next failure asks again
+                // shortcut: not retried (Signal-Android's job retries for a day), so a receipt the
+                // network loses leaves that message unread; retry it if that shows up
+                // presage then logs "was asked to save a DecryptionErrorMessage": that is expected
                 let body = ContentBody::DecryptionErrorMessage(message);
                 if let Err(e) = timed(Box::pin(m.send_message(to, body, now_ms()))).await {
-                    tracing::warn!(error = %e, "a retry receipt wasn't sent");
+                    let chat = db.opaque_id(&crate::projection::ids::direct_id(&to));
+                    tracing::warn!(%chat, error = %e, "a retry receipt wasn't sent");
                 }
             }
         }
@@ -683,8 +686,8 @@ pub async fn sender(
 
 impl Job {
     /// The chat a message, change, call or our profile key went to, and when: its people's keys
-    /// are checked after it (`safety::notice_chat`). Typing goes often and the message after it
-    /// checks; the rest goes to our own devices.
+    /// are checked after it (`safety::notice_chat`). Typing goes often and a retry receipt asks
+    /// for an old message: the next message checks; the rest goes to our own devices.
     fn sent_to(&self) -> Option<(String, i64)> {
         match self {
             Job::Text(job) => Some((job.conversation_id.clone(), job.key.sent_at)),

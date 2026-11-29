@@ -2310,7 +2310,7 @@ struct Progress {
     live: bool,
     /// Groups fetched again for messages claiming a newer revision or from a non-member (`sync_group`).
     refetches: Refetches,
-    /// Retry receipts sent, per sender (`ask_to_resend`).
+    /// Sender-key failures per sender, for the retry receipt limit (`ask_to_resend`).
     asked: Asked,
 }
 
@@ -2626,12 +2626,13 @@ fn call_sent_at(metadata: &presage::libsignal_service::content::Metadata) -> i64
         .clamp((server - 60_000).max(1), server)
 }
 
-/// Signal-Android's limit on retry receipts: this many to one sender, counted until
-/// `ASK_QUIET_MS` pass without a failure from them.
+/// Signal-Android's limit on retry receipts (its remote config's `android.retryReceipt.maxCount`
+/// and `.maxCountResetAge` defaults): this many to one sender, counted until `ASK_QUIET_MS` pass
+/// without a failure from them.
 const ASK_LIMIT: u32 = 10;
 const ASK_QUIET_MS: i64 = 3 * 60 * 60 * 1000;
 
-/// Per sender's chat: the failures we asked about (`ASK_LIMIT`) and when the last came.
+/// Per sender's chat: the failures counted (asked about or not, `ASK_LIMIT`) and when the last came.
 #[derive(Default)]
 struct Asked(std::collections::HashMap<String, (u32, i64)>);
 
@@ -2649,11 +2650,13 @@ impl Asked {
 }
 
 /// The retry receipt Signal's clients send for a message that couldn't be decrypted here: it
-/// asks the device that sent it to resend it (named by its time), with their sender key. Only
-/// for a sender key's failure (a group message or a story, shown or not): presage sends it over
-/// our 1:1 session, which a 1:1 failure may have broken (Signal's clients send that one
-/// unencrypted; the chat offers a session reset). None for a duplicate, our own devices (Signal
-/// resets that session instead), a blocked sender (or an unreadable block list), or past the limit.
+/// asks the device that sent it to resend it (named by its time), with their sender key.
+/// Signal's clients send every receipt unencrypted; presage can only send it over our 1:1
+/// session (receivers take that too), which a 1:1 failure may have broken. So only the failures
+/// libsignal names as a missing or wrong sender key get one (a group message, or a story, whose
+/// failure the chat doesn't show); for a 1:1 failure the chat offers a session reset. None for a
+/// duplicate, our own devices (Signal resets that session instead), a blocked sender (Hush's
+/// rule, not Signal's) or an unreadable block list, or past the limit.
 async fn ask_to_resend(db: &ProjectionDb, me: &str, asked: &mut Asked, received: &Received, now: i64) -> Option<Job> {
     use presage::libsignal_service::protocol::CiphertextMessageType;
     let Received::DecryptionError {
@@ -2673,11 +2676,19 @@ async fn ask_to_resend(db: &ProjectionDb, me: &str, asked: &mut Asked, received:
             | SignalProtocolError::InvalidMessage(CiphertextMessageType::SenderKey, _)
     );
     let chat = direct_id(sender);
-    if !sender_key || sender.raw_uuid().to_string() == me || !matches!(db.is_blocked(&chat).await, Ok(false)) {
+    if !sender_key || sender.raw_uuid().to_string() == me {
         return None;
     }
+    match db.is_blocked(&chat).await {
+        Ok(false) => {}
+        Ok(true) => return None,
+        Err(e) => {
+            tracing::warn!(chat = %db.opaque_id(&chat), error = %e, "the block list is unreadable: not asking for a resend");
+            return None;
+        }
+    }
     if !asked.count(&chat, now) {
-        tracing::warn!(chat = %db.opaque_id(&chat), "too many messages couldn't be decrypted: not asking again");
+        tracing::warn!(chat = %db.opaque_id(&chat), "too many messages couldn't be decrypted: not asking until 3 quiet hours pass");
         return None;
     }
     tracing::info!(chat = %db.opaque_id(&chat), "asking for a message that couldn't be decrypted again");
@@ -2709,7 +2720,8 @@ async fn decryption_failed(
         return;
     }
     // Signal's clients show nothing for a story they can't decrypt. One whose sender key the
-    // server dropped while stories weren't delivered to us fails until the poster renews it.
+    // server dropped while stories weren't delivered to us fails until the poster renews it
+    // (our retry receipt asks them to, `ask_to_resend`).
     if story {
         tracing::info!(chat = %db.opaque_id(&conversation_id), "dropped a story that couldn't be decrypted");
         return;
@@ -3613,9 +3625,9 @@ mod tests {
         }) if *t == to && *ts == at)
     }
 
-    /// A message we couldn't decrypt with its sender's key (a group message, or a story, shown or
-    /// not) asks the device that sent it to resend it, naming it by its time, as Signal's clients
-    /// do; once per failure.
+    /// A message libsignal couldn't decrypt for a missing or wrong sender key (a group message, or
+    /// a story, whose failure isn't shown) asks the device that sent it to resend it, naming it
+    /// by its time, as Signal's clients do; once per failure.
     #[tokio::test]
     async fn a_sender_key_failure_asks_its_device_to_resend() {
         use presage::libsignal_service::protocol::{Aci, CiphertextMessageType, ServiceId, SignalProtocolError};
@@ -3641,10 +3653,11 @@ mod tests {
         assert!(asks(&job, alice, 3));
     }
 
-    /// No retry receipt for a 1:1 message (its receipt must go unencrypted, which presage can't
-    /// send), a message delivered again, our own devices, a blocked sender, or anything else.
+    /// No retry receipt for a 1:1 message (its session may be what's broken, and presage can't
+    /// send one unencrypted), a message delivered again, our own devices, anything but a
+    /// decryption error, a blocked sender, or when the block list can't be read.
     #[tokio::test]
-    async fn no_retry_receipt_where_signal_sends_none_or_it_cant_go() {
+    async fn no_retry_receipt_where_none_should_go() {
         use presage::libsignal_service::protocol::{Aci, CiphertextMessageType, ServiceId, SignalProtocolError};
         use presage::model::messages::Received;
         let db = ProjectionDb::open("sqlite::memory:", None).await.unwrap();
@@ -3678,13 +3691,24 @@ mod tests {
         db.block(&chat).await.unwrap();
         let job = super::ask_to_resend(&db, &me, &mut asked, &undecryptable(alice, no_sender_key(), 1), now).await;
         assert!(job.is_none());
+        let unreadable = ProjectionDb::open("sqlite::memory:", None).await.unwrap();
+        unreadable.close().await;
+        let job = super::ask_to_resend(
+            &unreadable,
+            &me,
+            &mut asked,
+            &undecryptable(alice, no_sender_key(), 1),
+            now,
+        )
+        .await;
+        assert!(job.is_none(), "an unreadable block list asks nothing");
     }
 
     /// As on Signal-Android, a sender is asked at most 10 times until 3 hours pass without a
     /// failure from them, so a key that stays broken can't make us flood them.
     #[tokio::test]
     async fn retry_receipts_to_a_sender_are_limited() {
-        use presage::libsignal_service::protocol::{Aci, ServiceId};
+        use presage::libsignal_service::protocol::{Aci, CiphertextMessageType, ServiceId, SignalProtocolError};
         let db = ProjectionDb::open("sqlite::memory:", None).await.unwrap();
         let me = ServiceId::from(Aci::from_uuid_bytes([9; 16])).raw_uuid().to_string();
         let alice: ServiceId = Aci::from_uuid_bytes([1; 16]).into();
@@ -3692,12 +3716,19 @@ mod tests {
         let mut asked = super::Asked::default();
         let hour = 60 * 60 * 1000;
         let mut now = 1_700_000_000_000;
+        // failures that ask nothing don't count
+        for at in 1..=12 {
+            let whisper =
+                SignalProtocolError::InvalidMessage(CiphertextMessageType::Whisper, "decryption failed".into());
+            let job = super::ask_to_resend(&db, &me, &mut asked, &undecryptable(alice, whisper, at), now).await;
+            assert!(job.is_none());
+        }
         for at in 1..=10 {
             now += 1000;
             let job = super::ask_to_resend(&db, &me, &mut asked, &undecryptable(alice, no_sender_key(), at), now).await;
             assert!(asks(&job, alice, at), "failure {at} asks");
         }
-        // failures keep coming: still none, and each one holds the count
+        // failures keep coming under 3 hours apart: still none, as each starts the 3 hours again
         for at in 11..=13 {
             now += 2 * hour;
             let job = super::ask_to_resend(&db, &me, &mut asked, &undecryptable(alice, no_sender_key(), at), now).await;
