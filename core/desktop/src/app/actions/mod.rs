@@ -722,8 +722,12 @@ impl Hush {
         cx.notify();
     }
 
-    /// Replies to a message (ends editing: the two don't mix).
+    /// Replies to a message (ends editing: the two don't mix). Not in a chat without a composer: a
+    /// menu opened before it lost its composer still offers Reply.
     pub(super) fn reply(&mut self, m: &Message, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.has_composer() {
+            return;
+        }
         if self.actions.editing.is_some() {
             self.stop_editing(window, cx);
         }
@@ -732,8 +736,11 @@ impl Hush {
         cx.notify();
     }
 
-    /// Puts one of our messages in the composer to edit it.
+    /// Puts one of our messages in the composer to edit it; not in a chat without one (as `reply`).
     pub(super) fn start_editing(&mut self, m: &Message, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.has_composer() {
+            return;
+        }
         self.actions.reply_to = None;
         if self.actions.editing.is_none() {
             self.actions.draft_before_edit = Some(self.typed(cx));
@@ -1702,6 +1709,29 @@ mod window_tests {
         assert_eq!(hush.read_with(&cx, |app, _| app.error.clone()), None, "nothing said");
         reload(&mut cx, "g:01", |_| {});
         assert_eq!(bar(&cx), None, "accepted: it doesn't come back");
+
+        // a menu opened before the chat is blocked (here, a sync from the phone) still offers Reply
+        // and Edit: picked, they start nothing
+        tab_to(&mut cx, "messages");
+        cx.simulate_keystrokes("up up up up enter");
+        reload(&mut cx, "g:01", |c| c.blocked = true);
+        cx.simulate_keystrokes("down down enter");
+        assert_eq!(bar(&cx), None, "Reply, picked once blocked");
+        reload(&mut cx, "g:01", |_| {});
+        tab_to(&mut cx, "messages");
+        cx.simulate_keystrokes("enter");
+        reload(&mut cx, "g:01", |c| c.blocked = true);
+        cx.simulate_keystrokes("down down down enter");
+        assert_eq!(bar(&cx), None, "Edit, picked once blocked");
+        assert_eq!(typed(&cx), "half a reply");
+        // with a composer, those same picks reply and edit
+        reload(&mut cx, "g:01", |_| {});
+        tab_to(&mut cx, "messages");
+        cx.simulate_keystrokes("enter down down enter");
+        assert_eq!(bar(&cx).as_deref(), Some("Replying to yourself"));
+        tab_to(&mut cx, "messages");
+        cx.simulate_keystrokes("enter down down down enter");
+        assert_eq!(bar(&cx).as_deref(), Some("Editing message"));
     }
 
     #[gpui::test]
