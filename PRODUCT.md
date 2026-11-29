@@ -6,7 +6,8 @@ product
 
 ## Users
 
-The owner, every day, alongside their phone. Most sessions are short: glance, reply, back to work.
+Anyone with Signal on their phone, on macOS, Windows or Linux (the owner first), every day,
+alongside the phone. Most sessions are short: glance, reply, back to work.
 Some are long conversations.
 
 ## Product Purpose

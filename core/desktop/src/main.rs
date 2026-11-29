@@ -1,5 +1,9 @@
 //! Hush for Windows, Linux and macOS: a GPUI window over the core (`sig-core`).
 
+// Windows: no console window with it (at every login, with Open at login). Its stderr, where the
+// core logs there, then goes nowhere unless the launcher hands it one (`cargo run`, a redirect)
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod app;
 mod clock;
 #[cfg(feature = "snapshot")]

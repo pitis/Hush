@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Hush
+GenericName=Messenger
+Comment=Private messaging, linked to your phone
+Exec=hush
+Icon=dev.pitis.hush
+Terminal=false
+Categories=Network;InstantMessaging;Chat;
+StartupWMClass=dev.pitis.hush
