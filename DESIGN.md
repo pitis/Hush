@@ -130,7 +130,7 @@ title bar and confirmation alerts (Linux gets fewer: see the table). The system 
 | UI font | the system font (SF Pro) | the system's UI font (Segoe UI by default) | IBM Plex Sans if installed, else GPUI's fallback |
 | Monospace | Menlo | Consolas | DejaVu Sans Mono |
 | Title bar | transparent: window buttons in the sidebar's top strip | the system's | the window manager's (X11, KDE); none where the compositor leaves it to the app (GNOME on Wayland), as Hush draws none |
-| Menu bar | Hush, Edit, View, Chats, Window | none: Settings opens from its gear | none, as Windows |
+| Menu bar | Hush, Edit, View, Chats, Window | none: Settings opens from its gear, About Hush and the Core Log from Settings | none, as Windows |
 | Shortcuts | ⌘, ⌥ | Ctrl, Alt (⌃⌘S is Ctrl+Shift+S) | as Windows |
 | Tray | menu bar item, black for the bar to tint, the unread count beside it; a click opens its menu | notification area, accent blue; left click opens the window, right click the menu | StatusNotifierItem, as Windows |
 | Unread count | the Dock's badge and the menu bar item | the tray's only: no taskbar badge | the launcher's (Unity LauncherEntry), once a `.desktop` file is installed |
@@ -342,8 +342,9 @@ have one.
 - A dialog 440 wide that scrolls in a short window, laid out as a form: labels right-aligned in a
   120 column. Appearance (System, Light, Dark), Notification content, Open at login, Show in menu
   bar (Show in system tray off macOS); once linked, the profile, Transfer Message History…, Back
-  Up…, Sync chat settings to your phone and Unlink This Computer… in red. Core Log… sits at its
-  foot on every system (Windows and Linux have no menu bar to hold it), Done at the right.
+  Up…, Sync chat settings to your phone and Unlink This Computer… in red. About Hush and Core Log…
+  sit at its foot on every system (Windows and Linux have no menu bar to hold them), Done at the
+  right.
 - Its gear is by the search field; on the link, unlinked and failed screens, in the top right.
 
 ### Stories

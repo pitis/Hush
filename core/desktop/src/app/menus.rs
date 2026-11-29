@@ -63,7 +63,7 @@ impl Hush {
             .on_action(cx.listener(|app, _: &OpenCoreLog, window, cx| app.show_sheet(Sheet::CoreLog, window, cx)))
     }
 
-    /// Over everything, Settings too (the Core Log opens from it).
+    /// Over everything, Settings too (About and the Core Log open from it).
     pub(super) fn show_sheet(&mut self, sheet: Sheet, window: &mut Window, cx: &mut Context<Self>) {
         match &mut self.sheets.0 {
             Some(open) => open.sheet = sheet,
@@ -168,7 +168,9 @@ impl Hush {
 #[cfg(all(test, feature = "snapshot"))]
 mod window_tests {
     use gpui_kit::component::input::{Paste, Undo};
-    use gpui_kit::{gpui, Action, AppContext as _, Focusable as _, TestAppContext, WindowOptions};
+    use gpui_kit::{
+        gpui, Action, AppContext as _, Focusable as _, Modifiers, TestAppContext, VisualTestContext, WindowOptions,
+    };
     use sig_core::CoreEvent;
 
     use super::super::core_log::OpenCoreLog;
@@ -283,5 +285,38 @@ mod window_tests {
         cx.run_until_parked();
         assert!(closed.get());
         assert!(cx.update(|cx| cx.windows().is_empty()));
+    }
+
+    #[gpui::test]
+    fn settings_opens_about_and_the_core_log_on_every_system(cx: &mut TestAppContext) {
+        let (window, hush) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.bind_keys(crate::key_bindings());
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| Hush::demo(Demo::Chat, window, cx))
+            })
+            .expect("the window opens")
+        });
+        cx.run_until_parked();
+        let sheet = |cx: &mut TestAppContext| hush.read_with(cx, |app, _| app.sheets.0.as_ref().map(|o| o.sheet));
+        for (button, opens) in [("about-hush", Sheet::About), ("core-log", Sheet::CoreLog)] {
+            window
+                .update(cx, |_, window, cx| {
+                    hush.update(cx, |app, cx| app.open_settings(window, cx))
+                })
+                .unwrap();
+            let mut vcx = VisualTestContext::from_window(window, cx);
+            let at = vcx
+                .debug_bounds(button)
+                .unwrap_or_else(|| panic!("Settings has {button}"));
+            vcx.simulate_click(at.center(), Modifiers::none());
+            assert_eq!(sheet(cx), Some(opens));
+            cx.simulate_keystrokes(window, "escape");
+            assert_eq!(sheet(cx), None, "{button}");
+            assert!(hush.read_with(cx, |app, _| app.settings_open()), "{button}");
+            // the keys are Settings' again: its own Esc closes it
+            cx.simulate_keystrokes(window, "escape");
+            assert!(!hush.read_with(cx, |app, _| app.settings_open()), "{button}");
+        }
     }
 }
