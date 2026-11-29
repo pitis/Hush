@@ -15,7 +15,7 @@ use presage::libsignal_service::prelude::Uuid;
 use presage::libsignal_service::protocol::{Aci, DeviceId, Pni, ServiceId};
 use presage::libsignal_service::sender::AttachmentSpec;
 use presage::manager::Registered;
-use presage::proto::{data_message, receipt_message, typing_message, AttachmentPointer};
+use presage::proto::{data_message, receipt_message, typing_message, AttachmentPointer, DecryptionErrorMessage};
 use presage::store::{ContentsStore, Thread};
 use presage::Manager;
 use presage_store_sqlite::SqliteStore;
@@ -140,6 +140,12 @@ pub enum Job {
         conversation_id: String,
         started: bool,
         queued: Instant,
+    },
+    /// A retry receipt: asks `to`'s device to resend a message we couldn't decrypt
+    /// (`actor::ask_to_resend`).
+    RetryReceipt {
+        to: ServiceId,
+        message: DecryptionErrorMessage,
     },
 }
 
@@ -658,6 +664,13 @@ pub async fn sender(
                 };
                 if let Err(e) = send_to(&mut m, &conversation_id, tm.into(), at).await {
                     tracing::warn!(chat = %db.opaque_id(&conversation_id), error = %e, "typing not sent");
+                }
+            }
+            Job::RetryReceipt { to, message } => {
+                // not retried: the message's next failure asks again
+                let body = ContentBody::DecryptionErrorMessage(message);
+                if let Err(e) = timed(Box::pin(m.send_message(to, body, now_ms()))).await {
+                    tracing::warn!(error = %e, "a retry receipt wasn't sent");
                 }
             }
         }
