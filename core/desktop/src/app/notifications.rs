@@ -2,11 +2,11 @@
 //! launcher (the Mac app's `Notifications.swift`, `AppStore.notify` and `ChatList.badge`). With its
 //! content shown, a message's notification has Reply (typed into it) and Mark as Read; it asks for
 //! the system's sound and groups by chat, as far as each platform lets it. Windows' toasts do all
-//! three, a chat's under its name (`toast`). Linux's freedesktop notifications ask for the message
-//! sound (played where the server plays sounds) and have Reply where the server takes a reply typed
-//! in (KDE Plasma, not GNOME), and don't group: there is no standard for it, and the shade lists
-//! them under the app (`freedesktop`). On macOS they are GPUI's, shown only from the app bundle,
-//! with Mark as Read alone (`show`).
+//! three, a chat's under its name (`toast`), and so does macOS's Notification Center, a chat's in its
+//! thread, shown only from the app bundle (`center`). Linux's freedesktop notifications ask for the
+//! message sound (played where the server plays sounds) and have Reply where the server takes a
+//! reply typed in (KDE Plasma, not GNOME), and don't group: there is no standard for it, and the
+//! shade lists them under the app (`freedesktop`).
 
 use std::time::Duration;
 
@@ -31,11 +31,19 @@ const MARK_READ: &str = "mark-read";
 const REPLY: &str = "reply";
 /// What to do after a reply that wasn't sent (`AppStore.replyFailed`).
 const SEND_AGAIN: &str = "Open the chat to send it again.";
+/// How long a click on a notification waits for the core and the chats (one that launched Hush),
+/// and how often it looks (`AppStore.ready`); short in tests.
+const WAIT: Duration = Duration::from_millis(if cfg!(test) { 200 } else { 10_000 });
+const EVERY: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 100 });
 
+#[cfg(any(test, target_os = "macos"))]
+mod center;
 #[cfg(any(test, not(any(target_os = "macos", windows))))]
 mod freedesktop;
 #[cfg(any(test, windows))]
 mod toast;
+#[cfg(all(target_os = "macos", not(test)))]
+use center as system;
 #[cfg(all(not(any(target_os = "macos", windows)), not(test)))]
 use freedesktop as system;
 #[cfg(all(windows, not(test)))]
@@ -67,8 +75,8 @@ struct Posted {
     chat_name: Option<String>,
 }
 
-/// A click on a notification or one of its buttons (GPUI's `SystemNotificationResponse`), with
-/// what was typed into it.
+/// A click on a notification or one of its buttons, with what was typed into it, as each system
+/// tells it (in tests GPUI's `SystemNotificationResponse`).
 #[derive(Debug)]
 struct Response {
     tag: String,
@@ -441,30 +449,53 @@ impl Hush {
     }
 
     /// A click on a notification opens its chat, ready to type; its Mark as Read marks it read, and
-    /// its Reply sends what was typed (`NotificationDelegate`).
+    /// its Reply sends what was typed (`NotificationDelegate`). One that launched Hush (macOS keeps
+    /// them after it quits) comes before the core and the chats: it waits for them, up to `WAIT`
+    /// (`AppStore.ready`), the window brought up meanwhile.
     fn used(&mut self, response: Response, window: &mut Window, cx: &mut Context<Self>) {
         let Some(asked) = asked(&response) else { return };
         if asked == Asked::Open {
             super::running::show(window, cx);
         }
+        if self.chats_in() {
+            return self.act_on(response, asked, window, cx);
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            let until = cx.background_executor().now() + WAIT;
+            while cx.background_executor().now() < until {
+                cx.background_executor().timer(EVERY).await;
+                if this.read_with(cx, |app, _| app.chats_in()).unwrap_or(true) {
+                    break;
+                }
+            }
+            let _ = this.update_in(cx, |app, window, cx| app.act_on(response, asked, window, cx));
+        })
+        .detach();
+    }
+
+    /// The core is open and the chats are in.
+    fn chats_in(&self) -> bool {
+        self.client.is_some() && !self.chats.is_empty()
+    }
+
+    /// What `used` asked for, done now: a reply whose chat still isn't listed is said not sent.
+    fn act_on(&mut self, response: Response, asked: Asked, window: &mut Window, cx: &mut Context<Self>) {
         let reply = matches!(asked, Asked::Reply(_));
         let Some(client) = self.client.clone() else {
             if reply {
                 self.reply_failed(&response.tag, None, "Hush wasn't ready", SEND_AGAIN, cx);
             }
-            return;
+            return tracing::warn!("a notification was used before Hush was ready");
         };
         let opaque = |id: &str| client.opaque_id(id.to_owned());
-        // the chats not loaded yet (a click that launched the app), or it has left the list
+        // the chats never loaded, or it has left the list
         let Some(id) = self.notifications.chat_named(&response.tag, &self.chats, opaque) else {
             if reply {
-                self.reply_failed(
-                    &response.tag,
-                    None,
-                    "its chat is gone",
-                    "Its chat is no longer in Hush.",
-                    cx,
-                );
+                let (reason, then) = match self.chats.is_empty() {
+                    true => ("Hush wasn't ready", SEND_AGAIN),
+                    false => ("its chat is gone", "Its chat is no longer in Hush."),
+                };
+                self.reply_failed(&response.tag, None, reason, then, cx);
             }
             return tracing::warn!("a notification's chat isn't listed");
         };
@@ -554,13 +585,8 @@ pub(super) fn quitting() {
     system::clear();
 }
 
-/// GPUI's notifications, on macOS and in tests (its test platform records them). macOS shows them
-/// only to an app bundle (`make bundle`; `cargo run`'s bare program has none); GPUI asks for
-/// permission at the first one (macOS asks once per bundle id).
-/// shortcut: no Reply (GPUI's actions are buttons only), no sound and no thread per chat; when
-/// they're wanted on macOS, post them with UNUserNotificationCenter and a delegate of our own,
-/// calling none of GPUI's (the center keeps one delegate).
-#[cfg(any(test, target_os = "macos"))]
+/// GPUI's notifications, in tests only: its test platform records them.
+#[cfg(test)]
 fn show(n: Posted, cx: &mut App) {
     let mark_read = SystemNotificationAction {
         id: MARK_READ.into(),
@@ -574,12 +600,12 @@ fn show(n: Posted, cx: &mut App) {
     });
 }
 
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(test)]
 fn dismiss(tag: &str, cx: &mut App) {
     cx.dismiss_system_notification(tag);
 }
 
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(test)]
 fn listen(used: impl Fn(Response, &mut App) + 'static, cx: &mut App) {
     cx.on_system_notification_response(move |r, cx| {
         let (tag, action) = (r.tag.to_string(), r.action_id.map(|a| a.to_string()));
@@ -594,20 +620,21 @@ fn listen(used: impl Fn(Response, &mut App) + 'static, cx: &mut App) {
     });
 }
 
-/// Ours on Windows and Linux (`system`): GPUI's take no reply typed in and play no sound, and on
-/// Linux take none back.
-#[cfg(not(any(test, target_os = "macos")))]
+/// Ours (`system`): GPUI's take no reply typed in and play no sound, on Linux take none back, and
+/// on macOS group none by chat. Hush calls none of GPUI's outside tests (gpui-component's init
+/// still registers GPUI's handler; on macOS `center::start` takes its delegate).
+#[cfg(not(test))]
 fn show(n: Posted, _: &mut App) {
     system::show(n);
 }
 
-#[cfg(not(any(test, target_os = "macos")))]
+#[cfg(not(test))]
 fn dismiss(tag: &str, _: &mut App) {
     system::dismiss(tag);
 }
 
-/// `system` tells what was done with them from a thread of its own.
-#[cfg(not(any(test, target_os = "macos")))]
+/// `system` tells what was done with them from another thread (on macOS, the system's).
+#[cfg(not(test))]
 fn listen(used: impl Fn(Response, &mut App) + 'static, cx: &mut App) {
     use futures::StreamExt as _;
     let (told, mut heard) = futures::channel::mpsc::unbounded();
@@ -1413,8 +1440,20 @@ mod window_tests {
         let said = hush.update(cx, |app, _| app.error.take());
         assert_eq!(said.as_deref(), Some("Your reply couldn't be sent: its chat is gone"));
 
+        // the chats never loaded: said once the wait is over
+        let chats = hush.update(cx, |app, _| std::mem::take(&mut app.chats));
+        reply(window, &hush, "#club|m", "on my way", cx);
+        assert!(hush.read_with(cx, |app, _| app.error.is_none()), "waiting");
+        cx.executor().advance_clock(super::WAIT);
+        cx.run_until_parked();
+        let said = hush.update(cx, |app, _| app.error.take());
+        assert_eq!(said.as_deref(), Some("Your reply couldn't be sent: Hush wasn't ready"));
+        hush.update(cx, |app, _| app.chats = chats);
+
         let client = hush.update(cx, |app, _| app.client.take());
         reply(window, &hush, "#ana|m", "on my way", cx);
+        cx.executor().advance_clock(super::WAIT);
+        cx.run_until_parked();
         let said = hush.update(cx, |app, _| app.error.take());
         assert_eq!(said.as_deref(), Some("Your reply couldn't be sent: Hush wasn't ready"));
         let shown = cx.shown_system_notifications();
@@ -1423,11 +1462,48 @@ mod window_tests {
             words,
             [
                 ("Reply not sent", "Its chat is no longer in Hush."),
+                ("Reply not sent", "Open the chat to send it again."),
                 ("Reply not sent", "Open the chat to send it again.")
             ]
         );
-        assert_eq!(on_show(cx), ["#gone|reply-failed", "#ana|reply-failed"]);
+        assert_eq!(
+            on_show(cx),
+            ["#gone|reply-failed", "#club|reply-failed", "#ana|reply-failed"]
+        );
         hush.update(cx, |app, _| app.client = client);
+        std::fs::remove_dir_all(&data).unwrap();
+    }
+
+    #[gpui::test]
+    fn a_click_or_a_reply_before_the_core_and_the_chats_waits_for_them(cx: &mut TestAppContext) {
+        let (window, hush, data) = open("held", cx);
+        let ana = format!("c:{ANA}");
+        post(&hush, "#ana|m", &ana, key(ANA, 1), false, cx);
+        post(&hush, "#club|m", "g:02", key(ANA, 2), false, cx);
+        // as when they launched Hush
+        let client = hush.update(cx, |app, _| app.client.take());
+        let chats = hush.update(cx, |app, _| std::mem::take(&mut app.chats));
+        click("#ana|m", None, cx);
+        reply(window, &hush, "#club|m", "on my way", cx);
+        assert!(
+            hush.read_with(cx, |app, _| app.window_active),
+            "a click brings up the window at once"
+        );
+        assert_eq!(open_chat(&hush, cx).as_deref(), Some("g:01"), "its chat waits");
+        assert!(hush.read_with(cx, |app, _| app.error.is_none()), "the reply waits");
+
+        hush.update(cx, |app, _| {
+            app.client = client;
+            app.chats = chats;
+        });
+        cx.executor().advance_clock(super::EVERY);
+        cx.run_until_parked();
+        assert_eq!(open_chat(&hush, cx), Some(ana));
+        // sent to its chat: a core that isn't linked refuses it
+        until(cx, |cx| hush.read_with(cx, |app, _| app.error.is_some()));
+        let said = hush.update(cx, |app, _| app.error.take()).unwrap();
+        let unsent = ["Hush wasn't ready", "its chat is gone"];
+        assert!(!unsent.iter().any(|u| said.ends_with(u)), "{said}");
         std::fs::remove_dir_all(&data).unwrap();
     }
 

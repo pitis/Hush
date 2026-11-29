@@ -15,7 +15,7 @@ use presage::libsignal_service::prelude::Uuid;
 use presage::libsignal_service::protocol::{Aci, DeviceId, Pni, ServiceId};
 use presage::libsignal_service::sender::AttachmentSpec;
 use presage::manager::Registered;
-use presage::proto::{data_message, receipt_message, typing_message, AttachmentPointer};
+use presage::proto::{data_message, receipt_message, typing_message, AttachmentPointer, DecryptionErrorMessage};
 use presage::store::{ContentsStore, Thread};
 use presage::Manager;
 use presage_store_sqlite::SqliteStore;
@@ -140,6 +140,12 @@ pub enum Job {
         conversation_id: String,
         started: bool,
         queued: Instant,
+    },
+    /// A retry receipt: asks `to`'s device to resend a message we couldn't decrypt
+    /// (`actor::ask_to_resend`).
+    RetryReceipt {
+        to: ServiceId,
+        message: DecryptionErrorMessage,
     },
 }
 
@@ -660,6 +666,16 @@ pub async fn sender(
                     tracing::warn!(chat = %db.opaque_id(&conversation_id), error = %e, "typing not sent");
                 }
             }
+            Job::RetryReceipt { to, message } => {
+                // shortcut: not retried (Signal-Android's job retries for a day), so a receipt the
+                // network loses leaves that message unread; retry it if that shows up
+                // presage then logs "was asked to save a DecryptionErrorMessage": that is expected
+                let body = ContentBody::DecryptionErrorMessage(message);
+                if let Err(e) = timed(Box::pin(m.send_message(to, body, now_ms()))).await {
+                    let chat = db.opaque_id(&crate::projection::ids::direct_id(&to));
+                    tracing::warn!(%chat, error = %e, "a retry receipt wasn't sent");
+                }
+            }
         }
         if let Some((conversation_id, at)) = sent_to {
             let me = me.service_id_string();
@@ -670,8 +686,8 @@ pub async fn sender(
 
 impl Job {
     /// The chat a message, change, call or our profile key went to, and when: its people's keys
-    /// are checked after it (`safety::notice_chat`). Typing goes often and the message after it
-    /// checks; the rest goes to our own devices.
+    /// are checked after it (`safety::notice_chat`). Typing goes often and a retry receipt asks
+    /// for an old message: the next message checks; the rest goes to our own devices.
     fn sent_to(&self) -> Option<(String, i64)> {
         match self {
             Job::Text(job) => Some((job.conversation_id.clone(), job.key.sent_at)),

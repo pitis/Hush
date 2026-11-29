@@ -40,8 +40,6 @@ pub(super) fn home() -> Result<Home, String> {
             forget_key: |_| key::forget(),
         };
         settle(std::env::var_os(DEV_FOLDER), keychain, || {
-            // shortcut: the warnings here come before the core's log is up (`Client::open` starts
-            // it) and are lost; start sig-core's log first if they need seeing
             if let Err(e) = super::login::replace_old() {
                 tracing::warn!(error = %e, "the old name's login item couldn't be replaced");
             }
@@ -133,8 +131,8 @@ fn not_moved(why: String) -> String {
     format!("couldn't move the data from “Hush Desktop” to “Hush” ({why}). Nothing was moved: open Hush again to try again.")
 }
 
-/// That a "Hush Desktop" folder beside `folder` was left alone, said in the log too: asked once the
-/// core's log is up (nothing is logged before).
+/// That a "Hush Desktop" folder beside `folder` was left alone, said in the log too: asked after
+/// `home` has settled the folder (before, one about to move would count).
 pub(super) fn left_alone(folder: &Path) -> Option<String> {
     if !folder.with_file_name(OLD_FOLDER).exists() {
         return None;

@@ -10,7 +10,7 @@ mod files;
 mod groups;
 mod history;
 mod link_preview;
-mod logging;
+pub mod logging;
 mod net;
 mod profile;
 pub mod projection;
