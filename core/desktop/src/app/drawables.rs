@@ -18,9 +18,9 @@ use super::Hush;
 const WAITING: Duration = Duration::from_secs(1);
 
 /// `WAITING` from now, the window's spare drawables go if another app is in front (what it draws
-/// then, a caret blinking or someone typing, needs no more than a drawable or two), or if it has
-/// drawn nothing for `WAITING`. The frame the asker drew comes just after it asked, so a window in
-/// front gets one more wait for that; one that keeps drawing keeps them until it's asked again.
+/// then, someone typing, needs no more than a drawable or two), or if it has drawn nothing for
+/// `WAITING`. The frame the asker drew comes just after it asked, so a window in front gets one
+/// more wait for that; one that keeps drawing keeps them until it's asked again.
 pub(super) fn let_go_soon(window: &Window, cx: &mut Context<Hush>) {
     cx.spawn_in(window, async |this, cx| {
         let mut wait = WAITING;
