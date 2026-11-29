@@ -19,10 +19,12 @@ use crate::text::{self, BOLD, ITALIC, MENTION, MONOSPACE, SPOILER, STRIKETHROUGH
 
 pub(super) mod view;
 
-gpui_kit::actions!(compose, [Bold, Italic, Strikethrough, Monospace, Spoiler]);
+gpui_kit::actions!(compose, [Bold, Italic, Strikethrough, Monospace, Spoiler, NewLine]);
 
 /// Desktop's shortcuts (`ComposerText.style(forKey:)`): ⌘B, ⌘I, ⇧⌘X, ⌘E, ⇧⌘B; Ctrl off macOS.
-pub fn keys() -> [KeyBinding; 5] {
+/// And ⌥↩ (Alt-Enter) adds a line, with the mention picker open too: it's AppKit's
+/// `insertNewlineIgnoringFieldEditor:`, which `ComposerField` lets through.
+pub fn keys() -> [KeyBinding; 6] {
     // not `secondary-`: `KeyBinding::new` doesn't know the system and panics on it
     let keys = if cfg!(target_os = "macos") {
         ["cmd-b", "cmd-i", "cmd-shift-x", "cmd-e", "cmd-shift-b"]
@@ -35,6 +37,7 @@ pub fn keys() -> [KeyBinding; 5] {
         KeyBinding::new(keys[2], Strikethrough, Some("Input")),
         KeyBinding::new(keys[3], Monospace, Some("Input")),
         KeyBinding::new(keys[4], Spoiler, Some("Input")),
+        KeyBinding::new("alt-enter", NewLine, Some("Input")),
     ]
 }
 
@@ -888,6 +891,24 @@ mod window_tests {
                 "{back:?}"
             );
         }
+    }
+
+    #[gpui::test]
+    fn option_return_adds_a_line_as_shift_return_does(cx: &mut TestAppContext) {
+        let (window, hush) = open(Demo::Chat, cx);
+        cx.simulate_input(window, "a");
+        cx.simulate_keystrokes(window, "alt-enter");
+        cx.simulate_input(window, "b");
+        cx.simulate_keystrokes(window, "shift-enter");
+        cx.simulate_input(window, "c");
+        assert_eq!(hush.read_with(cx, |app, cx| app.typed(cx).words()), "a\nb\nc");
+
+        // the picker doesn't take it, as the Mac's doesn't (⌥↩ isn't `insertNewline:` there)
+        let (window, hush) = open(Demo::Compose, cx);
+        assert!(picker(&hush, cx).is_some());
+        cx.simulate_keystrokes(window, "alt-enter");
+        let words = hush.read_with(cx, |app, cx| app.typed(cx).words());
+        assert!(words.ends_with("@bo\n"), "{words:?}");
     }
 
     #[gpui::test]

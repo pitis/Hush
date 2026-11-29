@@ -129,6 +129,9 @@ impl Hush {
         if self.backup.busy() {
             return;
         }
+        // shortcut: every file shows, not only .hushbackup ones as in the Mac app's picker
+        // (`BackupFile.type`); GPUI's has no type filter. A wrong file is refused at the restore;
+        // filter once `PathPromptOptions` can
         let chosen = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
