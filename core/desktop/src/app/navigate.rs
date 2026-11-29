@@ -265,6 +265,7 @@ mod window_tests {
     use gpui_kit::{
         gpui, Action, AnyWindowHandle, App, AppContext as _, Entity, FocusHandle, Focusable as _, TestAppContext,
     };
+    use sig_core::HistoryStage;
 
     use super::super::attach::AttachFiles;
     use super::super::core_log::OpenCoreLog;
@@ -535,5 +536,42 @@ mod window_tests {
             offered(&OpenCoreLog, cx) && offered(&CloseWindow, cx),
             "the Window menu's stay"
         );
+    }
+
+    #[gpui::test]
+    fn the_chats_menu_and_its_keys_wait_for_the_history_transfer(cx: &mut TestAppContext) {
+        let (window, hush) = open(Demo::Chat, cx);
+        window.update(cx, |_, window, _| window.activate_window()).unwrap();
+        let transfer = |on: bool, cx: &mut TestAppContext| {
+            act(window, &hush, cx, |app, _, cx| {
+                app.history = on.then_some((HistoryStage::Waiting, 0, 0));
+                cx.notify();
+            })
+        };
+        transfer(true, cx);
+        let menu: [&dyn Action; 9] = [
+            &FindChat,
+            &Search,
+            &SearchInChat,
+            &NextChat,
+            &PreviousUnreadChat,
+            &JumpToChat(1),
+            &FocusComposer,
+            &AttachFiles,
+            &CloseChat,
+        ];
+        for action in menu {
+            assert!(!offered(action, cx), "{} under the transfer", action.name());
+        }
+        // the keys change no chat behind it, and give no field there the keys
+        cx.simulate_keystrokes(window, "alt-down alt-shift-down secondary-2 secondary-shift-c");
+        assert_eq!(open_chat(&hush, cx).as_deref(), Some("g:01"));
+        cx.simulate_keystrokes(window, "secondary-k secondary-f secondary-shift-f secondary-shift-t");
+        assert!(!focused(window, &hush, search, cx) && !focused(window, &hush, composer, cx));
+
+        // the transfer over, they act again
+        transfer(false, cx);
+        cx.simulate_keystrokes(window, "alt-down");
+        assert_eq!(open_chat(&hush, cx), Some(format!("c:{}", crate::demo::ANA)));
     }
 }
