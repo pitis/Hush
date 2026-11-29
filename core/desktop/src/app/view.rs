@@ -1023,7 +1023,15 @@ impl Hush {
     }
 }
 
+#[cfg(all(test, feature = "snapshot"))]
+thread_local! {
+    /// The timeline's rows built on this thread: a test counts those a frame draws.
+    pub(super) static ROWS_BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn render_row(row: &Row, out_fill: &Background, act: &ActionCx, this: &WeakEntity<Hush>, p: Palette) -> Stateful<Div> {
+    #[cfg(all(test, feature = "snapshot"))]
+    ROWS_BUILT.set(ROWS_BUILT.get() + 1);
     let (fill, color, behind) = if row.outgoing {
         (*out_fill, p.on_accent, p.bubble_out)
     } else {
