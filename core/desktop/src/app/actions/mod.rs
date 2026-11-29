@@ -1,13 +1,15 @@
 //! What can be done to a message (the Mac app's `MessageActions.swift`, after Signal Desktop):
-//! react, reply, edit, copy, retry and delete for everyone; its reactions, and the reply or edit
-//! waiting in the composer.
+//! react, reply, edit, copy, retry and delete for everyone; its reactions, the reply or edit
+//! waiting in the composer, and the message selected from the keys in the timeline.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
 use async_compat::Compat;
 use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::*;
 use sig_core::projection::{BodyRange, Message, MessageDetails, MessageKey, MessageStatus, Quote, Reaction, TextStyle};
 use unicode_properties::{EmojiStatus, UnicodeEmoji};
@@ -158,6 +160,18 @@ pub fn pill(reactions: &[Reaction], me: Option<&str>) -> Vec<PillEntry> {
     entries
 }
 
+/// Opens a message's menu in the timeline: Return, and off macOS (`mac` false) the menu key or ⇧F10,
+/// the system's keys for a context menu.
+fn opens_menu(k: &Keystroke, mac: bool) -> bool {
+    let plain = !k.modifiers.modified();
+    let system = match k.key.as_str() {
+        "menu" => plain,
+        "f10" => k.modifiers == Modifiers::shift(),
+        _ => false,
+    };
+    (k.key == "enter" && plain) || (system && !mac)
+}
+
 /// ↑ in an empty composer: the newest message of ours that can be edited.
 pub fn last_editable<'a>(messages: &'a [Message], me: Option<&str>, now_ms: i64) -> Option<&'a Message> {
     messages.iter().rev().find(|m| can_edit(m, me, now_ms))
@@ -236,6 +250,27 @@ pub(super) struct Actions {
     /// the composer's own (empty) selection.
     focus: FocusHandle,
     window: AnyWindowHandle,
+    /// The timeline's Tab stop, where ↑↓ select a message.
+    timeline: FocusHandle,
+    /// Selects a message as the timeline takes the keys.
+    _focused: Subscription,
+    /// The message ↑↓ selected, kept while the keys are elsewhere (Esc or another chat drops it);
+    /// shown while the timeline or its menu has them.
+    selected: Option<Key>,
+    /// Its menu, opened from the keys, and what closes it as its keys go.
+    menu: Option<(Entity<PopupMenu>, Subscription)>,
+    shown: Rc<Shown>,
+}
+
+/// What the selected row's drawing and the timeline's tell each other, each frame.
+#[derive(Default)]
+pub(super) struct Shown {
+    /// The selection moved: its row is brought into view as it is next drawn.
+    reveal: Cell<bool>,
+    /// Its row was drawn in view, so far this frame.
+    drawing: Cell<bool>,
+    /// …and in the last frame.
+    drawn: Cell<bool>,
 }
 
 impl Actions {
@@ -247,6 +282,17 @@ impl Actions {
             }
         })
         .detach();
+        let timeline = cx.focus_handle().tab_stop(true);
+        // as it takes the keys with none selected, a message is (the newest, or scrolled back, the
+        // top one in view), so they show where they are; one kept comes back into view. Deferred:
+        // GPUI tells of focus at the end of a frame, where a notify asks for no new one.
+        let focused = cx.on_focus(&timeline, window, |_, window, cx| {
+            cx.defer_in(window, |app, _, cx| {
+                if app.selected_ix().is_none() || !app.actions.shown.drawn.get() {
+                    app.step_selection(0, cx);
+                }
+            })
+        });
         Self {
             other,
             settling: None,
@@ -262,6 +308,11 @@ impl Actions {
             revealed: HashSet::new(),
             focus: cx.focus_handle(),
             window: window.window_handle(),
+            timeline,
+            _focused: focused,
+            selected: None,
+            menu: None,
+            shown: Rc::default(),
         }
     }
 
@@ -280,11 +331,17 @@ impl Actions {
         self.saving = false;
         self.picking = None;
         self.revealed.clear();
+        self.selected = None;
+        self.menu = None;
         draft
     }
 
     pub(super) fn focus(&self) -> &FocusHandle {
         &self.focus
+    }
+
+    pub(super) fn timeline(&self) -> &FocusHandle {
+        &self.timeline
     }
 
     pub(super) fn editing(&self) -> bool {
@@ -342,6 +399,115 @@ impl Hush {
             picking: self.actions.picking.as_ref() == Some(&k),
             key: k,
         })
+    }
+
+    /// Where the message ↑↓ selected is among the loaded ones.
+    pub(super) fn selected_ix(&self) -> Option<usize> {
+        let k = self.actions.selected.as_ref()?;
+        self.messages.iter().position(|m| key(m) == *k)
+    }
+
+    /// A key in the timeline while it has them: ↑↓ move the selection; Return (off macOS the menu key
+    /// or ⇧F10 too) opens the selected message's menu, or does nothing for one with none; Esc drops
+    /// the selection and gives the keys back to the composer. False for any other key, and for Esc
+    /// in a chat without a composer (a request), where the keys stay.
+    pub(super) fn timeline_key(&mut self, k: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let plain = !k.modifiers.modified();
+        let open = self
+            .selected
+            .as_ref()
+            .and_then(|id| self.chats.iter().find(|c| &c.id == id));
+        let composer = open.is_some_and(|c| !super::view::answer_first(c));
+        match k.key.as_str() {
+            _ if opens_menu(k, cfg!(target_os = "macos")) => self.open_message_menu(window, cx),
+            "up" if plain => self.step_selection(-1, cx),
+            "down" if plain => self.step_selection(1, cx),
+            "escape" if plain && composer => {
+                self.actions.selected = None;
+                self.composer.update(cx, |input, cx| input.focus(window, cx));
+                cx.notify();
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// ↑ (`by` -1) or ↓ (1): the message before or after the one selected (0: that one), brought
+    /// into view. With none selected: the newest, or the one at the top of the view when scrolled
+    /// back.
+    fn step_selection(&mut self, by: isize, cx: &mut Context<Self>) {
+        let Some(last) = self.messages.len().checked_sub(1) else {
+            return;
+        };
+        let t = self.timeline.read(cx);
+        let ix = match self.selected_ix() {
+            Some(i) => i.saturating_add_signed(by).min(last),
+            None if t.is_scrolled_up() => t.logical_scroll_top().item_ix.min(last),
+            None => last,
+        };
+        self.actions.selected = Some(key(&self.messages[ix]));
+        if ix == last {
+            // the timeline follows the newest again
+            self.timeline.update(cx, |t, cx| t.scroll_to_end(cx));
+        } else {
+            self.actions.shown.reveal.set(true);
+        }
+        cx.notify();
+    }
+
+    /// The selected row wasn't drawn in view, or its top was above it: it goes to the top of the
+    /// timeline.
+    // shortcut: one out of view below goes to the top too, not to the bottom (MessageScrollerState
+    // scrolls only to a row's top, and only a row drawn can ask for more); upgrade when it exposes
+    // ListState::scroll_to_reveal_item.
+    fn scroll_to_selected(&mut self, cx: &mut Context<Self>) {
+        if let Some(ix) = self.selected_ix() {
+            self.timeline.update(cx, |t, cx| t.scroll_to_item(ix, cx));
+        }
+    }
+
+    /// Opened from the keys: the selected message's menu (its right-click one), under its bubble.
+    /// Closed, it hands the keys back to the timeline, unless what was picked took them (Reply,
+    /// Edit). It closes too as its keys go elsewhere (Tab, a shortcut, its row scrolled away).
+    fn open_message_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(m) = self.selected_ix().map(|i| self.messages[i].clone()) else {
+            return;
+        };
+        let row = self.row_actions(&m, chrono::Utc::now().timestamp_millis());
+        if row.items.is_empty() {
+            return;
+        }
+        // drawn with its row: a row scrolled out of view comes back first
+        if !self.actions.shown.drawn.get() {
+            self.scroll_to_selected(cx);
+        }
+        let (act, timeline) = (self.action_cx(window, cx), self.actions.timeline.clone());
+        let menu = PopupMenu::build(window, cx, move |menu, window, cx| {
+            view::build_menu(menu.action_context(timeline), &row, &act, window, cx)
+        });
+        cx.subscribe(&menu, |app, _, _: &DismissEvent, cx| {
+            app.actions.menu = None;
+            cx.notify();
+        })
+        .detach();
+        let focus = menu.focus_handle(cx);
+        // its row gone, the keys are on the window's root: they go back to the timeline. Not as the
+        // window goes inactive: it is still open when the window comes back.
+        let gone = cx.on_focus_out(&focus, window, |_, _, window, cx| {
+            // deferred, as `Actions::new`'s
+            cx.defer_in(window, |app, window, cx| {
+                if window.is_window_active() {
+                    app.actions.menu = None;
+                    if app.focus.is_focused(window) {
+                        app.actions.timeline.focus(window, cx);
+                    }
+                    cx.notify();
+                }
+            })
+        });
+        focus.focus(window, cx);
+        self.actions.menu = Some((menu, gone));
+        cx.notify();
     }
 
     /// One of the open chat's loaded messages.
@@ -777,6 +943,19 @@ impl Hush {
             self.actions.reply_to = Some(m);
         }
     }
+
+    /// `--snapshot`'s timeline with the keys, Ana's long message selected; `menu`: its menu open.
+    pub(super) fn demo_selected(&mut self, menu: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let booked = self
+            .messages
+            .iter()
+            .find(|m| m.body.as_deref().is_some_and(|b| b.starts_with("Mum says")));
+        self.actions.selected = Some(key(booked.expect("the demo has Ana's long message")));
+        self.actions.timeline.focus(window, cx);
+        if menu {
+            cx.defer_in(window, |app, window, cx| app.open_message_menu(window, cx));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -785,8 +964,8 @@ mod tests {
     use std::collections::HashMap;
 
     use super::{
-        can_delete, can_edit, gone, is_reaction, last_editable, menu, mine, picked, pill, removes, settle, Item,
-        PillEntry, CHANGE_WINDOW_MS,
+        can_delete, can_edit, gone, is_reaction, last_editable, menu, mine, opens_menu, picked, pill, removes, settle,
+        Item, PillEntry, CHANGE_WINDOW_MS,
     };
     use sig_core::projection::{BodyRange, Message, MessageKey, MessageKind, MessageStatus, Reaction, TextStyle};
 
@@ -997,6 +1176,26 @@ mod tests {
     }
 
     #[test]
+    fn return_opens_a_messages_menu_and_off_macos_the_menu_key_and_shift_f10_too() {
+        let opens = |k: &'static str, mac| opens_menu(&gpui_kit::Keystroke::parse(k).unwrap(), mac);
+        for mac in [true, false] {
+            assert!(opens("enter", mac));
+            assert_eq!((opens("menu", mac), opens("shift-f10", mac)), (!mac, !mac));
+            // the composer's ⇧↩ and ⌥↩, a modified menu key, F10 alone or with Ctrl too, Space
+            for k in [
+                "shift-enter",
+                "alt-enter",
+                "ctrl-menu",
+                "f10",
+                "ctrl-shift-f10",
+                "space",
+            ] {
+                assert!(!opens(k, mac), "{k}");
+            }
+        }
+    }
+
+    #[test]
     fn the_first_character_given_is_the_reaction_if_it_is_one() {
         assert_eq!(picked("👍🏽"), Some("👍🏽"));
         assert_eq!(picked("😂 and more"), Some("😂"));
@@ -1067,8 +1266,8 @@ mod tests {
 #[cfg(all(test, feature = "snapshot"))]
 mod window_tests {
     use gpui_kit::{
-        gpui, AppContext as _, Context, EntityInputHandler as _, TestAppContext, VisualTestContext, Window,
-        WindowOptions,
+        gpui, point, px, AppContext as _, Context, Entity, EntityInputHandler as _, Focusable as _, Modifiers,
+        TestAppContext, VisualTestContext, Window, WindowOptions,
     };
 
     use super::super::attach::window_tests::with_core;
@@ -1094,6 +1293,270 @@ mod window_tests {
         tab_to(&mut cx, "reaction-0");
         press(&mut cx, "space");
         assert!(!picking(&cx), "pressed: the picker closes");
+    }
+
+    /// The demo chat in an active window: GPUI tells focus listeners only an active window's focus.
+    fn chat(cx: &mut TestAppContext) -> (VisualTestContext, Entity<Hush>) {
+        let (mut cx, hush) = open(Demo::Chat, cx);
+        cx.update(|window, _| window.activate_window());
+        (cx, hush)
+    }
+
+    /// The message ↑↓ selected.
+    fn selected(hush: &Entity<Hush>, cx: &VisualTestContext) -> Option<String> {
+        let at = |app: &Hush| app.selected_ix().and_then(|i| app.messages[i].body.clone());
+        hush.read_with(cx, |app, _| at(app))
+    }
+
+    #[gpui::test]
+    fn tab_reaches_the_timeline_where_up_and_down_move_the_selection(cx: &mut TestAppContext) {
+        let (mut cx, hush) = chat(cx);
+        tab_to(&mut cx, "messages");
+        let timeline = cx.debug_bounds("focused messages").expect("drawn");
+        let newest = "Dinner at 8? I'll bring dessert 🍰";
+        assert_eq!(
+            selected(&hush, &cx).as_deref(),
+            Some(newest),
+            "the newest, as the timeline takes the keys"
+        );
+        assert!(cx.debug_bounds("selected message").is_some(), "drawn selected");
+        cx.simulate_keystrokes("up up");
+        assert_eq!(selected(&hush, &cx).as_deref(), Some("Traffic is terrible today"));
+        cx.simulate_keystrokes("down down down");
+        assert_eq!(selected(&hush, &cx).as_deref(), Some(newest), "the newest stays");
+        // a click in the timeline (above its first message) leaves the keys where they were
+        let composer = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| hush.read(cx).composer.focus_handle(cx).is_focused(window))
+        };
+        cx.update(|window, cx| hush.read(cx).composer.focus_handle(cx).focus(window, cx));
+        cx.simulate_click(timeline.origin + point(px(8.), px(4.)), Modifiers::none());
+        assert!(composer(&mut cx));
+        assert_eq!(
+            cx.debug_bounds("selected message"),
+            None,
+            "shown only while the timeline has the keys"
+        );
+        // ⌥↓ is still Next Chat's
+        tab_to(&mut cx, "messages");
+        cx.simulate_keystrokes("alt-down");
+        let open = hush.read_with(&cx, |app, _| app.selected.clone());
+        assert_eq!(open, Some(format!("c:{}", crate::demo::ANA)));
+    }
+
+    #[gpui::test]
+    fn the_selected_message_is_brought_into_view(cx: &mut TestAppContext) {
+        let (mut cx, hush) = chat(cx);
+        hush.update(&mut cx, |app, cx| {
+            let mut all = crate::demo::history(60);
+            all.extend(crate::demo::messages());
+            app.set_messages(all, cx);
+        });
+        cx.run_until_parked();
+        tab_to(&mut cx, "messages");
+        let timeline = cx.debug_bounds("focused messages").expect("drawn");
+        let shown = |cx: &mut VisualTestContext, at: usize| {
+            let row = cx.debug_bounds("selected message").expect("the selected row is drawn");
+            assert!(
+                row.top() >= timeline.top() - px(1.) && row.bottom() <= timeline.bottom() + px(1.),
+                "row {at}: {row:?} in {timeline:?}"
+            );
+        };
+        // up past the top of the view, then back down past its bottom
+        for at in 0..40 {
+            cx.simulate_keystrokes("up");
+            shown(&mut cx, at);
+        }
+        for at in 0..40 {
+            cx.simulate_keystrokes("down");
+            shown(&mut cx, at);
+            // a row at a time: a jump would put it at the top
+            let row = cx.debug_bounds("selected message").expect("drawn");
+            assert!(row.top() > timeline.top() + px(1.), "row {at} went to the top");
+        }
+    }
+
+    #[gpui::test]
+    fn return_opens_the_selected_messages_actions_under_it_and_they_work(cx: &mut TestAppContext) {
+        let (mut cx, hush) = chat(cx);
+        let menu = |cx: &VisualTestContext| hush.read_with(cx, |app, _| app.actions.menu.is_some());
+        let composer = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| hush.read(cx).composer.focus_handle(cx).is_focused(window))
+        };
+        tab_to(&mut cx, "messages");
+        // the newest, at the window's foot: its menu stays in the window, and Esc closes it alone
+        cx.simulate_keystrokes("enter");
+        let window = cx.update(|window, _| window.viewport_size());
+        let shown = cx.debug_bounds("message menu").expect("the menu shows");
+        assert!(shown.bottom() <= window.height, "{shown:?} in {window:?}");
+        cx.simulate_keystrokes("escape");
+        assert!(!menu(&cx));
+        assert!(
+            cx.debug_bounds("focused messages").is_some(),
+            "the keys stay in the timeline"
+        );
+        assert_eq!(
+            selected(&hush, &cx).as_deref(),
+            Some("Dinner at 8? I'll bring dessert 🍰")
+        );
+        assert!(!composer(&mut cx));
+
+        // Ana's, five up (React, Reply, Copy): under its bubble, on her side
+        cx.simulate_keystrokes("up up up up up enter");
+        assert!(menu(&cx), "its menu opens");
+        let row = cx.debug_bounds("selected message").expect("drawn");
+        let under = cx.debug_bounds("message menu").expect("the menu shows");
+        let below = under.top() >= row.bottom() && under.top() <= row.bottom() + px(8.);
+        assert!(below && under.left() < row.center().x, "{under:?} under {row:?}");
+        cx.simulate_keystrokes("down down down enter");
+        let copied = cx.read_from_clipboard().and_then(|c| c.text());
+        assert_eq!(
+            copied.as_deref(),
+            Some("Don't tell Mum: the surprise is a cake from Dulce 🎂")
+        );
+        assert!(!menu(&cx));
+        assert!(
+            cx.debug_bounds("focused messages").is_some(),
+            "the keys are back in the timeline"
+        );
+        cx.simulate_keystrokes("enter down down enter");
+        let bar = hush.read_with(&cx, |app, _| app.composer_bar().map(|(_, title, ..)| title));
+        assert_eq!(bar.as_deref(), Some("Replying to Ana Popescu"));
+        assert!(composer(&mut cx));
+        assert_eq!(
+            cx.debug_bounds("selected message"),
+            None,
+            "shown only while the timeline has the keys"
+        );
+    }
+
+    #[gpui::test]
+    fn the_menu_closes_when_its_keys_go_elsewhere(cx: &mut TestAppContext) {
+        let (mut cx, hush) = chat(cx);
+        tab_to(&mut cx, "messages");
+        cx.simulate_keystrokes("enter");
+        assert!(hush.read_with(&cx, |app, _| app.actions.menu.is_some()));
+        // Find Chat takes the keys to the search field
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-k" } else { "ctrl-k" });
+        assert!(
+            hush.read_with(&cx, |app, _| app.actions.menu.is_none()),
+            "the menu closed"
+        );
+        assert_eq!(cx.debug_bounds("message menu"), None);
+        assert_eq!(cx.debug_bounds("selected message"), None);
+    }
+
+    #[gpui::test]
+    fn a_selection_out_of_view_comes_back_for_the_keys_and_its_menu(cx: &mut TestAppContext) {
+        let (mut cx, hush) = chat(cx);
+        hush.update(&mut cx, |app, cx| {
+            let mut all = crate::demo::history(60);
+            all.extend(crate::demo::messages());
+            app.set_messages(all, cx);
+        });
+        cx.run_until_parked();
+        let away = |cx: &mut VisualTestContext| {
+            hush.update(cx, |app, cx| app.timeline.update(cx, |t, cx| t.scroll_to_item(0, cx)));
+            cx.run_until_parked();
+        };
+        tab_to(&mut cx, "messages");
+        let timeline = cx.debug_bounds("focused messages").expect("drawn");
+        let inside = |cx: &mut VisualTestContext| {
+            let row = cx.debug_bounds("selected message").expect("the selected row is drawn");
+            assert!(row.top() >= timeline.top() - px(1.) && row.bottom() <= timeline.bottom() + px(1.));
+        };
+        // Bogdan's (not the deleted one above it, which has no menu)
+        cx.simulate_keystrokes("up up");
+        let chosen = selected(&hush, &cx);
+
+        // Return: the row comes into view with its menu, which has the keys
+        away(&mut cx);
+        assert_eq!(cx.debug_bounds("selected message"), None, "scrolled out of view");
+        cx.simulate_keystrokes("enter");
+        inside(&mut cx);
+        assert!(cx.debug_bounds("message menu").is_some(), "the menu shows");
+        cx.simulate_keystrokes("escape");
+        assert!(cx.debug_bounds("focused messages").is_some(), "Esc reached the menu");
+
+        // the keys coming back: the same message, in view
+        cx.update(|window, cx| hush.read(cx).composer.focus_handle(cx).focus(window, cx));
+        away(&mut cx);
+        tab_to(&mut cx, "messages");
+        assert_eq!(selected(&hush, &cx), chosen);
+        inside(&mut cx);
+
+        // its row scrolled away under the open menu: the menu closes, the keys stay in the timeline
+        cx.simulate_keystrokes("enter");
+        assert!(cx.debug_bounds("message menu").is_some());
+        away(&mut cx);
+        assert!(
+            hush.read_with(&cx, |app, _| app.actions.menu.is_none()),
+            "the menu closed"
+        );
+        assert!(cx.debug_bounds("focused messages").is_some());
+    }
+
+    #[gpui::test]
+    fn scrolled_back_the_timeline_takes_the_keys_on_a_message_in_view(cx: &mut TestAppContext) {
+        let (mut cx, hush) = chat(cx);
+        hush.update(&mut cx, |app, cx| {
+            let mut all = crate::demo::history(60);
+            all.extend(crate::demo::messages());
+            app.set_messages(all, cx);
+            app.timeline.update(cx, |t, cx| t.scroll_to_item(20, cx));
+        });
+        cx.run_until_parked();
+        tab_to(&mut cx, "messages");
+        let timeline = cx.debug_bounds("focused messages").expect("drawn");
+        let row = cx.debug_bounds("selected message").expect("the selected row is drawn");
+        assert!(row.top() >= timeline.top() - px(1.) && row.bottom() <= timeline.bottom() + px(1.));
+        let at = hush.read_with(&cx, |app, _| app.selected_ix());
+        assert_eq!(at, Some(20), "the top one in view, not the newest");
+    }
+
+    #[gpui::test]
+    fn return_and_up_on_a_control_in_a_message_are_the_controls(cx: &mut TestAppContext) {
+        let (mut cx, hush) = chat(cx);
+        tab_to(&mut cx, "messages");
+        let before = selected(&hush, &cx);
+        tab_to(&mut cx, "pill");
+        cx.simulate_keystrokes("up");
+        press(&mut cx, "enter");
+        assert!(cx.debug_bounds("reactors").is_some(), "who reacted shows");
+        assert!(
+            hush.read_with(&cx, |app, _| app.actions.menu.is_none()),
+            "no message menu"
+        );
+        assert_eq!(selected(&hush, &cx), before, "↑ there isn't the timeline's");
+    }
+
+    #[gpui::test]
+    fn esc_in_a_chat_without_a_composer_leaves_the_keys_in_the_timeline(cx: &mut TestAppContext) {
+        let (mut cx, hush) = chat(cx);
+        hush.update(&mut cx, |app, cx| {
+            let family = app.chats.iter_mut().find(|c| c.id == "g:01").expect("the demo's group");
+            family.message_request = true;
+            cx.notify();
+        });
+        tab_to(&mut cx, "messages");
+        cx.simulate_keystrokes("escape");
+        assert!(selected(&hush, &cx).is_some());
+        assert!(cx.debug_bounds("focused messages").is_some());
+    }
+
+    #[gpui::test]
+    fn esc_gives_the_keys_back_to_the_composer_where_up_edits_our_last(cx: &mut TestAppContext) {
+        let (mut cx, hush) = chat(cx);
+        tab_to(&mut cx, "messages");
+        cx.simulate_keystrokes("up");
+        assert!(selected(&hush, &cx).is_some());
+        cx.simulate_keystrokes("escape");
+        assert!(hush.read_with(&cx, |app, _| app.actions.selected.is_none()));
+        assert!(cx.update(|window, cx| hush.read(cx).composer.focus_handle(cx).is_focused(window)));
+        cx.simulate_keystrokes("up");
+        assert!(
+            hush.read_with(&cx, |app, _| app.actions.editing()),
+            "↑ in the empty composer edits"
+        );
     }
 
     #[gpui::test]

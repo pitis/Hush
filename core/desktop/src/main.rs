@@ -196,6 +196,10 @@ pub enum Demo {
     NewGroup,
     /// The chat, replying to a message whose buttons and reaction picker show.
     Reply,
+    /// The chat with the keys in its timeline, Ana's long message selected.
+    Selected,
+    /// That message's menu opened from the keys.
+    SelectedMenu,
     /// A chat's pictures, recordings and files, and files waiting to be sent.
     Files,
     /// That chat, our photo's right-click menu open: its file's items, then its message's.
@@ -284,6 +288,8 @@ fn snapshot(dir: std::path::PathBuf) {
                 ("chat", Demo::Chat),
                 ("new-group", Demo::NewGroup),
                 ("reply", Demo::Reply),
+                ("selected", Demo::Selected),
+                ("selected-menu", Demo::SelectedMenu),
                 ("files", Demo::Files),
                 ("file-menu", Demo::FileMenu),
                 ("compose", Demo::Compose),

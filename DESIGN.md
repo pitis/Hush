@@ -164,7 +164,7 @@ system's accent), with colour reserved for messages. Two sources:
 - **Accent** (#007AFF light / #0A84FF dark): the selected chat while the window is active (white
   text on it), unread badges, the send button, mentions, link-style actions (the connection's
   Retry, View Safety Number), the history transfer's progress, the "New messages" pill; the picked
-  mention at 30%.
+  mention at 30%, the message selected from the keys at 20%.
 
 ### Neutral
 - **Window** (#FFFFFF / #1B1B1D): the conversation, the toolbar and dialog cards.
@@ -305,6 +305,15 @@ have one, and the window's frame where Hush draws the title bar.
 - Reactions: a pill (field fill, a 2px window-coloured border) over the bubble's lower edge, each
   emoji at 12 (with its count when more than one), ours tinted. A click lists who reacted, ours
   with Remove.
+- From the keys: the timeline is a Tab stop of its own. Taking the keys it selects the newest
+  message (or, scrolled back, the top one in view), or brings back into view the one still
+  selected (Esc or another chat drops it); ↑↓ move the selection, scrolling it into view a row at a
+  time. The selection is a band of the accent at 20% behind the message's line (its avatar,
+  sender's name, bubble and reactions), 2 above and below it and 8 past its sides, with 8 corners,
+  shown while the timeline or its menu has the keys. Return (off macOS the menu key or ⇧F10 too)
+  opens More's menu 4 under the bubble, from its outer edge, kept in the window; it closes as its
+  keys go elsewhere. Esc gives the keys back to the composer (in a request, which has none, they
+  stay).
 
 ### Typing bubble
 - While someone types, the timeline ends with an incoming bubble (14×12 padding, 18 corners) of
@@ -385,7 +394,8 @@ have one, and the window's frame where Hush draws the title bar.
 - **Do** collapse repeated notices into one, with one action.
 - **Do** keep every keyboard path on every system, Ctrl for ⌘ off macOS: ⌘K, ⌘F, ⇧⌘F, ⌥↑↓, ⌥⇧↑↓,
   ⌘1–9, ⇧⌘T, ⇧⌘C, ⇧⌘A, ⌘Q, ⌘ and comma (Settings), ⌃⌘S (Ctrl+Shift+S), ↩, ⇧↩, ⌥↩, ↑, Esc, and
-  ⌘B, ⌘I, ⇧⌘X, ⌘E, ⇧⌘B in the composer.
+  ⌘B, ⌘I, ⇧⌘X, ⌘E, ⇧⌘B in the composer; ↑↓, ↩ (the menu key or ⇧F10 too off macOS) and Esc in
+  the timeline.
 
 ### Don't:
 - **Don't** look like a web app in a window: no custom title bar or window buttons where the system

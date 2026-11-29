@@ -768,7 +768,7 @@ impl Hush {
         }
     }
 
-    fn render_chat(&self, p: Palette, cx: &mut Context<Self>) -> Div {
+    fn render_chat(&self, p: Palette, window: &Window, cx: &mut Context<Self>) -> Div {
         let open = self
             .selected
             .as_ref()
@@ -802,7 +802,7 @@ impl Hush {
         let this = cx.entity().downgrade();
         let mut row_style = StyleRefinement::default();
         row_style.padding.bottom = Some(px(0.).into());
-        let act = self.action_cx(cx);
+        let act = self.action_cx(window, cx);
         v_flex()
             .flex_1()
             .h_full()
@@ -868,7 +868,8 @@ impl Hush {
                     .with_row_style(row_style),
                     p,
                 )
-                .map(|timeline| options::with_wallpaper(self.with_events(timeline, c, p, cx), c, cx)),
+                .map(|timeline| options::with_wallpaper(self.with_events(timeline, c, p, cx), c, cx))
+                .map(|timeline| self.with_keys(timeline, window, cx)),
             )
             .child(if answer_first {
                 self.render_request_bar(c, p, cx)
@@ -1101,10 +1102,20 @@ fn render_row(row: &Row, out_fill: &Background, act: &ActionCx, this: &WeakEntit
         Gutter::Blank => Some(div().size(px(28.)).flex_none()),
         Gutter::Avatar { id, name, picture } => Some(avatar(id, name, picture.clone(), 28.)),
     };
+    let selected = actions::view::selected(&row.actions, act);
     v_flex()
         .id(row.actions.id.clone())
         .role(Role::ListItem)
         .aria_label(row.label.clone())
+        // read out as the timeline's current message
+        .when(selected, |this| {
+            this.aria_selected(true)
+                .aria_active_descendant()
+                .relative()
+                .child(actions::view::in_view(act))
+                // where the window tests find it (recorded only in debug builds with `snapshot`)
+                .debug_selector(|| "selected message".into())
+        })
         .w_full()
         .px(px(16.))
         .children(events::render(&row.events, row.backed, this, p))
@@ -1121,6 +1132,9 @@ fn render_row(row: &Row, out_fill: &Background, act: &ActionCx, this: &WeakEntit
                     } else {
                         this.pr(px(80.))
                     }
+                })
+                .when(selected, |this| {
+                    this.relative().child(actions::view::band(row.first, p))
                 })
                 .children(gutter)
                 .child(
@@ -1402,7 +1416,7 @@ impl Render for Hush {
                 .when(!self.layout.sidebar.hidden, |row| {
                     row.child(self.render_sidebar(p, cx)).child(layout::sidebar_edge())
                 })
-                .child(self.render_chat(p, cx)),
+                .child(self.render_chat(p, window, cx)),
             Screen::Unlinked => self.render_unlinked(p, cx),
             Screen::Failed(e) => {
                 v_flex()
