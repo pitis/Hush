@@ -107,6 +107,7 @@ struct Shared {
     /// The user accepted before that: taken as soon as it rings.
     accept_pending: bool,
     /// When each offer handed to RingRTC was sent, by call id, until RingRTC's first state for it.
+    /// Kept across calls: a batch of offers can outlast the call one of them starts.
     offers: std::collections::HashMap<u64, i64>,
 }
 
@@ -418,7 +419,10 @@ impl Bridge {
                 peer_aci: remote_peer_id.to_owned(),
                 kind: ChatEventKind::MissedCall,
                 value: None,
-                at: offered_at.unwrap_or(now),
+                at: offered_at.unwrap_or_else(|| {
+                    tracing::warn!(call = %call_id, "a rejected offer's send time is unknown: recorded now");
+                    now
+                }),
             });
             return;
         }
@@ -433,7 +437,6 @@ impl Bridge {
                 starting: false,
                 ringing: false,
                 accept_pending: false,
-                // others may be on their way to RingRTC still
                 offers: std::mem::take(&mut shared.offers),
             };
         }
@@ -649,6 +652,44 @@ mod tests {
         }
     }
 
+    /// Through the engine: an offer delivered a day late is missed when it was sent.
+    #[test]
+    fn an_offer_delivered_late_is_missed_when_it_was_sent() {
+        use ringrtc::core::signaling::{Message, Offer};
+        const OFFERED: i64 = 1_000;
+        let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel();
+        let events = Arc::new(Recorder(Mutex::new(vec![])));
+        let tx = spawn(1, events.clone(), out_tx);
+        tx.send(CallCommand::Incoming {
+            sender_aci: BOB.into(),
+            sender_device_id: 1,
+            age_secs: 86_400,
+            sent_at_ms: OFFERED,
+            sender_identity_key: vec![],
+            receiver_identity_key: vec![],
+            calls: vec![wire::IncomingCall {
+                call_id: CallId::new(5),
+                message: Message::Offer(Offer::new(CallMediaType::Audio, vec![]).unwrap()),
+            }],
+        })
+        .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            match out_rx.try_recv() {
+                Ok(CallOutput::ChatEvent { peer_aci, kind, at, .. }) => {
+                    assert_eq!((peer_aci.as_str(), kind, at), (BOB, ChatEventKind::MissedCall, OFFERED));
+                    return;
+                }
+                Ok(_) => {}
+                Err(_) => {
+                    let said = events.0.lock().unwrap().clone();
+                    assert!(std::time::Instant::now() < deadline, "no missed call in 5s: {said:?}");
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            }
+        }
+    }
+
     // The Bridge is RingRTC's view of us; it is plain state plus channels, so its sequencing is
     // tested without the engine.
 
@@ -753,42 +794,17 @@ mod tests {
         assert!(h.bridge.shared.lock().unwrap().active.is_none());
         assert!(h.bridge.shared.lock().unwrap().offers.is_empty(), "its time is let go");
         assert!(phases(&h).is_empty(), "nothing to show");
-    }
-
-    /// Through the engine: an offer delivered a day late is missed when it was sent.
-    #[test]
-    fn an_offer_delivered_late_is_missed_when_it_was_sent() {
-        use ringrtc::core::signaling::{Message, Offer};
-        const OFFERED: i64 = 1_000;
-        let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel();
-        let tx = spawn(1, Arc::new(Quiet), out_tx);
-        tx.send(CallCommand::Incoming {
-            sender_aci: BOB.into(),
-            sender_device_id: 1,
-            age_secs: 86_400,
-            sent_at_ms: OFFERED,
-            sender_identity_key: vec![],
-            receiver_identity_key: vec![],
-            calls: vec![wire::IncomingCall {
-                call_id: CallId::new(5),
-                message: Message::Offer(Offer::new(CallMediaType::Audio, vec![]).unwrap()),
-            }],
-        })
-        .unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        loop {
-            match out_rx.try_recv() {
-                Ok(CallOutput::ChatEvent { peer_aci, kind, at, .. }) => {
-                    assert_eq!((peer_aci.as_str(), kind, at), (BOB, ChatEventKind::MissedCall, OFFERED));
-                    return;
-                }
-                Ok(_) => {}
-                Err(_) => {
-                    assert!(std::time::Instant::now() < deadline, "no missed call in 5s");
-                    std::thread::sleep(std::time::Duration::from_millis(20));
-                }
-            }
-        }
+        // one whose time is unknown is recorded when it reaches us, as before
+        h.bridge.state_changed(
+            BOB,
+            CallId::new(6),
+            CallState::Rejected(RejectReason::ReceivedOfferWhileActive),
+            5_000,
+        );
+        assert!(matches!(
+            h.out_rx.try_recv(),
+            Ok(CallOutput::ChatEvent { at: 5_000, .. })
+        ));
     }
 
     #[test]
