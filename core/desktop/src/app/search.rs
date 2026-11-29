@@ -66,10 +66,14 @@ pub fn keys() -> [KeyBinding; 2] {
 }
 
 impl Hush {
-    /// The sidebar is there, with no dialog over it (nor the history transfer's progress).
+    /// The sidebar is there, with nothing over it.
     pub(super) fn can_search(&self) -> bool {
+        self.history.is_none() && self.chats_on_top()
+    }
+
+    /// The chats, with nothing over them but the history transfer's screen, if that.
+    pub(super) fn chats_on_top(&self) -> bool {
         matches!(self.screen, Screen::Chats)
-            && self.history.is_none()
             && self.dialog.is_none()
             && self.group.is_none()
             && !self.safety.showing()
