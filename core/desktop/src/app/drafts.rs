@@ -99,10 +99,10 @@ impl Hush {
         })
         .detach();
         let (failures, mut failed) = unbounded::<CoreError>();
-        // off the main thread, which quitting from the Dock or at logout blocks while it waits
+        // off the main thread, which GPUI's own quit blocks while it waits (`quitting::ended`)
         let done = cx.background_spawn(async move {
             write(&client, queued, |e| {
-                // here: the main thread may be blocked for good (quitting from the Dock)
+                // here: the main thread may be blocked for good (`quitting::ended`)
                 tracing::warn!(error = %e, "a draft couldn't be kept");
                 let _ = failures.unbounded_send(e);
             })

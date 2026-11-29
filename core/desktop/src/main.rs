@@ -29,6 +29,8 @@ fn main() {
     if app::folder().is_some_and(|folder| app::running::show_running(&folder)) {
         return;
     }
+    #[cfg(target_os = "macos")]
+    app::quitting::install();
     // the whole Lucide set: the default one lacks icons used here (the clock, for one)
     gpui_kit::application()
         .with_assets(gpui_kit::assets::AllAssets)
@@ -56,6 +58,7 @@ fn main() {
             app::systray::start(window, hush.downgrade(), cx);
             app::network::watch(hush.downgrade(), cx);
             app::running::start(window, hush.downgrade(), cx);
+            app::quitting::start(cx);
             cx.activate(true);
         });
 }
