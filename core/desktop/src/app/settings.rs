@@ -663,6 +663,7 @@ mod window_tests {
 
     use gpui_kit::component::{Theme, ThemeMode};
     use gpui_kit::{gpui, AnyWindowHandle, AppContext as _, Context, Entity, TestAppContext, Window, WindowOptions};
+    use gpui_kit::{Modifiers, VisualTestContext};
     use sig_core::CoreError;
 
     use super::super::attach::window_tests::with_core;
@@ -1061,6 +1062,31 @@ mod window_tests {
         );
         cx.simulate_keystrokes(window, "escape");
         assert!(hush.read_with(cx, |app, _| app.settings.panel.is_none()));
+    }
+
+    #[gpui::test]
+    fn the_gear_opens_it_from_every_screen(cx: &mut TestAppContext) {
+        for (name, screen) in [
+            ("chats", Demo::Chat),
+            ("link", Demo::Link),
+            ("unlinked", Demo::Unlinked),
+            ("failed", Demo::Link),
+        ] {
+            let (window, hush) = open(screen, cx);
+            if name == "failed" {
+                act(window, &hush, cx, |app, _, _| {
+                    app.screen = Screen::Failed("this system has no folder for app data".into())
+                });
+            }
+            let mut vcx = VisualTestContext::from_window(window, cx);
+            let gear = vcx.debug_bounds("open-settings");
+            let gear = gear.unwrap_or_else(|| panic!("the {name} screen has the gear"));
+            vcx.simulate_click(gear.center(), Modifiers::none());
+            assert!(
+                hush.read_with(cx, |app, _| app.settings_open()),
+                "the {name} screen's gear"
+            );
+        }
     }
 
     #[gpui::test]

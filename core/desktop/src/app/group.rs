@@ -269,6 +269,9 @@ impl Hush {
         let Some(id) = self.group.as_ref().map(|g| g.id.clone()) else {
             return;
         };
+        // shortcut: every file shows, not only pictures as in the Mac app's picker (`[.image]`);
+        // GPUI's has no type filter. One that isn't a picture is refused below; filter once
+        // `PathPromptOptions` can
         let chosen = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
