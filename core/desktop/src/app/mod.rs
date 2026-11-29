@@ -279,12 +279,13 @@ impl EventListener for Listener {
     }
 }
 
-/// How long a launch waits for the data while the Hush that has it quits (its core stops within
-/// 5 s), trying again this often.
+/// How long a launch waits for the data while the Hush that has it quits (which waits 5 s at most
+/// for its core, sig-core's `STOP_WITHIN`, then ends), trying again this often.
 const QUITTING_WITHIN: Duration = Duration::from_millis(if cfg!(test) { 1000 } else { 6000 });
 const TRY_AGAIN: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 250 });
 
-/// The core over this computer's data folder, and that folder.
+/// The core over this computer's data folder, and that folder. Waits up to `QUITTING_WITHIN`: run
+/// it off the window's thread (`boot`), which shows the spinner meanwhile.
 fn open(home: &Home, events: UnboundedSender<CoreEvent>) -> Result<(Arc<Client>, PathBuf), String> {
     let data_dir = home.folder.clone();
     let dir = data_dir
@@ -293,8 +294,8 @@ fn open(home: &Home, events: UnboundedSender<CoreEvent>) -> Result<(Arc<Client>,
         .to_owned();
     let key = (home.key)()?;
     let listener = Arc::new(Listener(events));
-    // another Hush has it, one this launch couldn't reach (`running`): it may be quitting. Off the
-    // window's thread, which shows the spinner meanwhile.
+    // the data open already: another Hush has it, one this launch couldn't reach (`running`), and
+    // it may be quitting
     let waits = Instant::now() + QUITTING_WITHIN;
     let client = loop {
         match Client::open(dir.clone(), key.clone(), listener.clone()) {

@@ -127,8 +127,9 @@ fn unhide() {
 
 /// A launch: asks the Hush running over `folder` to show its window; true once it answered (it
 /// brings the window up as it can).
-/// False with none running or one that can't be reached: this launch goes on, waits a few seconds
-/// if the data is open already (one quitting lets it go), and says so if it stays open.
+/// False with none running or one that can't be reached: this launch goes on (`open`), waits a few
+/// seconds if the data is open already (one quitting lets it go), and says Hush is already running
+/// if it stays open.
 pub fn show_running(folder: &Path) -> bool {
     let ask = || -> io::Result<bool> {
         let found = std::fs::read_to_string(folder.join(FILE))?;
