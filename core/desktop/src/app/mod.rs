@@ -929,6 +929,7 @@ impl Hush {
         }
         self.contacts = addable(&all, self.own_aci.as_deref());
         self.chats = all;
+        self.chats_loaded(cx);
         self.chats_counted(cx);
         // an archive that emptied (the last chat unarchived, or written in) closes
         self.chat_actions.archive &= self.chats.iter().any(|c| c.archived);

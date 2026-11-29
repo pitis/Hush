@@ -559,6 +559,19 @@ impl Hush {
         }
     }
 
+    /// The chat list was loaded again: if the open chat can't be written in any more (blocked, a
+    /// request again, here or on the phone), a reply or edit in it ends as Esc ends it, with nothing
+    /// said: the bar in place of the composer says why.
+    pub(super) fn chats_loaded(&mut self, cx: &mut Context<Self>) {
+        if self.has_composer() {
+            return;
+        }
+        self.actions.reply_to = None;
+        if self.actions.editing.is_some() {
+            self.stop_editing_later(cx);
+        }
+    }
+
     /// The open chat's messages were loaded again: the details of the rows that `came` in are
     /// read, the rows that went take theirs with them, and a reply to one deleted meanwhile (here
     /// or on the phone), or an edit of one deleted elsewhere, ends (`confirm_delete` ends an edit
@@ -593,7 +606,12 @@ impl Hush {
     /// The message being edited is gone: the edit ends, and the user is told why.
     fn edit_gone(&mut self, cx: &mut Context<Self>) {
         self.error = Some("The message you were editing was deleted or disappeared, so the edit wasn't sent.".into());
-        // restoring the draft needs the window, which a load or an event doesn't have
+        self.stop_editing_later(cx);
+    }
+
+    /// `stop_editing` from a load or an event: restoring the draft needs the window, which they
+    /// don't have.
+    fn stop_editing_later(&mut self, cx: &mut Context<Self>) {
         let (this, window) = (cx.entity().downgrade(), self.actions.window);
         cx.defer(move |cx| {
             let _ = window.update(cx, |_, window, cx| {
@@ -1629,6 +1647,52 @@ mod window_tests {
         tab_to(&mut cx, "messages");
         cx.simulate_keystrokes("enter down down down enter");
         assert_eq!(bar(&cx).as_deref(), Some("Editing message"), "the keys' menu");
+    }
+
+    #[gpui::test]
+    fn a_reply_or_edit_ends_as_on_esc_when_its_chat_loses_its_composer(cx: &mut TestAppContext) {
+        let (mut cx, hush) = chat(cx);
+        let bar = |cx: &VisualTestContext| hush.read_with(cx, |app, _| app.composer_bar().map(|(_, title, ..)| title));
+        let typed = |cx: &VisualTestContext| hush.read_with(cx, |app, cx| app.composer.read(cx).value().to_string());
+        let draft = |cx: &VisualTestContext| hush.read_with(cx, |app, _| app.drafts.get("g:01").cloned());
+        // the chats as the core lists them again after any change; blocked from the sidebar, the
+        // family's group comes back blocked (the demo has no core: the reload stands in for the block)
+        let reload = |cx: &mut VisualTestContext, blocked: bool| {
+            let mut chats = crate::demo::chats();
+            chats
+                .iter_mut()
+                .find(|c| c.id == "g:01")
+                .expect("the demo's group")
+                .blocked = blocked;
+            hush.update(cx, |app, cx| app.set_chats(chats, cx));
+            cx.run_until_parked();
+        };
+        let ours = hush.read_with(&cx, |app, _| {
+            app.messages.iter().rev().find(|m| m.is_outgoing && !m.deleted).cloned()
+        });
+        let ours = ours.expect("one of ours");
+
+        cx.update(|window, cx| hush.update(cx, |app, cx| app.reply(&ours, window, cx)));
+        cx.simulate_input("half a reply");
+        reload(&mut cx, false);
+        assert_eq!(bar(&cx).as_deref(), Some("Replying to yourself"), "a reload keeps it");
+        reload(&mut cx, true);
+        assert_eq!(bar(&cx), None, "blocked: the reply ends");
+        assert_eq!(typed(&cx), "half a reply", "not sent");
+        assert_eq!(draft(&cx).as_deref(), Some("half a reply"));
+        reload(&mut cx, false);
+        assert_eq!(bar(&cx), None, "unblocked: it doesn't come back");
+
+        cx.update(|window, cx| hush.update(cx, |app, cx| app.start_editing(&ours, window, cx)));
+        reload(&mut cx, false);
+        assert_eq!(bar(&cx).as_deref(), Some("Editing message"), "a reload keeps it");
+        reload(&mut cx, true);
+        assert_eq!(bar(&cx), None, "blocked: the edit ends");
+        assert_eq!(typed(&cx), "half a reply", "the draft it replaced is back");
+        assert_eq!(draft(&cx).as_deref(), Some("half a reply"));
+        assert_eq!(hush.read_with(&cx, |app, _| app.error.clone()), None, "nothing said");
+        reload(&mut cx, false);
+        assert_eq!(bar(&cx), None, "unblocked: it doesn't come back");
     }
 
     #[gpui::test]
