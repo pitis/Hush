@@ -14,7 +14,7 @@ use gpui_kit::*;
 use sig_core::projection::{ChatEvent, ChatEventKind, Conversation, ConversationKind, Message};
 
 use super::options::backed;
-use super::view::{day_line, icon, label};
+use super::view::{day_line, icon, label, pressable};
 use super::{describe, Hush};
 use crate::style::Palette;
 use crate::text;
@@ -297,8 +297,8 @@ pub(super) fn render<'a>(
             } else {
                 "Reset Secure Session…"
             };
-            div()
-                .id("reset-session")
+            // a tab stop while it resets too, so the keys stay where they were
+            pressable(div().id("reset-session"))
                 .role(Role::Button)
                 .aria_label(words)
                 .text_size(px(12.))
@@ -312,8 +312,7 @@ pub(super) fn render<'a>(
         });
         let safety = l.safety.clone().map(|(aci, who)| {
             let this = this.clone();
-            div()
-                .id("view-safety-number")
+            pressable(div().id("view-safety-number"))
                 .role(Role::Button)
                 .aria_label("View Safety Number")
                 .text_size(px(12.))
@@ -591,10 +590,22 @@ mod window_tests {
     use sig_core::CoreEvent;
 
     use super::super::attach::window_tests::with_core;
+    use super::super::view::window_tests::{press, tab_to};
     use super::super::{Hush, PAGE};
     use super::Line;
     use crate::demo::{ANA, ME};
     use crate::Demo;
+
+    #[gpui::test]
+    fn a_notices_action_is_pressed_from_the_keyboard(cx: &mut TestAppContext) {
+        let (mut cx, hush) = super::super::view::window_tests::open(Demo::Events, cx);
+        tab_to(&mut cx, "view-safety-number");
+        press(&mut cx, "space");
+        assert!(
+            hush.read_with(&cx, |app, _| app.safety.showing()),
+            "the safety number shows"
+        );
+    }
 
     fn open(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Hush>) {
         let opened = cx.update(|cx| {

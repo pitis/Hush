@@ -11,7 +11,7 @@ use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::message_scroller::MessageScroller;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{h_flex, v_flex, Disableable, FocusTrapElement, Icon, Sizable};
+use gpui_kit::component::{h_flex, v_flex, Disableable, FocusTrapElement, Icon, Sizable, ThemeStyled as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use sig_core::projection::{Conversation, ConversationKind, MessageKind, MessageStatus};
@@ -723,8 +723,7 @@ impl Hush {
                         .line_clamp(3),
                 )
                 .child(
-                    div()
-                        .id("error-close")
+                    pressable(div().id("error-close"))
                         .role(Role::Button)
                         .aria_label("Dismiss")
                         .cursor_pointer()
@@ -757,8 +756,7 @@ impl Hush {
                 line.child(icon("wifi-off", 12., p.secondary))
                     .child(label("connection", Role::Status, "Offline").flex_1())
                     .child(
-                        div()
-                            .id("reconnect")
+                        pressable(div().id("reconnect"))
                             .role(Role::Button)
                             .aria_label("Retry")
                             .cursor_pointer()
@@ -986,6 +984,13 @@ impl Hush {
                 .bg(p.window)
                 .border_1()
                 .border_color(p.separator)
+                // once it failed, Esc is Continue Without History; before, a stray Esc would give the
+                // history up
+                .on_key_down(cx.listener(move |this, e: &KeyDownEvent, _, cx| {
+                    if failed && e.keystroke.key == "escape" {
+                        this.cancel_history(cx);
+                    }
+                }))
                 .child(progress)
                 .child(label("history-title", Role::Status, title).font_weight(FontWeight::BOLD))
                 .children(detail.map(|d| {
@@ -1320,6 +1325,59 @@ pub(super) fn label(id: impl Into<ElementId>, role: Role, text: impl Into<Shared
     div().id(id).role(role).aria_label(text.clone()).child(text)
 }
 
+/// One of Hush's own small controls (with an id, a role and a label), kept to the keys as
+/// gpui-component's buttons are: Tab reaches it, Return or Space presses it (GPUI clicks a focused
+/// element as either is let go), it has the theme's focus ring while it has the keys, and a click
+/// leaves the keys where they were.
+pub(super) fn pressable(control: Stateful<Div>) -> Pressable {
+    Pressable(control)
+}
+
+#[derive(IntoElement)]
+pub(super) struct Pressable(Stateful<Div>);
+
+// built on as the div it wraps (a click, a context menu, a popover's trigger); its focus handle, tab
+// order and, while it has the keys, debug selector are its own
+impl InteractiveElement for Pressable {
+    fn interactivity(&mut self) -> &mut Interactivity {
+        self.0.interactivity()
+    }
+}
+
+impl StatefulInteractiveElement for Pressable {}
+
+impl ParentElement for Pressable {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.0.extend(elements)
+    }
+}
+
+impl Styled for Pressable {
+    fn style(&mut self) -> &mut StyleRefinement {
+        self.0.style()
+    }
+}
+
+impl RenderOnce for Pressable {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let id = Element::id(&self.0).expect("a control has an id");
+        let focus = window
+            .use_keyed_state(id.clone(), cx, |_, cx| cx.focus_handle().tab_stop(true))
+            .read(cx)
+            .clone();
+        let focused = focus.is_focused(window);
+        self.0
+            .track_focus(&focus)
+            // any button: a right-click's menu would hand the keys back to the control, not where they were
+            .on_any_mouse_down(|_, window, _| window.prevent_default())
+            .when(focused, |this| {
+                // the window tests find what has the keys by this
+                this.focus_ring_style(window, cx)
+                    .debug_selector(|| format!("focused {id}"))
+            })
+    }
+}
+
 impl Render for Hush {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.files.new_frame();
@@ -1397,16 +1455,143 @@ impl Render for Hush {
 
 /// The window's layers in a real (headless) window: `cargo test -p hush-desktop --features snapshot`.
 #[cfg(all(test, feature = "snapshot"))]
-mod window_tests {
+pub(in crate::app) mod window_tests {
     use std::cell::Cell;
     use std::rc::Rc;
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use gpui_kit::{gpui, AppContext as _, Modifiers, TestAppContext, VisualTestContext, WindowOptions};
-    use sig_core::HistoryStage;
+    use gpui_kit::{
+        gpui, AppContext as _, Entity, KeyUpEvent, Keystroke, Modifiers, TestAppContext, VisualTestContext,
+        WindowOptions,
+    };
+    use sig_core::{CoreEvent, HistoryStage};
 
     use super::super::{now_ms, to_next_minute, Hush};
     use crate::Demo;
+
+    /// `screen` in a real (headless) window, with the app's shortcuts.
+    pub(in crate::app) fn open(screen: Demo, cx: &mut TestAppContext) -> (VisualTestContext, Entity<Hush>) {
+        let (window, hush) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.bind_keys(crate::key_bindings());
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| Hush::demo(screen, window, cx))
+            })
+            .expect("the window opens")
+        });
+        let cx = VisualTestContext::from_window(window, cx);
+        cx.run_until_parked();
+        (cx, hush)
+    }
+
+    /// Tab until the control with id `control` has the keys (its ring is drawn), or fails.
+    pub(in crate::app) fn tab_to(cx: &mut VisualTestContext, control: &str) {
+        let focused: &'static str = format!("focused {control}").leak();
+        for _ in 0..200 {
+            cx.simulate_keystrokes("tab");
+            if cx.debug_bounds(focused).is_some() {
+                return;
+            }
+        }
+        panic!("Tab never reaches {control}");
+    }
+
+    /// `key` pressed and let go: a focused control is pressed as Return or Space is let go.
+    pub(in crate::app) fn press(cx: &mut VisualTestContext, key: &'static str) {
+        cx.simulate_keystrokes(key);
+        let keystroke = Keystroke::parse(key).unwrap();
+        cx.simulate_event(KeyUpEvent { keystroke });
+        cx.run_until_parked();
+    }
+
+    /// What the app says, once the core answers from its own threads.
+    pub(in crate::app) fn said(hush: &Entity<Hush>, cx: &mut TestAppContext) -> String {
+        for _ in 0..200 {
+            cx.run_until_parked();
+            if let Some(error) = hush.update(cx, |app, _| app.error.take()) {
+                return error;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("nothing was said");
+    }
+
+    #[gpui::test]
+    fn the_error_banners_close_is_pressed_from_the_keyboard(cx: &mut TestAppContext) {
+        let (mut cx, hush) = open(Demo::Chat, cx);
+        hush.update(&mut cx, |app, cx| {
+            app.error = Some("Couldn't send".into());
+            cx.notify();
+        });
+        tab_to(&mut cx, "error-close");
+        press(&mut cx, "enter");
+        assert_eq!(hush.read_with(&cx, |app, _| app.error.clone()), None);
+    }
+
+    /// The core's events, kept to look at.
+    struct Kept(Arc<Mutex<Vec<CoreEvent>>>);
+
+    impl sig_core::EventListener for Kept {
+        fn on_event(&self, event: CoreEvent) {
+            self.0.lock().unwrap().push(event);
+        }
+    }
+
+    #[gpui::test]
+    fn esc_continues_without_the_history_only_once_the_transfer_failed(cx: &mut TestAppContext) {
+        let (mut cx, hush) = open(Demo::Chat, cx);
+        let data = std::env::temp_dir().join(format!("hush-desktop-history-esc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        std::fs::create_dir_all(&data).unwrap();
+        let events = Arc::new(Mutex::new(vec![]));
+        let client = sig_core::Client::open(
+            data.to_str().unwrap().into(),
+            "ab".repeat(32),
+            Arc::new(Kept(events.clone())),
+        )
+        .unwrap();
+        // never dropped: see `with_core`
+        std::mem::forget(client.clone());
+        hush.update(&mut cx, |app, _| app.client = Some(client));
+        cx.executor().allow_parking();
+        let ended = || {
+            let events = events.lock().unwrap();
+            events.iter().any(|e| {
+                matches!(
+                    e,
+                    CoreEvent::HistoryProgress {
+                        stage: HistoryStage::NoHistory,
+                        ..
+                    }
+                )
+            })
+        };
+        // Esc, then as long as the core takes to answer
+        let esc_at = |stage, cx: &mut VisualTestContext| {
+            hush.update(cx, |app, cx| {
+                app.history = Some((stage, 0, 0));
+                cx.notify();
+            });
+            cx.run_until_parked();
+            cx.simulate_keystrokes("escape");
+            for _ in 0..200 {
+                if ended() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        // while it waits for the phone or runs, Esc keeps it
+        for stage in [HistoryStage::Waiting, HistoryStage::Downloading] {
+            esc_at(stage, &mut cx);
+            assert!(!ended(), "{stage:?}: the core wasn't asked to end it");
+        }
+        // failed: Esc is Continue Without History, as the button there
+        esc_at(HistoryStage::Failed, &mut cx);
+        assert!(ended(), "the core was asked to end the transfer");
+        let _ = std::fs::remove_dir_all(&data);
+    }
 
     #[gpui::test]
     fn the_history_transfer_takes_the_clicks_meant_for_the_chats_under_it(cx: &mut TestAppContext) {

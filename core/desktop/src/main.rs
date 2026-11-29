@@ -201,6 +201,8 @@ pub enum Demo {
     Events,
     /// That chat in its colour, on its wallpaper, the picker open.
     ChatStyle,
+    /// That picker, its first swatch reached with Tab: its focus ring.
+    Focused,
     /// Our safety number with Ana over that chat.
     SafetyNumber,
     /// Ana's chat (as in `Events`), its Chat Options menu open, the note written about her on the
@@ -275,6 +277,7 @@ fn snapshot(dir: std::path::PathBuf) {
                 ("link-preview", Demo::LinkPreview),
                 ("events", Demo::Events),
                 ("chat-style", Demo::ChatStyle),
+                ("focused", Demo::Focused),
                 ("safety-number", Demo::SafetyNumber),
                 ("chat-options", Demo::ChatOptions),
                 ("chat-menu", Demo::ChatMenu),
@@ -332,6 +335,12 @@ fn snapshot(dir: std::path::PathBuf) {
                                     // the toolbar's ⓘ, at the window's top right
                                     Demo::ChatOptions if frame == 1 => {
                                         click(point(px(974.), px(26.)), MouseButton::Left, window, cx)
+                                    }
+                                    // from the open picker past Use Default
+                                    Demo::Focused if frame == 1 => {
+                                        for _ in 0..2 {
+                                            window.dispatch_keystroke(Keystroke::parse("tab").unwrap(), cx);
+                                        }
                                     }
                                     _ => {}
                                 }

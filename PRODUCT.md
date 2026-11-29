@@ -52,11 +52,14 @@ References: Messages.app (a floating sidebar, little chrome of its own), Telegra
   portal): moving things, the typing dots and spinners, stand still.
 - Every control and message has a role and a spoken label for the system's screen reader (GPUI's
   AccessKit).
-- The keyboard reaches the chats, the composer, the menus, gpui-component's buttons and fields, and
-  every shortcut. Many of Hush's own small controls take a click only: notice actions, reaction
-  pills and picker, poll options, swatches, stickers, the banner's ✕, a file's download.
-- Dialogs keep Tab inside and close on Esc, except the view-once viewer (no Tab trap) and the
-  history transfer (no Esc).
+- The keyboard reaches the chats, the composer, the menus, gpui-component's buttons and fields,
+  every shortcut, and Hush's own small controls (notice actions, reaction pills and picker, poll
+  options, swatches, stickers, the banner's ✕, a file's download…): Tab reaches each, Return or
+  Space presses it, and it shows the theme's focus ring. A message's hover buttons (React, Reply,
+  More) show under the pointer only, and right-click menus (a message's, a chat's, a file's) open
+  from the pointer only, so the keyboard doesn't reach them.
+- Dialogs keep Tab inside and close on Esc. The history transfer takes Esc only once it has failed,
+  as Continue Without History; while it runs, a stray Esc doesn't give the history up.
 - Contrast (WCAG AA, 4.5:1): body text passes everywhere, and the secondary grey on the window,
   sidebar and field. Short of it: the time and ticks on an outgoing bubble (2.7:1), white on the
   accent (the selected chat while the window is active, unread badges: 3.6 to 4:1; the row's second

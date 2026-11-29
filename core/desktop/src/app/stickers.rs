@@ -302,8 +302,21 @@ mod window_tests {
 
     use super::super::attach::window_tests::with_core;
     use super::super::files::Sticker;
+    use super::super::view::window_tests::{press, tab_to};
     use super::super::Hush;
     use crate::Demo;
+
+    #[gpui::test]
+    fn a_sticker_is_sent_from_the_keyboard(cx: &mut TestAppContext) {
+        let (mut cx, hush) = super::super::view::window_tests::open(Demo::StickerPicker, cx);
+        let first = hush.read_with(&cx, |app, _| app.stickers.packs[0].stickers[0].id);
+        tab_to(&mut cx, &format!("sticker-{first}"));
+        press(&mut cx, "enter");
+        assert!(
+            hush.read_with(&cx, |app, _| app.stickers.picker.is_none()),
+            "pressed: the picker closes"
+        );
+    }
 
     fn open(screen: Demo, name: &str, cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Hush>, PathBuf) {
         let (window, hush) = cx.update(|cx| {

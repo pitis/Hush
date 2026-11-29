@@ -10,7 +10,7 @@ use gpui_kit::*;
 
 use super::{summary, votes, Card};
 use crate::app::files::disc;
-use crate::app::view::icon;
+use crate::app::view::{icon, pressable};
 use crate::app::Hush;
 
 /// A poll's card, 220 to 320 wide. `color` is the bubble's words', `behind` its fill.
@@ -60,17 +60,19 @@ pub fn card(card: &Option<Card>, this: &WeakEntity<Hush>, color: Hsla, behind: H
                 ),
             );
         if !card.votable() {
-            return row;
+            return row.into_any_element();
         }
         let (this, key) = (this.clone(), card.key.clone());
-        row.cursor_pointer().on_click(move |_, _, cx| {
-            let _ = this.update(cx, |app, cx| app.vote(&key, i as u32, cx));
-        })
+        pressable(row)
+            .cursor_pointer()
+            .on_click(move |_, _, cx| {
+                let _ = this.update(cx, |app, cx| app.vote(&key, i as u32, cx));
+            })
+            .into_any_element()
     });
     let end = card.endable().then(|| {
         let (this, key) = (this.clone(), card.key.clone());
-        div()
-            .id("end-poll")
+        pressable(div().id("end-poll"))
             .role(Role::Button)
             .aria_label("End poll")
             .px(px(8.))

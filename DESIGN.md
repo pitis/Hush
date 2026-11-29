@@ -336,7 +336,7 @@ have one.
 - Text fields in dialogs: `field()`, 28 tall, 6 corners, the field fill and a separator border.
 - The history transfer is its own panel over the chats (28 padding, at most 380 wide, 12 corners):
   a spinner, a 220×4 accent bar, or on failure a warning and Retry; Continue Without History at
-  every stage.
+  every stage, and Esc does the same once it has failed.
 
 ### Settings
 - A dialog 440 wide that scrolls in a short window, laid out as a form: labels right-aligned in a
@@ -368,8 +368,9 @@ have one.
 - **Do** let the system draw what GPUI lets it: the tray and notifications, the menu bar on macOS,
   and where the system has them, the font, the title bar and window buttons and alerts.
 - **Do** draw with the palette (`style::palette`) and the shared pieces in `app/view.rs` (`modal`,
-  `card`, `field`, `section`, `avatar`, `icon`, `label`, `empty_state`); use gpui-component's
-  controls for buttons, checkboxes, menus and popovers.
+  `card`, `field`, `section`, `avatar`, `icon`, `label`, `empty_state`, and `pressable` for a
+  small control of Hush's own, which Tab then reaches and Return or Space presses, with the
+  theme's focus ring); use gpui-component's controls for buttons, checkboxes, menus and popovers.
 - **Do** give everything that shows something a role and a spoken label (`label()`); a message reads
   "who: what. when".
 - **Do** name people by name wherever the name is known; never show an enum case or an id.
