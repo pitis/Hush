@@ -197,12 +197,22 @@ pub struct Handles {
     pub thread: JoinHandle<()>,
 }
 
-/// Makes `data_dir` if needed and takes its lock, before anything else in it changes: `AlreadyOpen`
-/// if another core has it. Two cores on one presage store would fight over the websocket and
-/// corrupt sessions. Hand the lock to `spawn`.
+/// Makes `data_dir` if needed and takes its lock, before anything else in it changes (`AlreadyOpen`
+/// if another core has it), then makes it ours alone. Two cores on one presage store would fight
+/// over the websocket and corrupt sessions. Hand the lock to `spawn`.
 pub fn lock(data_dir: &Path) -> Result<File, CoreError> {
-    std::fs::create_dir_all(data_dir).map_err(|e| CoreError::Storage { message: e.to_string() })?;
-    let lock = File::create(data_dir.join(".lock")).map_err(|e| CoreError::Storage { message: e.to_string() })?;
+    std::fs::create_dir_all(data_dir).map_err(|e| CoreError::Storage {
+        message: format!("can't make the data folder: {e}"),
+    })?;
+    // not truncated: a refused open leaves even the lock file as it was
+    let lock = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(data_dir.join(".lock"))
+        .map_err(|e| CoreError::Storage {
+            message: format!("can't open the data folder's lock: {e}"),
+        })?;
     lock.try_lock().map_err(lock_failed)?;
     // Ours alone, so other users can't reach the files inside, whatever their own modes (a home
     // folder is often 0755 on Linux). On Windows the per-user app data folder's ACL already does.
@@ -2998,8 +3008,7 @@ mod tests {
         fn on_event(&self, _: CoreEvent) {}
     }
 
-    /// Only a lock another core holds reads as "already running"; a file system that can't lock
-    /// says so.
+    /// Only a lock another core holds is `AlreadyOpen`; a file system that can't lock says so.
     #[test]
     fn only_a_held_lock_is_already_open() {
         use crate::error::CoreError;
@@ -3008,10 +3017,10 @@ mod tests {
             super::lock_failed(TryLockError::WouldBlock),
             CoreError::AlreadyOpen
         ));
-        let unsupported = std::io::Error::from(std::io::ErrorKind::Unsupported);
+        let unsupported = || std::io::Error::from(std::io::ErrorKind::Unsupported);
         assert!(matches!(
-            super::lock_failed(TryLockError::Error(unsupported)),
-            CoreError::Storage { message } if message.starts_with("can't lock the data folder: ")
+            super::lock_failed(TryLockError::Error(unsupported())),
+            CoreError::Storage { message } if message == format!("can't lock the data folder: {}", unsupported())
         ));
     }
 

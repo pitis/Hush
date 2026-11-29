@@ -2543,10 +2543,11 @@ mod tests {
         assert!(Client::open(dir.0.to_string_lossy().into(), "ab".repeat(32), sink).is_ok());
     }
 
-    /// A second Hush refused the data leaves the running one's work folders as they are: its
-    /// queued preview images, a backup or restore in progress, a restore it staged.
+    /// A second Hush, refused the data, leaves the running one's work folders as they are: its
+    /// drafts' preview images, an older Hush's plain sticker images, a backup or a restore being
+    /// read. A restore ready to swap in stays for the Hush holding the lock to finish.
     #[test]
-    fn a_refused_client_changes_nothing_in_the_data() {
+    fn a_refused_client_leaves_the_work_folders_alone() {
         let dir = temp_dir("client-lock-untouched");
         let sink = Arc::new(Sink(Mutex::new(vec![])));
         let _first = Client::open(dir.0.to_string_lossy().into(), "ab".repeat(32), sink.clone()).unwrap();
@@ -2555,7 +2556,7 @@ mod tests {
             dir.0.join("stickers").join("1"),
             dir.0.join(BACKING_UP).join("1"),
             dir.0.join(RESTORING).join(READY),
-            // swapped in for the projection, were the restore finished
+            // with READY, an unlocked open would move this over the running one's projection.db
             dir.0.join(RESTORING).join(RESTORED),
         ];
         for file in &work {
