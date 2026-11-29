@@ -464,7 +464,7 @@ mod window_tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// GNOME on Wayland, where Hush draws the title bar (`layout`): its ✕ is the system's.
+    /// GNOME on Wayland, where Hush draws the title bar (`layout`): its ✕ closes as the system's does.
     #[gpui::test]
     fn the_title_bars_close_closes_as_the_systems_does(cx: &mut TestAppContext) {
         let (window, hush, dir) = open("title-bar-close", Demo::ViewOnce, cx);
@@ -481,6 +481,8 @@ mod window_tests {
             let close = cx.debug_bounds("title-bar-close").expect("drawn");
             cx.simulate_click(close.center(), Modifiers::none());
         };
+        // the look covers the window; the title bar, above it, still takes the click
+        assert!(hush.read_with(cx, |app, _| app.view_once.showing()));
         click_close(cx);
         assert!(!closed.get(), "out of sight, still running");
         assert!(

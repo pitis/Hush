@@ -1394,7 +1394,7 @@ impl Render for Hush {
             // Back Up opens from Settings: over it
             .children(self.render_backup(p, cx))
             .children(self.render_sheets(p, cx));
-        // the title bar stays above the dialogs, as the system's does
+        // the dialogs cover what's under the title bar, not the bar, as with the system's
         v_flex().size_full().children(title_bar).child(root.flex_1().min_h_0())
     }
 }

@@ -31,7 +31,8 @@ pub(super) const INSET: f32 = 8.;
 /// shortcut: 86 is reckoned, not measured (snapshots don't draw the window's buttons); measure them
 /// on macOS 26 if the button crowds them.
 pub(super) const WINDOW_BUTTONS: f32 = 86.;
-/// The title bar's height where Hush draws one (GNOME on Wayland).
+/// The title bar's height where Hush draws one (client-side decorations, as on GNOME's Wayland
+/// session).
 pub(super) const TITLE_BAR: f32 = 36.;
 /// A drag or a window being moved changes them many times a second: written once still this long.
 /// shortcut: a change in the last moment before quitting may be lost (with no core open Hush quits
@@ -62,7 +63,8 @@ pub(super) struct Layout {
     /// The window's place, as its file says it, once it moved or changed size.
     window: Option<String>,
     keeping: Option<Task<()>>,
-    /// Made-up screens and tests draw the title bar GNOME gets, which no system they run on asks for.
+    /// Made-up screens and tests force the title bar GNOME gets: macOS and GPUI's test platform
+    /// report server-side decorations.
     #[cfg(feature = "snapshot")]
     pub(super) title_bar: bool,
 }
@@ -290,20 +292,25 @@ impl Hush {
         (hidden || !mac).then_some(start)
     }
 
-    /// The window's title bar where the system leaves it to Hush (GPUI's client-side decorations:
-    /// GNOME on Wayland, which has no server-side ones). A drag moves the window, a double click
-    /// maximizes it and a right click opens the system's window menu, with the buttons the system
-    /// offers; the frame around the window (its shadow, border and resize edges) is
-    /// gpui-component's. Elsewhere the system draws its own (on macOS, its buttons over the sidebar).
+    /// The window's title bar where the system leaves it to Hush (GPUI's client-side decorations,
+    /// as on GNOME's Wayland session, which has no xdg-decoration). A drag moves the window, a
+    /// double click maximizes or restores it, a right click opens the system's window menu where it
+    /// has one; Minimize and Maximize show where the system offers them, Close always. The frame
+    /// around the window (its shadow, border and resize edges) is gpui-component's. Elsewhere the
+    /// system draws its own (on macOS, its buttons over the sidebar).
     pub(super) fn render_title_bar(&self, p: Palette, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
+        let decorations = window.window_decorations();
         #[cfg(feature = "snapshot")]
-        let forced = self.layout.title_bar;
-        #[cfg(not(feature = "snapshot"))]
-        let forced = false;
-        if !forced && !matches!(window.window_decorations(), Decorations::Client { .. }) {
+        let decorations = match self.layout.title_bar {
+            true => Decorations::Client {
+                tiling: Tiling::default(),
+            },
+            false => decorations,
+        };
+        if !matches!(decorations, Decorations::Client { .. }) {
             return None;
         }
-        // a press moves the window only once the pointer goes, so a double click still maximizes
+        // a press moves the window only once the pointer moves, so a double click still maximizes
         // it (as gpui-component's and Zed's title bars do)
         let pressed = window.use_keyed_state("title-bar-pressed", cx, |_, _| false);
         let set = |to: bool| {
@@ -324,15 +331,16 @@ impl Hush {
             .on_mouse_down(MouseButton::Left, move |_, _, cx| down(cx))
             .on_mouse_up(MouseButton::Left, move |_, _, cx| up(cx))
             .on_mouse_down_out(move |_, _, cx| out(cx))
-            .on_mouse_move(move |_, window, cx| {
-                if pressed.update(cx, |p, _| std::mem::take(p)) {
+            .on_mouse_move(move |e, window, cx| {
+                // with the button still down: a press whose release went elsewhere moves nothing
+                if pressed.update(cx, |p, _| std::mem::take(p)) && e.dragging() {
                     window.start_window_move();
                 }
             })
             .when(controls.window_menu, |drag| {
                 drag.on_mouse_down(MouseButton::Right, |e, window, _| window.show_window_menu(e.position))
             });
-        // GNOME's own aren't in the Tab order either: its keys (Alt+F4, Super+↑) do the same
+        // GNOME's own aren't in the Tab order either: the keyboard has Super+H, Super+↑ and Alt+F4
         let button = |id: &'static str, name: &str, said: &'static str| {
             Button::new(id)
                 .debug_selector(move || id.into())
@@ -356,6 +364,8 @@ impl Hush {
                 .flex_none()
                 .pr(px(6.))
                 .gap(px(2.))
+                // outside the window's root, which sets the text's size for the rest
+                .text_size(px(13.))
                 .bg(p.window)
                 .child(drag)
                 .when(controls.minimize, |bar| {
@@ -377,7 +387,8 @@ impl Hush {
                         }
                     }),
                 )
-                // centred on the window, as GNOME's; it takes no clicks from the drag under it
+                // centred on the window, as GNOME's; it takes no clicks from the drag or the buttons
+                // under it
                 .child(
                     div()
                         .absolute()
@@ -554,24 +565,62 @@ mod window_tests {
         let (mut cx, hush) = open(Demo::Chat, cx);
         // the system draws one (macOS, Windows, X11, KDE), as for the test's window
         assert_eq!(cx.debug_bounds("title-bar"), None);
-        assert_eq!(cx.debug_bounds("sidebar").expect("drawn").origin.y, px(INSET));
+        let alone = cx.debug_bounds("sidebar").expect("drawn");
+        assert_eq!(alone.origin.y, px(INSET));
 
         // GNOME on Wayland: across the window's top, the chats under it
-        hush.update(&mut cx, |app, cx| {
-            app.layout.title_bar = true;
-            cx.notify();
-        });
-        let bar = cx.debug_bounds("title-bar").expect("drawn");
+        let bar = with_title_bar(&hush, &mut cx);
         let width = cx.update(|window, _| window.viewport_size().width);
         assert_eq!(bar, Bounds::new(point(px(0.), px(0.)), size(width, px(TITLE_BAR))));
+        let under = cx.debug_bounds("sidebar").expect("drawn");
+        assert_eq!(under.origin.y, px(TITLE_BAR + INSET));
         assert_eq!(
-            cx.debug_bounds("sidebar").expect("drawn").origin.y,
-            px(TITLE_BAR + INSET)
+            under.bottom(),
+            alone.bottom(),
+            "the chats still end at the window's foot"
         );
         for button in ["title-bar-minimize", "title-bar-maximize", "title-bar-close"] {
             let drawn = cx.debug_bounds(button).unwrap_or_else(|| panic!("{button} drawn"));
             assert!(bar.contains(&drawn.center()), "{button} in the bar");
         }
+    }
+
+    /// The title bar GNOME gets, drawn: its bounds.
+    fn with_title_bar(hush: &gpui_kit::Entity<Hush>, cx: &mut VisualTestContext) -> Bounds<gpui_kit::Pixels> {
+        hush.update(cx, |app, cx| {
+            app.layout.title_bar = true;
+            cx.notify();
+        });
+        cx.debug_bounds("title-bar").expect("drawn")
+    }
+
+    #[gpui::test]
+    fn a_click_or_a_pass_over_the_title_bar_neither_moves_nor_maximizes_the_window_nor_selects(
+        cx: &mut TestAppContext,
+    ) {
+        let (mut cx, hush) = open(Demo::Chat, cx);
+        let bar = with_title_bar(&hush, &mut cx);
+        // its drag, clear of the buttons; GPUI's test window panics on a move or a maximize, so
+        // either fails this test
+        let at = point(bar.origin.x + px(40.), bar.center().y);
+        cx.simulate_mouse_move(at, None, Modifiers::none());
+        cx.simulate_click(at, Modifiers::none());
+        cx.simulate_mouse_move(point(at.x + px(20.), at.y), None, Modifiers::none());
+
+        // a press whose release the compositor keeps, as it moves the window: no text selection
+        // follows the pointer over the messages afterwards
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+        let window = cx.update(|window, _| window.viewport_size());
+        for over in [0.5, 0.9].map(|f| point(window.width * f, window.height * f)) {
+            cx.simulate_mouse_move(over, None, Modifiers::none());
+            // a frame between, as the screen gives the selection
+            cx.update(|window, cx| {
+                window.refresh();
+                let _ = window.draw(cx);
+            });
+        }
+        let selected = cx.update(|window, cx| gpui_kit::base::TextSelection::has_selection(window, cx));
+        assert!(!selected);
     }
 
     #[gpui::test]

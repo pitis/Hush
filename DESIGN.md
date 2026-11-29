@@ -235,7 +235,7 @@ separator and the radius:
 
 **The Flat Layers Rule.** A layer is told apart by its fill, a hairline and its corners. Never
 blur, glass or a drop shadow of Hush's own; only gpui-component's menus, popovers and tooltips
-have one.
+have one, and the window's frame where Hush draws the title bar.
 
 ## 5. Components
 
@@ -246,17 +246,18 @@ have one.
   and drag the window, as the toolbar's title does. With the sidebar hidden, the toolbar leaves room
   for the window buttons and starts with the panel button. Windows and Linux: the panel button
   starts the chat's toolbar.
-- GNOME on Wayland, which leaves the title bar to the app: Hush's, 36 tall across the window's top
-  in the window colour, above everything (dialogs too). "Hush" centred (semibold 13, secondary),
-  and at its right edge 24 ghost buttons with 14 icons: Minimize, Maximize (Restore while
-  maximized) and Close, the first two where the compositor offers them; none is in the Tab order.
-  A drag moves the window, a double click maximizes it, a right click opens the system's window
-  menu, and Close closes as the system's does. The frame around the window (its shadow, border and
-  resize edges) is gpui-component's, square-cornered.
 - Under it: the search field (30 tall, 8 corners, fill; a 14 search icon, 13 text, ✕ empties it)
   and ghost icon buttons (15 icons): New Chat (a menu: New Chat by Username…, New Group…, Join
   Group by Link…), Stories (while there are any: a dashed circle, with a dot while some are new)
   and Settings (gear). In the archive a back chevron comes first, and New Chat and Stories go.
+- Where the compositor leaves the title bar to the app (GNOME on Wayland): Hush's, 36 tall across
+  the window's top in the window colour; dialogs cover what's under it, not the bar. "Hush" centred
+  (semibold 13, secondary), and at its right edge 24 ghost buttons with 14 icons: Minimize,
+  Maximize (Restore while maximized) and Close, the first two where the compositor offers them;
+  none is in the Tab order. A drag moves the window, a double click maximizes or restores it, a
+  right click opens the system's window menu (where it has one), and Close closes as the system's
+  does. The frame around the window (its shadow, border and resize edges) is gpui-component's,
+  square-cornered.
 
 ### Chat list
 - Rows are 56 tall with 8 corners: a 40 avatar, the title with a muted bell (10) and the time
@@ -386,7 +387,8 @@ have one.
 
 ### Don't:
 - **Don't** look like a web app in a window: no custom title bar or window buttons where the system
-  draws them (only GNOME on Wayland leaves them to Hush), no web spacing.
+  draws them (Hush draws them only where the compositor leaves them to the app, as GNOME on
+  Wayland does), no web spacing.
 - **Don't** add blur, glass or shadows of Hush's own.
 - **Don't** go busy or colourful: no accent on inactive states, no competing badges, no colour on
   chrome.
