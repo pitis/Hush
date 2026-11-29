@@ -68,27 +68,40 @@ pub fn mine<'a>(reactions: &'a [Reaction], me: Option<&str>) -> Option<&'a str> 
         .map(|r| r.emoji.as_str())
 }
 
-/// A picked character that can be a reaction (the Mac app's `isReaction`): an emoji, not a digit or
-/// symbol that only has an emoji form ("1", "#", "©").
+/// A picked character that can be a reaction (the Mac app's `isReaction`): one emoji. That is one
+/// character made only of emoji and their joiners, shown as an emoji: alone (😀, a flag's letter),
+/// in its emoji form (❤️), with a skin tone (☝🏽) or as a keycap (1️⃣); joined emoji (👩‍👩‍👧)
+/// begin so. Not text: a digit or symbol that only has an emoji form ("1", "#", "©"), letters,
+/// combined or not, punctuation, space, or two emoji.
 pub fn is_reaction(s: &str) -> bool {
     let mut characters = s.graphemes(true);
-    if characters.next().is_none() || characters.next().is_some() {
+    // the joiners are the emoji components that aren't emoji: the joiner, the emoji form, the
+    // keycap and the tags (a subdivision's flag)
+    if characters.next().is_none()
+        || characters.next().is_some()
+        || !s.chars().all(UnicodeEmoji::is_emoji_char_or_emoji_component)
+    {
         return false;
     }
     let mut scalars = s.chars();
-    let first = scalars.next().map(UnicodeEmoji::emoji_status);
-    // more than one scalar (an emoji form, a skin tone, joined emoji, a flag; as in the Mac app's,
-    // any character so made), or one shown as an emoji alone
-    scalars.next().is_some()
-        || matches!(
-            first,
-            Some(
-                EmojiStatus::EmojiPresentation
-                    | EmojiStatus::EmojiPresentationAndModifierBase
-                    | EmojiStatus::EmojiPresentationAndEmojiComponent
-                    | EmojiStatus::EmojiPresentationAndModifierAndEmojiComponent
-            )
-        )
+    let (Some(first), second) = (scalars.next(), scalars.next()) else {
+        return false;
+    };
+    // a digit, "#" or "*" is an emoji only as a keycap
+    if first.is_ascii() {
+        return s.ends_with('\u{20E3}');
+    }
+    let status = first.emoji_status();
+    matches!(
+        status,
+        EmojiStatus::EmojiPresentation
+            | EmojiStatus::EmojiPresentationAndModifierBase
+            | EmojiStatus::EmojiPresentationAndEmojiComponent
+            | EmojiStatus::EmojiPresentationAndModifierAndEmojiComponent
+    ) || second == Some('\u{FE0F}')
+        // a skin tone is the only emoji modifier
+        || (status == EmojiStatus::EmojiModifierBase
+            && second.map(UnicodeEmoji::emoji_status) == Some(EmojiStatus::EmojiPresentationAndModifierAndEmojiComponent))
 }
 
 /// What the field "+" focuses was given, as a reaction: its first character, if it is one.
@@ -922,13 +935,49 @@ mod tests {
 
     #[test]
     fn a_reaction_is_one_emoji_with_its_skin_tone_or_joined_parts_not_text() {
-        // shown as emoji alone, or a sequence (emoji form, skin tone, joined, flag, keycap)
-        for emoji in ["😀", "👍", "🙏", "🇦", "🏽", "🇷🇴", "❤️", "👍🏽", "👩‍👩‍👧", "🏳️‍🌈", "1️⃣"]
-        {
+        // shown as emoji alone, or a sequence (emoji form, skin tone, joined, flag, keycap, tags)
+        for emoji in [
+            "😀",
+            "👍",
+            "🙏",
+            "🇦",
+            "🏽",
+            "🇷🇴",
+            "❤️",
+            "©️",
+            "👍🏽",
+            "☝🏽",
+            "👩‍👩‍👧",
+            "🏳️‍🌈",
+            "1️⃣",
+            "#️⃣",
+            "🏴󠁧󠁢󠁳󠁣󠁴󠁿",
+        ] {
             assert!(is_reaction(emoji), "{emoji}");
         }
-        // a digit or symbol that only has an emoji form, letters, more than one, nothing
-        for text in ["1", "#", "©", "❤", "a", "ab", "😀😀", "😀a", ""] {
+        // a digit or symbol alone or without its keycap, letters (combined too: a decomposed "é", an
+        // Indic or Hangul cluster), punctuation, space, the text form, a lone joiner, two, nothing
+        for text in [
+            "1",
+            "1\u{FE0F}",
+            "#",
+            "©",
+            "❤",
+            "❤\u{FE0E}",
+            "©🏽",
+            "a",
+            "e\u{301}",
+            "कि",
+            "\u{1112}\u{1161}\u{11AB}",
+            "!",
+            "?\u{301}",
+            " ",
+            "\u{FE0F}",
+            "ab",
+            "😀😀",
+            "😀a",
+            "",
+        ] {
             assert!(!is_reaction(text), "{text:?}");
         }
     }

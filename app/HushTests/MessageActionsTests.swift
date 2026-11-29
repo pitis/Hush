@@ -45,14 +45,20 @@ final class MessageActionsTests: XCTestCase {
     }
 
     func testOnlyRealEmojiFromThePaletteBecomeReactions() {
-        XCTAssertTrue(MessageActions.isReaction("😂"))
-        XCTAssertTrue(MessageActions.isReaction("👍🏽"))
-        XCTAssertTrue(MessageActions.isReaction("🇦🇹"))
-        XCTAssertTrue(MessageActions.isReaction("❤️"))
-        XCTAssertFalse(MessageActions.isReaction("1"))
-        XCTAssertFalse(MessageActions.isReaction("#"))
-        XCTAssertFalse(MessageActions.isReaction("©"))
-        XCTAssertFalse(MessageActions.isReaction("a"))
+        // shown as emoji alone, or a sequence (emoji form, skin tone, joined, flag, keycap, tags)
+        for emoji in [
+            "😀", "👍", "🙏", "🇦", "🏽", "🇷🇴", "❤️", "©️", "👍🏽", "☝🏽", "👩‍👩‍👧", "🏳️‍🌈", "1️⃣", "#️⃣", "🏴󠁧󠁢󠁳󠁣󠁴󠁿",
+        ] {
+            XCTAssertTrue(MessageActions.isReaction(emoji), emoji)
+        }
+        // a digit or symbol alone or without its keycap, letters (combined too: a decomposed "é", an
+        // Indic or Hangul cluster), punctuation, space, the text form, a lone joiner, two, nothing
+        for text in [
+            "1", "1\u{FE0F}", "#", "©", "❤", "❤\u{FE0E}", "©🏽", "a", "e\u{301}", "कि", "\u{1112}\u{1161}\u{11AB}",
+            "!", "?\u{301}", " ", "\u{FE0F}", "ab", "😀😀", "😀a", "",
+        ] {
+            XCTAssertFalse(MessageActions.isReaction(text), text.debugDescription)
+        }
     }
 
     func testPickingYourReactionAgainTakesItBackAndAnotherReplacesIt() {
