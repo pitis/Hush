@@ -1,6 +1,6 @@
-//! The core's log (its info and up, the app's too, presage's warnings and up) goes to the unified
-//! log on Apple platforms (Console.app, subsystem `dev.pitis.hush`), to stderr elsewhere, panics
-//! with it. Windows has no console for it: there it goes to `hush.log` in the data folder too
+//! The core's log (its info and up, the app's too, presage's warnings and up, every panic) goes to
+//! the unified log on Apple platforms (Console.app, subsystem `dev.pitis.hush`), to stderr
+//! elsewhere. Windows has no console for it: there it goes to `hush.log` in the data folder too
 //! (`keep_in`). Never log message content, nor anyone's id: the core names chats by opaque id
 //! (`ProjectionDb::opaque_id`), and every line is scrubbed of what presage's and libsignal's
 //! messages and errors carry.
@@ -63,7 +63,7 @@ pub fn keep_in(folder: &Path) {
 
 /// Each panic into the log with its place, then to the hook before (std's: stderr). The message is
 /// whatever the code that panicked wrote (an `expect`'s text, an `unwrap`'s error, a dependency's
-/// own), scrubbed like every line.
+/// own), scrubbed like every line (std's hook prints it as it is, to stderr).
 fn log_panics() {
     let before = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |panic| {
@@ -438,7 +438,8 @@ mod tests {
 
     #[test]
     fn a_panic_is_logged_with_its_place_and_scrubbed() {
-        // as the app starts the log, on every system
+        // the hook as the app installs it, on every system: `init` hooks once, however many tests
+        // open a core
         init();
         let lines = Arc::new(Mutex::new(vec![]));
         let subscriber = tracing_subscriber::registry().with(Scrub(Capture(lines.clone())));
