@@ -26,7 +26,7 @@ fn main() {
         }
     }
     // one Hush over the data: a later launch brings the running one's window up instead
-    if app::folder().is_some_and(|folder| app::running::show_running(&folder)) {
+    if app::folder().is_ok_and(|folder| app::running::show_running(&folder)) {
         return;
     }
     // the whole Lucide set: the default one lacks icons used here (the clock, for one)

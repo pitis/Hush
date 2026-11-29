@@ -53,8 +53,8 @@ libc = "0.2"
 # the Dock's unread badge (GPUI has none); already GPUI's
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSResponder"] }
-# and the locale's short time, for its 12/24-hour clock
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSFormatter", "NSDateFormatter"] }
+# and the locale's short time, for its 12/24-hour clock; the Mac app's settings, in its user defaults
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSFormatter", "NSDateFormatter", "NSUserDefaults", "NSDictionary", "NSValue"] }
 # the network monitor's handler (Network.framework takes a block); already GPUI's
 block2 = "0.6"
 

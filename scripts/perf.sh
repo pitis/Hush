@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Measures the app against the M1 budget: size < 40 MB, cold launch < 1 s, idle RAM < 100 MB,
 # idle CPU ~0 %. macOS only (the unified log, top). Needs a linked Hush (launch ends when the chat
-# list has loaded).
+# list has loaded): it measures the owner's real data, not a throwaway `HUSH_DATA_DIR`, which isn't
+# linked; a caller's own `HUSH_DATA_DIR`, linked, is used as set.
 # Usage: scripts/perf.sh [path/to/hush]   (default core/target/release/hush, from make perf)
 set -euo pipefail
 EXE="${1:-$(cd "$(dirname "$0")/.." && pwd)/core/target/release/hush}"

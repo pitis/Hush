@@ -20,8 +20,9 @@ use crate::text;
 
 /// Who this app is to the system: the Windows AppUserModelID, the Linux window's app id (Wayland)
 /// and WM_CLASS (X11), and the name a launcher's `.desktop` file needs for the unread count
-/// (`dev.pitis.HushDesktop.desktop`; none is shipped yet).
-pub const APP_ID: &str = "dev.pitis.HushDesktop";
+/// (`dev.pitis.hush.desktop`; none is shipped yet). The Mac app's bundle id too: on macOS it names
+/// the LaunchAgent, and the user defaults the Mac app's choices are taken from (`app::home`).
+pub const APP_ID: &str = "dev.pitis.hush";
 /// The notification's button that marks its chat read.
 const MARK_READ: &str = "mark-read";
 /// The action of a reply typed into a notification (on Windows also its box's id).
@@ -666,7 +667,7 @@ fn show_badge(count: u32) {
                         ("count", Value::from(i64::from(count))),
                         ("count-visible", Value::from(count > 0)),
                     ]);
-                    let path = "/dev/pitis/HushDesktop";
+                    let path = "/dev/pitis/hush";
                     let update = (uri.as_str(), properties);
                     let sent = bus.emit_signal(
                         None::<&str>,

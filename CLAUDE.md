@@ -80,8 +80,15 @@ answer, never for mechanics.
 - Never log message content; ids and errors only.
 - No "Signal" name or logo in the app.
 - The desktop app (`core/desktop`) uses GPUI through `gpui-kit`, which follows the latest stable
-  Rust: the toolchain is pinned in `core/rust-toolchain.toml`; bump it with gpui-kit. It keeps its
-  own data folder ("Hush Desktop") and keychain entry, never the Mac app's.
+  Rust: the toolchain is pinned in `core/rust-toolchain.toml`; bump it with gpui-kit. Its data
+  folder ("Hush") and key (`dev.pitis.hush`/`db-key`) are the same on every system, and on macOS
+  the former Swift app's own, opened as they are: renaming either orphans the data
+  (`core/desktop/src/app/home.rs`, `core/desktop/src/key.rs`).
+- `HUSH_DATA_DIR` points the app at another folder, its key in a file there (`dev-key`), never
+  the keychain: for development and testing only, the key sits next to the data. Agents and
+  scripts that launch the app set it to a throwaway folder: never run the app against the owner's
+  data. `make perf` is the exception: it measures the owner's linked data, and only the owner runs
+  it.
 
 ## Commands
 

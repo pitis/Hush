@@ -164,7 +164,7 @@ fn placed(line: &str, displays: &[Rc<dyn PlatformDisplay>]) -> Option<(DisplayId
 /// The window opens where it was last (maximized or full screen again), when that's still on a
 /// display; the real app's only.
 pub fn restore(options: &mut WindowOptions, cx: &App) {
-    let kept = super::folder().and_then(|folder| read(&folder, WINDOW_FILE));
+    let kept = super::folder().ok().and_then(|folder| read(&folder, WINDOW_FILE));
     if let Some((display, bounds)) = kept.and_then(|line| placed(&line, &cx.displays())) {
         options.display_id = Some(display);
         options.window_bounds = Some(bounds);
@@ -458,8 +458,8 @@ mod window_tests {
         cx.update(|_, cx| {
             cx.set_global(Home {
                 folder: set,
-                key: || Err("no key in tests".into()),
-                forget_key: || Ok(()),
+                key: |_| Err("no key in tests".into()),
+                forget_key: |_| Ok(()),
             })
         });
         folder
