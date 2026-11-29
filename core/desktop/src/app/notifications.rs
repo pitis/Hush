@@ -540,14 +540,15 @@ pub fn responses(window: AnyWindowHandle, hush: WeakEntity<Hush>, cx: &mut App) 
     listen(used, cx);
 }
 
-/// Hush quits: on Windows none of its toasts stay, unread ones too, as a click on one, its Mark as
-/// Read or a reply typed into it would reach nothing (no COM activator relaunches Hush). macOS
-/// relaunches Hush with the click.
-/// shortcut: a crash leaves Windows' toasts until the next quit, and Linux's stay, a reply typed
-/// into one (KDE) reaching nothing; register a COM activator, and close Linux's
-/// (`CloseNotification`), if that matters.
+/// Hush quits: on Windows and Linux none of its notifications stay, unread ones too, as a click on
+/// one, its Mark as Read or a reply typed into it would reach nothing (nothing relaunches Hush for
+/// it). macOS relaunches Hush with the click.
+/// shortcut: a crash leaves them (Windows' until the next quit), and Linux keeps earlier runs'
+/// (their ids aren't known) and a logout's (which ends Hush unasked, `running`); Windows' COM
+/// activator and Linux's portal notifications (which start the app for a click) would make them
+/// all answerable.
 pub(super) fn quitting() {
-    #[cfg(all(windows, not(test)))]
+    #[cfg(not(any(test, target_os = "macos")))]
     system::clear();
 }
 

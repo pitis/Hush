@@ -3,6 +3,9 @@
 //! server takes a reply typed in (`inline-reply`: KDE Plasma; not GNOME, where a click opens the
 //! chat, ready to type), the sound named for a message come in, and one with the same tag
 //! replacing the older. The specification has no grouping: the shade lists them under the app.
+//! This run's are closed once Hush quits (`clear`).
+
+use std::collections::HashMap;
 
 use super::{Response, MARK_READ, REPLY};
 
@@ -36,8 +39,45 @@ fn response(member: &str, tag: String, said: String) -> Option<Response> {
     Some(Response { tag, action, text })
 }
 
+/// The server's id of each of ours on show, by tag: this run's only.
+#[derive(Default)]
+struct Live(HashMap<String, u32>);
+
+impl Live {
+    /// The id a newer one with the same tag replaces on screen; 0 for none.
+    fn replaces(&self, tag: &str) -> u32 {
+        self.0.get(tag).copied().unwrap_or(0)
+    }
+
+    fn shown(&mut self, tag: String, id: u32) {
+        self.0.insert(tag, id);
+    }
+
+    /// The server closed it: clicked, dismissed or expired.
+    fn closed(&mut self, id: u32) {
+        self.0.retain(|_, shown| *shown != id);
+    }
+
+    fn tag_of(&self, id: u32) -> Option<String> {
+        self.0
+            .iter()
+            .find(|(_, shown)| **shown == id)
+            .map(|(tag, _)| tag.clone())
+    }
+
+    /// Its id, to close it.
+    fn take(&mut self, tag: &str) -> Option<u32> {
+        self.0.remove(tag)
+    }
+
+    /// Every id on show, to close them: Hush quits.
+    fn take_all(&mut self) -> Vec<u32> {
+        self.0.drain().map(|(_, id)| id).collect()
+    }
+}
+
 #[cfg(not(test))]
-pub(super) use bus::{dismiss, show, start};
+pub(super) use bus::{clear, dismiss, show, start};
 
 #[cfg(not(test))]
 mod bus {
@@ -50,10 +90,12 @@ mod bus {
     use zbus::zvariant::Value;
 
     use super::super::{Posted, Response};
+    use super::Live;
 
     enum Ask {
         Show(Posted),
         Dismiss(String),
+        Clear,
     }
 
     thread_local! {
@@ -85,6 +127,11 @@ mod bus {
         ask(Ask::Dismiss(tag.to_owned()));
     }
 
+    /// Hush quits: this run's are closed while the core stops, not waited for.
+    pub fn clear() {
+        ask(Ask::Clear);
+    }
+
     fn ask(ask: Ask) {
         ASKS.with_borrow(|asks| {
             if let Some(asks) = asks {
@@ -112,13 +159,12 @@ mod bus {
         // other people's words stay words
         let markup = capabilities.iter().any(|c| c == "body-markup");
         let signals = server.receive_all_signals().await?;
-        // the server's id of each one on show, by tag
-        let mut live: HashMap<String, u32> = HashMap::new();
+        let mut live = Live::default();
         let mut events = stream::select(asked.map(Either::Left), signals.map(Either::Right));
         while let Some(event) = events.next().await {
             match event {
                 Either::Left(Ask::Show(n)) => {
-                    let replaces = live.get(&n.tag).copied().unwrap_or(0);
+                    let replaces = live.replaces(&n.tag);
                     let actions = super::actions(n.actions, reply);
                     let hints = HashMap::from([
                         ("sound-name", Value::from("message-new-instant")),
@@ -136,16 +182,18 @@ mod bus {
                         -1_i32,
                     );
                     match server.call::<_, _, u32>("Notify", &body).await {
-                        Ok(id) => {
-                            live.insert(n.tag, id);
-                        }
+                        Ok(id) => live.shown(n.tag, id),
                         Err(e) => tracing::warn!(error = %e, "showing a notification failed"),
                     }
                 }
                 Either::Left(Ask::Dismiss(tag)) => {
-                    let Some(id) = live.remove(&tag) else { continue };
-                    if let Err(e) = server.call::<_, _, ()>("CloseNotification", &(id,)).await {
-                        tracing::warn!(error = %e, "taking a notification back failed");
+                    if let Some(id) = live.take(&tag) {
+                        close(&server, id).await;
+                    }
+                }
+                Either::Left(Ask::Clear) => {
+                    for id in live.take_all() {
+                        close(&server, id).await;
                     }
                 }
                 Either::Right(signal) => {
@@ -155,7 +203,7 @@ mod bus {
                     };
                     if member == "NotificationClosed" {
                         if let Ok((id, _reason)) = signal.body().deserialize::<(u32, u32)>() {
-                            live.retain(|_, shown| *shown != id);
+                            live.closed(id);
                         }
                         continue;
                     }
@@ -170,9 +218,7 @@ mod bus {
                         Err(_) => continue,
                     };
                     // another app's, or one from an earlier run
-                    let Some(tag) = live.iter().find(|(_, shown)| **shown == id).map(|(tag, _)| tag.clone()) else {
-                        continue;
-                    };
+                    let Some(tag) = live.tag_of(id) else { continue };
                     let Some(response) = super::response(member, tag, said) else {
                         continue;
                     };
@@ -184,11 +230,17 @@ mod bus {
         }
         Ok(())
     }
+
+    async fn close(server: &zbus::Proxy<'_>, id: u32) {
+        if let Err(e) = server.call::<_, _, ()>("CloseNotification", &(id,)).await {
+            tracing::warn!(error = %e, "taking a notification back failed");
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{actions, response, INLINE_REPLY};
+    use super::{actions, response, Live, INLINE_REPLY};
 
     #[test]
     fn reply_is_offered_only_where_the_server_takes_one_typed_in_and_only_with_the_content_shown() {
@@ -218,5 +270,34 @@ mod tests {
         );
         assert_eq!(told("ActionInvoked", INLINE_REPLY), None);
         assert_eq!(told("ActivationToken", "x11:42"), None);
+    }
+
+    #[test]
+    fn the_servers_ids_follow_what_is_on_show() {
+        let mut live = Live::default();
+        live.shown("a".into(), 1);
+        live.shown("b".into(), 2);
+        assert_eq!(live.replaces("a"), 1, "a newer one with the same tag replaces it");
+        assert_eq!(live.replaces("new"), 0);
+        assert_eq!(live.tag_of(2).as_deref(), Some("b"));
+        assert_eq!(live.tag_of(9), None, "another app's");
+        live.closed(2);
+        assert_eq!(live.tag_of(2), None);
+        assert_eq!(live.take("a"), Some(1));
+        assert_eq!(live.take("a"), None, "once");
+    }
+
+    #[test]
+    fn quitting_closes_exactly_the_ones_on_show() {
+        let mut live = Live::default();
+        for (tag, id) in [("a", 1), ("b", 2), ("c", 3), ("d", 4)] {
+            live.shown(tag.into(), id);
+        }
+        live.closed(2);
+        assert_eq!(live.take("c"), Some(3));
+        let mut closing = live.take_all();
+        closing.sort();
+        assert_eq!(closing, [1, 4]);
+        assert!(live.take_all().is_empty(), "once");
     }
 }
