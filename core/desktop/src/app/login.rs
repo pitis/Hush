@@ -1,8 +1,9 @@
-//! Opening Hush at login (the Mac app's `LoginItem`), with this executable where it is now.
-//! SMAppService registers only an app bundle and this app runs unbundled (`cargo run`), so macOS
-//! gets a LaunchAgent in ~/Library/LaunchAgents (System Settings ▸ General ▸ Login Items &
-//! Extensions lists it under Allow in the Background); Windows a value in the user's Run key; Linux
-//! an XDG autostart entry. It is on when Hush's entry is there and opens this executable.
+//! Opening Hush at login (the Mac app's `LoginItem`), with this executable where it is now (in
+//! Hush.app, `Contents/MacOS/hush`). SMAppService registers only an app bundle and this app also
+//! runs unbundled (`cargo run`), so macOS gets a LaunchAgent in ~/Library/LaunchAgents (System
+//! Settings ▸ General ▸ Login Items & Extensions lists it under Allow in the Background); Windows a
+//! value in the user's Run key; Linux an XDG autostart entry. It is on when Hush's entry is there
+//! and opens this executable.
 
 #[cfg(not(windows))]
 use std::path::{Path, PathBuf};

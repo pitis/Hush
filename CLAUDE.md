@@ -78,6 +78,9 @@ answer, never for mechanics.
   OpenSSL-named functions take SQLCipher's calls (a crash on the first write). Apple keeps CommonCrypto.
 - presage's `Manager`/store are `!Send`: call them only from one dedicated thread (the core's actor, Task 5).
 - Never log message content; ids and errors only.
+- On macOS the app ships as `Hush.app` (`make bundle`, `scripts/bundle.sh`; bundle id
+  `dev.pitis.hush`), signed with the owner's Apple Development identity (team `95KQ82C586`) when
+  it is in the keychain, else ad-hoc: the keychain trusts rebuilds only under a stable signature.
 - No "Signal" name or logo in the app.
 - The desktop app (`core/desktop`) uses GPUI through `gpui-kit`, which follows the latest stable
   Rust: the toolchain is pinned in `core/rust-toolchain.toml`; bump it with gpui-kit. It keeps its
@@ -85,7 +88,7 @@ answer, never for mechanics.
 
 ## Commands
 
-`make setup` · `make desktop` · `make run` · `make perf` ·
+`make setup` · `make desktop` · `make run` · `make bundle` · `make install` · `make perf` ·
 `make format` · `make lint` ·
 `make test` · `make check` ·
 `make worktree name=… branch=…` · `make update` · `make card issue=… status=…`

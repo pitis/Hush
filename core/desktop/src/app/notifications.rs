@@ -5,7 +5,8 @@
 //! three, a chat's under its name (`toast`). Linux's freedesktop notifications ask for the message
 //! sound (played where the server plays sounds) and have Reply where the server takes a reply typed
 //! in (KDE Plasma, not GNOME), and don't group: there is no standard for it, and the shade lists
-//! them under the app (`freedesktop`). On macOS they are GPUI's: Mark as Read only (`show`).
+//! them under the app (`freedesktop`). On macOS they are GPUI's, from the app bundle only: Mark as
+//! Read only (`show`).
 
 use std::time::Duration;
 
@@ -551,11 +552,12 @@ pub(super) fn quitting() {
     system::clear();
 }
 
-/// GPUI's notifications, on macOS and in tests (its test platform records them).
-/// shortcut: no Reply (GPUI's actions are buttons only), no sound, no thread per chat, and none at
-/// all unless run from an app bundle; once the app ships as a bundle, post them with
-/// UNUserNotificationCenter and a delegate of our own, calling none of GPUI's (the center keeps
-/// one delegate).
+/// GPUI's notifications, on macOS and in tests (its test platform records them). macOS shows them
+/// only to an app bundle (`make bundle`; `cargo run`'s bare program has none), and asks the user
+/// to allow them at the first one.
+/// shortcut: no Reply (GPUI's actions are buttons only), no sound and no thread per chat; post
+/// them with UNUserNotificationCenter and a delegate of our own, calling none of GPUI's (the center
+/// keeps one delegate).
 #[cfg(any(test, target_os = "macos"))]
 fn show(n: Posted, cx: &mut App) {
     let mark_read = SystemNotificationAction {
