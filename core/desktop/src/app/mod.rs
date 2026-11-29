@@ -42,6 +42,7 @@ mod options;
 mod paging;
 mod polls;
 mod previews;
+pub mod quitting;
 pub mod running;
 mod safety;
 pub mod search;
@@ -239,9 +240,9 @@ struct Core(Arc<Client>, drafts::Writer);
 
 impl Global for Core {}
 
-/// Quits once `stop` is done.
+/// Quits once `stop` is done, 6 s at most (`quitting`).
 pub fn quit(cx: &mut App) {
-    let stopped = stop(cx);
+    let stopped = quitting::stopping(cx);
     cx.spawn(async move |cx| {
         stopped.await;
         cx.update(|cx| cx.quit());
@@ -250,8 +251,8 @@ pub fn quit(cx: &mut App) {
 }
 
 /// Writes the drafts typed, then stops the core (a few seconds at most): it first handles what it
-/// has already received, which the server counts as delivered and never sends again. Run again
-/// once stopped (GPUI's quit after `quit`), it ends at once.
+/// has already received, which the server counts as delivered and never sends again. Run once, as
+/// Hush quits (`quitting::stopping`).
 fn stop(cx: &App) -> impl Future<Output = ()> {
     let core = cx
         .try_global::<Core>()

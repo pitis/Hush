@@ -58,6 +58,10 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 # the network monitor's handler (Network.framework takes a block); already GPUI's
 block2 = "0.6"
 
+[target.'cfg(unix)'.dependencies]
+# SIGTERM (what logging out sends on Linux) and SIGINT quit as Quit does; already smol's
+async-signal = "0.2"
+
 [target.'cfg(windows)'.dependencies]
 # Hush in the Run key, to open at login, and its name for toasts (`AppUserModelId`); already GPUI's
 windows-registry = "0.6"

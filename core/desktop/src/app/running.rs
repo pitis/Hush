@@ -13,7 +13,7 @@ use futures::channel::mpsc::{unbounded, UnboundedReceiver};
 use futures::StreamExt;
 use gpui_kit::*;
 
-use super::{stop, Core, Home, Hush};
+use super::{quitting, Core, Home, Hush};
 
 /// In the data folder while Hush runs (a crash leaves it): its port on the loopback, and the token
 /// it answers to.
@@ -28,20 +28,21 @@ const WITHIN: Duration = Duration::from_secs(2);
 const CONNECT_WITHIN: Duration = Duration::from_millis(250);
 
 /// Keeps Hush running with `window` closed: closing puts it out of sight while the core is open,
-/// quitting from the Dock or at logout still keeps the drafts typed (and stops the core if time
-/// allows), and later launches bring the window back.
+/// GPUI's own quit still keeps the drafts typed and stops the core, and later launches bring the
+/// window back.
 pub fn start(window: AnyWindowHandle, hush: WeakEntity<Hush>, cx: &mut App) {
     // the system's close: the close button, Alt+F4, a taskbar's Close. A Close Window of our own
     // must close through it too, not `remove_window`.
     let _ = window.update(cx, |_, window, cx| {
         window.on_window_should_close(cx, move |window, cx| closing(&hush, window, cx))
     });
-    // the Dock's Quit (macOS) and logging out (macOS, Windows) end Hush without `quit`: GPUI gives
-    // this 200 ms, enough for the drafts typed, maybe not for the core to stop. After `quit` it
-    // finds the core stopped.
-    // shortcut: Linux's logout ends Hush unasked (GPUI catches no signal), the last draft and a
-    // clean stop with it; catch SIGTERM and call `quit` if that matters there.
-    cx.on_app_quit(|cx| stop(cx)).detach();
+    // GPUI's own quit: the Dock's Quit and logging out (macOS), Windows' end of session, among
+    // others, get here with the core running (`quitting::ended`); the window freezes while it waits
+    cx.on_app_quit(|cx| {
+        quitting::ended(cx);
+        async {}
+    })
+    .detach();
     // only once the core opened: a launch refused the data (two at once) mustn't take later
     // launches from the Hush that has it
     let mut listening = false;
@@ -321,13 +322,14 @@ mod window_tests {
     use std::collections::HashMap;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use async_compat::Compat;
     use gpui_kit::{gpui, AnyWindowHandle, AppContext as _, Entity, TestAppContext, VisualTestContext, WindowOptions};
     use sig_core::Client;
 
     use super::super::menus::CloseWindow;
+    use super::super::quitting::Stopping;
     use super::super::{Core, Home, Hush};
     use super::{show_running, FILE};
     use crate::demo::ANA;
@@ -472,19 +474,11 @@ mod window_tests {
         stop(client, &dir, cx);
     }
 
-    #[gpui::test]
-    fn quitting_from_the_dock_or_at_logout_keeps_the_draft_and_stops_the_core(cx: &mut TestAppContext) {
-        let (window, hush, dir) = open("quit", Demo::Chat, cx);
-        let client = with_core(&dir, &hush, cx);
-        assert!(dir.join(FILE).exists(), "later launches find it");
-        cx.simulate_input(window, "half");
-        // GPUI's own quit, not `quit`: its 200 ms run in real time
-        cx.executor().set_block_on_ticks(usize::MAX..=usize::MAX);
-        cx.quit();
-        drop((hush, client));
+    /// After quitting: later launches look for this Hush no more, and the core stopped (the data
+    /// opens again) with the draft typed in the group kept.
+    fn quit_keeping_the_draft(dir: &Path) {
         assert!(!dir.join(FILE).exists(), "later launches look for it no more");
-        // stopped: the data opens again
-        let again = reopen(&dir);
+        let again = reopen(dir);
         let kept = futures::executor::block_on(Compat::new(again.drafts())).unwrap();
         let ana = format!("c:{ANA}");
         assert_eq!(
@@ -492,6 +486,79 @@ mod window_tests {
             HashMap::from([(ana, "for ana".into()), ("g:01".into(), "half".into())])
         );
         drop(again);
-        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Until the stop the first ask to quit started has ended.
+    fn until_stopped(cx: &mut TestAppContext) {
+        until("stopped", cx, |cx| {
+            cx.update(|cx| cx.try_global::<Stopping>().is_some_and(|s| s.0.peek().is_some()))
+        });
+    }
+
+    /// The Dock's Quit and logging out (macOS), Windows' end of session: GPUI's own quit, not
+    /// `quit`.
+    #[gpui::test]
+    fn quitting_from_the_dock_or_at_logout_keeps_the_draft_and_stops_the_core(cx: &mut TestAppContext) {
+        let (window, hush, dir) = open("quit", Demo::Chat, cx);
+        let client = with_core(&dir, &hush, cx);
+        assert!(dir.join(FILE).exists(), "later launches find it");
+        cx.simulate_input(window, "half");
+        // `ended`'s wait, in real time (`until` allowed parking), not a few test ticks
+        cx.executor().set_block_on_ticks(usize::MAX..=usize::MAX);
+        cx.quit();
+        drop((hush, client));
+        quit_keeping_the_draft(&dir);
+    }
+
+    /// ⌘Q (and the tray's Quit, a launch handing over): `quit` stops, then GPUI's own quit, which
+    /// follows it, ends at once with no stop of its own.
+    #[gpui::test]
+    fn quit_stops_once_and_gpuis_own_quit_after_it_ends_at_once(cx: &mut TestAppContext) {
+        let (window, hush, dir) = open("cmd-q", Demo::Chat, cx);
+        let client = with_core(&dir, &hush, cx);
+        cx.simulate_input(window, "half");
+        cx.update(super::super::quit);
+        until_stopped(cx);
+        let stopped = cx.update(|cx| cx.global::<Stopping>().0.clone());
+        let asked = Instant::now();
+        cx.quit();
+        assert!(asked.elapsed() < Duration::from_secs(1), "no second wait");
+        assert!(
+            cx.update(|cx| cx.global::<Stopping>().0.ptr_eq(&stopped)),
+            "no second stop"
+        );
+        drop((hush, client));
+        quit_keeping_the_draft(&dir);
+    }
+
+    /// A launch the Hush that has the data took (it brought its window up) quits as `quit` does.
+    #[gpui::test]
+    fn a_launch_handed_over_quits(cx: &mut TestAppContext) {
+        let (_, hush, dir) = open("handed-over", Demo::Chat, cx);
+        hush.update(cx, |app, cx| app.opened(Ok(None), cx));
+        until_stopped(cx);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// SIGTERM, which logging out sends on Linux.
+    #[cfg(unix)]
+    #[gpui::test]
+    fn sigterm_quits_as_quit_does(cx: &mut TestAppContext) {
+        use async_signal::{Signal, Signals};
+
+        use super::super::quitting::on_signals;
+
+        let (window, hush, dir) = open("sigterm", Demo::Chat, cx);
+        let client = with_core(&dir, &hush, cx);
+        cx.simulate_input(window, "half");
+        // not SIGINT: Ctrl+C still ends the tests
+        cx.update(|cx| on_signals(Signals::new([Signal::Term]).unwrap(), cx));
+        // SAFETY: caught from here on (and ignored by the test binary once this test ends:
+        // signal-hook keeps its handler)
+        assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
+        until_stopped(cx);
+        drop((hush, client));
+        quit_keeping_the_draft(&dir);
     }
 }

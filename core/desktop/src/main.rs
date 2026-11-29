@@ -58,6 +58,8 @@ fn main() {
             app::systray::start(window, hush.downgrade(), cx);
             app::network::watch(hush.downgrade(), cx);
             app::running::start(window, hush.downgrade(), cx);
+            #[cfg(unix)]
+            app::quitting::start(cx);
             cx.activate(true);
         });
 }
