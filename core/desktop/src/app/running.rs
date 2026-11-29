@@ -328,7 +328,9 @@ mod window_tests {
     use std::time::{Duration, Instant};
 
     use async_compat::Compat;
-    use gpui_kit::{gpui, AnyWindowHandle, AppContext as _, Entity, TestAppContext, VisualTestContext, WindowOptions};
+    use gpui_kit::{
+        gpui, AnyWindowHandle, AppContext as _, Entity, Modifiers, TestAppContext, VisualTestContext, WindowOptions,
+    };
     use sig_core::Client;
 
     use super::super::menus::CloseWindow;
@@ -457,6 +459,41 @@ mod window_tests {
         futures::executor::block_on(Compat::new(client.stop()));
         cx.update(|cx| cx.remove_global::<Core>());
         cx.dispatch_action(window, CloseWindow);
+        cx.run_until_parked();
+        assert!(closed.get());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// GNOME on Wayland, where Hush draws the title bar (`layout`): its ✕ closes as the system's does.
+    #[gpui::test]
+    fn the_title_bars_close_closes_as_the_systems_does(cx: &mut TestAppContext) {
+        let (window, hush, dir) = open("title-bar-close", Demo::ViewOnce, cx);
+        let client = with_core(&dir, &hush, cx);
+        hush.update(cx, |app, cx| {
+            app.layout.title_bar = true;
+            cx.notify();
+        });
+        let closed = std::rc::Rc::new(std::cell::Cell::new(false));
+        let seen = closed.clone();
+        cx.update(|cx| cx.on_window_closed(move |_, _| seen.set(true)).detach());
+        let click_close = |cx: &mut TestAppContext| {
+            let mut cx = VisualTestContext::from_window(window, cx);
+            let close = cx.debug_bounds("title-bar-close").expect("drawn");
+            cx.simulate_click(close.center(), Modifiers::none());
+        };
+        // the look covers the window; the title bar, above it, still takes the click
+        assert!(hush.read_with(cx, |app, _| app.view_once.showing()));
+        click_close(cx);
+        assert!(!closed.get(), "out of sight, still running");
+        assert!(
+            !hush.read_with(cx, |app, _| app.view_once.showing()),
+            "the look went with it"
+        );
+
+        // with no core, nothing runs: it closes
+        futures::executor::block_on(Compat::new(client.stop()));
+        cx.update(|cx| cx.remove_global::<Core>());
+        click_close(cx);
         cx.run_until_parked();
         assert!(closed.get());
         std::fs::remove_dir_all(dir).unwrap();

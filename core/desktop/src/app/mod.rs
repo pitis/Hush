@@ -580,7 +580,8 @@ impl Hush {
             | crate::Demo::CoreLog(_)
             | crate::Demo::About
             | crate::Demo::SidebarHidden
-            | crate::Demo::SidebarWidest => {
+            | crate::Demo::SidebarWidest
+            | crate::Demo::TitleBar => {
                 app.screen = Screen::Chats;
                 app.chats = crate::demo::chats();
                 app.contacts = addable(&app.chats, app.own_aci.as_deref());
@@ -616,6 +617,7 @@ impl Hush {
                     crate::Demo::About => app.show_sheet(menus::Sheet::About, window, cx),
                     crate::Demo::SidebarHidden => app.layout.sidebar.hidden = true,
                     crate::Demo::SidebarWidest => app.layout.sidebar.width = layout::WIDEST,
+                    crate::Demo::TitleBar => app.layout.title_bar = true,
                     _ => {}
                 }
                 match screen {

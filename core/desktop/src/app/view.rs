@@ -1379,7 +1379,7 @@ impl RenderOnce for Pressable {
 }
 
 impl Render for Hush {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.files.new_frame();
         let p = style::palette(cx);
         let screen = match &self.screen {
@@ -1394,8 +1394,10 @@ impl Render for Hush {
             Screen::Chats => h_flex()
                 .size_full()
                 .items_stretch()
+                // from the chats' own left edge: a window with client-side decorations has its
+                // frame (shadow and border) before it
                 .on_drag_move(cx.listener(|this, e: &DragMoveEvent<SidebarEdge>, _, cx| {
-                    this.resize_sidebar(e.event.position.x, cx)
+                    this.resize_sidebar(e.event.position.x - e.bounds.left(), cx)
                 }))
                 .when(!self.layout.sidebar.hidden, |row| {
                     row.child(self.render_sidebar(p, cx)).child(layout::sidebar_edge())
@@ -1437,7 +1439,9 @@ impl Render for Hush {
             // on no area, so clicks leave the focus where it is; the history transfer's screen
             // holds it while it shows
             .when(history.is_none(), |root| root.child(div().track_focus(&self.focus)));
-        self.menu_actions(root, cx)
+        let title_bar = self.render_title_bar(p, window, cx);
+        let root = self
+            .menu_actions(root, cx)
             .child(screen)
             .children(gear)
             .children(history)
@@ -1449,7 +1453,9 @@ impl Render for Hush {
             .children(self.render_settings(p, cx))
             // Back Up opens from Settings: over it
             .children(self.render_backup(p, cx))
-            .children(self.render_sheets(p, cx))
+            .children(self.render_sheets(p, cx));
+        // the dialogs cover what's under the title bar, not the bar, as with the system's
+        v_flex().size_full().children(title_bar).child(root.flex_1().min_h_0())
     }
 }
 
