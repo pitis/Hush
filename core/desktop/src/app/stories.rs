@@ -626,7 +626,9 @@ mod tests {
 /// Stories in a real (headless) window: `cargo test -p hush-desktop --features snapshot`.
 #[cfg(all(test, feature = "snapshot"))]
 mod window_tests {
-    use gpui_kit::{gpui, AnyWindowHandle, AppContext as _, Entity, Focusable as _, TestAppContext, WindowOptions};
+    use gpui_kit::{
+        gpui, AnyWindowHandle, AppContext as _, Context, Entity, Focusable as _, TestAppContext, Window, WindowOptions,
+    };
 
     use super::super::attach::window_tests::with_core;
     use super::super::{files, settings, Hush};
@@ -873,29 +875,34 @@ mod window_tests {
     }
 
     #[gpui::test]
-    fn a_chat_opened_from_under_the_window_closes_it(cx: &mut TestAppContext) {
+    fn a_chat_opened_from_under_the_window_closes_it_but_the_one_open_doesnt(cx: &mut TestAppContext) {
         let (window, hush) = open(cx);
-        // a notification's click, for another chat, then for the one open
         let ana = format!("c:{ANA}");
-        for ana_open in [false, true] {
+        let act = |cx: &mut TestAppContext, f: &dyn Fn(&mut Hush, &mut Window, &mut Context<Hush>)| {
             window
-                .update(cx, |_, window, cx| {
-                    hush.update(cx, |app, cx| {
-                        if ana_open {
-                            app.open_stories(window, cx);
-                        }
-                        app.select(ana.clone(), window, cx)
-                    })
-                })
-                .unwrap();
-            assert!(!hush.read_with(cx, |app, _| app.stories.showing()), "{ana_open}");
-            let composer = window
+                .update(cx, |_, window, cx| hush.update(cx, |app, cx| f(app, window, cx)))
+                .unwrap()
+        };
+        let composer = |cx: &mut TestAppContext| {
+            window
                 .update(cx, |_, window, cx| {
                     hush.read(cx).composer.focus_handle(cx).is_focused(window)
                 })
-                .unwrap();
-            assert!(composer, "the keys go to the chat: {ana_open}");
-        }
+                .unwrap()
+        };
+        // a notification's click for another chat: the keys go to it
+        act(cx, &|app, window, cx| app.select(ana.clone(), window, cx));
+        assert!(!hush.read_with(cx, |app, _| app.stories.showing()));
+        assert!(composer(cx), "the keys go to the chat");
+        // for the one open: nothing changes, as in the Mac app, and the window keeps the keys
+        act(cx, &|app, window, cx| {
+            app.open_stories(window, cx);
+            app.select(ana.clone(), window, cx)
+        });
+        assert!(hush.read_with(cx, |app, _| app.stories.showing()));
+        cx.simulate_keystrokes(window, "escape");
+        assert!(!hush.read_with(cx, |app, _| app.stories.showing()), "Esc closes it");
+        assert!(composer(cx));
 
         // with no chat open, closing it leaves the keys nowhere hidden
         window

@@ -248,8 +248,8 @@ impl Hush {
         }
     }
 
-    /// The look goes (closed, its chat or screen did, or its chat was opened again): the photo's
-    /// pixels with it, the video's copy from the disk. A copy the player still holds (Windows locks it) is said.
+    /// The look goes (closed, or its chat or screen did): the photo's pixels with it, the video's
+    /// copy from the disk. A copy the player still holds (Windows locks it) is said.
     pub(super) fn end_view_once(&mut self, cx: &mut Context<Self>) {
         let Some(viewer) = self.view_once.viewer.take() else {
             return;
@@ -445,9 +445,7 @@ mod window_tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use gpui_kit::{
-        gpui, AnyWindowHandle, AppContext as _, Context, Entity, Focusable as _, TestAppContext, Window, WindowOptions,
-    };
+    use gpui_kit::{gpui, AnyWindowHandle, AppContext as _, Context, Entity, TestAppContext, Window, WindowOptions};
     use sig_core::projection::{Attachment, MessageDetails, MessageKind};
 
     use super::super::attach::window_tests::with_core;
@@ -687,21 +685,20 @@ mod window_tests {
     }
 
     #[gpui::test]
-    fn a_notification_for_its_chat_closes_the_look(cx: &mut TestAppContext) {
+    fn a_notification_for_its_chat_leaves_the_look_the_keys(cx: &mut TestAppContext) {
         let (window, hush, data, file) = open("notified", cx);
         act(window, &hush, cx, |app, window, cx| app.view_once(&file, window, cx));
         until(&hush, cx, |app| app.view_once.viewer.is_some());
-        // the chat open, whose composer would get the keys under the look
+        // the chat open: nothing changes, as in the Mac app, and the composer behind stays out
         act(window, &hush, cx, |app, window, cx| {
             app.select("g:01".into(), window, cx)
         });
-        assert!(hush.read_with(cx, |app, _| app.view_once.viewer.is_none()));
-        let composer = window
-            .update(cx, |_, window, cx| {
-                hush.read(cx).composer.focus_handle(cx).is_focused(window)
-            })
-            .unwrap();
-        assert!(composer, "the keys go to the chat");
+        assert!(hush.read_with(cx, |app, _| app.view_once.viewer.is_some()));
+        cx.simulate_keystrokes(window, "escape");
+        assert!(
+            hush.read_with(cx, |app, _| app.view_once.viewer.is_none()),
+            "Esc closes it"
+        );
         let _ = std::fs::remove_dir_all(&data);
     }
 }

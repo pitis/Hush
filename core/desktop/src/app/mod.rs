@@ -917,21 +917,22 @@ impl Hush {
     }
 
     /// Opens chat `id`, or the one open again (a notification's or the tray's click, its row), into
-    /// its composer, unless a dialog or Settings stays over it.
+    /// its composer, unless something stays over the chats.
     fn select(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        // what's over the chats about the one open goes (Group Info and its sheets, the safety
-        // number, a view-once look shown), and what holds nothing typed (About, the Core Log,
-        // stories); About or the Core Log gives the keys back to what was under it
-        self.hide_sheet(window, cx);
-        self.safety = Default::default();
-        self.group = None;
-        self.end_view_once(cx);
-        self.stories.close();
+        // the one open again changes nothing over the chats, as in the Mac app (`AppStore.select`)
         if self.selected.as_ref() != Some(&id) {
+            // another: what's over the chats about the one left goes (Group Info and its sheets,
+            // the safety number; `switch` ends a view-once look), and what holds nothing typed
+            // (About, the Core Log, stories); About or the Core Log gives the keys back to what
+            // was under it
+            self.hide_sheet(window, cx);
+            self.safety = Default::default();
+            self.group = None;
+            self.stories.close();
             self.switch(Some(id), window, cx);
         }
-        // a dialog or Settings stays with the keys, as the Mac's sheets and windows do: what's
-        // typed in it isn't lost
+        // what's still over the chats keeps the keys: a dialog or Settings (as the Mac's sheets and
+        // windows do, so what's typed in it isn't lost), or what's over the chat open
         if self.can_search() {
             self.composer.update(cx, |input, cx| input.focus(window, cx));
         }

@@ -648,25 +648,31 @@ mod window_tests {
     }
 
     #[gpui::test]
-    fn a_chat_opened_from_a_notification_closes_the_panel_and_its_sheet(cx: &mut TestAppContext) {
+    fn a_notification_for_the_group_leaves_the_panel_and_one_for_another_chat_closes_it(cx: &mut TestAppContext) {
         let (window, hush) = open(Demo::AddMembers, cx);
-        // the group open, whose composer would get the keys under the panel, and another chat
-        for chat in ["g:01".to_string(), format!("c:{}", crate::demo::ANA)] {
-            in_window(window, &hush, cx, |app, window, cx| {
-                if app.group.is_none() {
-                    app.open_group_info("g:01".into(), window, cx);
-                    app.add_group_members(window, cx);
-                }
-                app.select(chat.clone(), window, cx)
-            });
-            assert!(hush.read_with(cx, |app, _| app.group.is_none()), "{chat}");
-            let composer = window
-                .update(cx, |_, window, cx| {
-                    hush.read(cx).composer.focus_handle(cx).is_focused(window)
-                })
-                .unwrap();
-            assert!(composer, "the keys go to {chat}");
-        }
+        let shown = |hush: &Entity<Hush>, cx: &mut TestAppContext| {
+            hush.read_with(cx, |app, _| app.group.as_ref().map(|g| g.sheet.is_some()))
+        };
+        // the group open: nothing changes, as in the Mac app, and Add Members keeps the keys
+        in_window(window, &hush, cx, |app, window, cx| {
+            app.select("g:01".into(), window, cx)
+        });
+        assert_eq!(shown(&hush, cx), Some(true));
+        cx.simulate_keystrokes(window, "escape");
+        assert_eq!(shown(&hush, cx), Some(false), "Esc closes the sheet");
+
+        // another chat: the panel goes, with its sheet, and the keys go to that chat
+        in_window(window, &hush, cx, |app, window, cx| {
+            app.add_group_members(window, cx);
+            app.select(format!("c:{}", crate::demo::ANA), window, cx)
+        });
+        assert_eq!(shown(&hush, cx), None);
+        let composer = window
+            .update(cx, |_, window, cx| {
+                hush.read(cx).composer.focus_handle(cx).is_focused(window)
+            })
+            .unwrap();
+        assert!(composer, "the keys go to the chat");
     }
 
     #[gpui::test]

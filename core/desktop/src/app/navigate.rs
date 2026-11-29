@@ -384,7 +384,8 @@ mod window_tests {
     #[gpui::test]
     fn a_chat_opened_from_a_notification_under_a_dialog_or_settings_leaves_them_the_keys(cx: &mut TestAppContext) {
         let ana = format!("c:{}", crate::demo::ANA);
-        // the Core Log over Settings goes, and gives it its keys back; Back Up over it keeps them
+        // the Core Log over Settings stays for the chat open and goes for another, giving Settings
+        // its keys back; Back Up over Settings keeps them: Esc closes what's on top, one at a time
         let over = [
             ("New Group", Demo::NewGroup, None, "escape"),
             ("Settings", Demo::Settings, None, "escape"),
@@ -392,7 +393,7 @@ mod window_tests {
                 "the Core Log over Settings",
                 Demo::Settings,
                 Some(Sheet::CoreLog),
-                "escape",
+                "escape escape",
             ),
             ("Back Up over Settings", Demo::BackUp, None, "escape escape"),
         ];
