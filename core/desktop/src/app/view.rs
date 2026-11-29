@@ -984,9 +984,10 @@ impl Hush {
                 .bg(p.window)
                 .border_1()
                 .border_color(p.separator)
-                // Esc is Continue Without History, the way out at every stage
-                .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
-                    if e.keystroke.key == "escape" {
+                // once it failed, Esc is Continue Without History; before, a stray Esc would give the
+                // history up
+                .on_key_down(cx.listener(move |this, e: &KeyDownEvent, _, cx| {
+                    if failed && e.keystroke.key == "escape" {
                         this.cancel_history(cx);
                     }
                 }))
@@ -1538,7 +1539,7 @@ pub(in crate::app) mod window_tests {
     }
 
     #[gpui::test]
-    fn esc_continues_without_the_history_as_its_button_does(cx: &mut TestAppContext) {
+    fn esc_continues_without_the_history_only_once_the_transfer_failed(cx: &mut TestAppContext) {
         let (mut cx, hush) = open(Demo::Chat, cx);
         let data = std::env::temp_dir().join(format!("hush-desktop-history-esc-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&data);
@@ -1552,13 +1553,7 @@ pub(in crate::app) mod window_tests {
         .unwrap();
         // never dropped: see `with_core`
         std::mem::forget(client.clone());
-        hush.update(&mut cx, |app, cx| {
-            app.client = Some(client);
-            app.history = Some((HistoryStage::Waiting, 0, 0));
-            cx.notify();
-        });
-        cx.run_until_parked();
-        cx.simulate_keystrokes("escape");
+        hush.update(&mut cx, |app, _| app.client = Some(client));
         cx.executor().allow_parking();
         let ended = || {
             let events = events.lock().unwrap();
@@ -1572,12 +1567,28 @@ pub(in crate::app) mod window_tests {
                 )
             })
         };
-        for _ in 0..200 {
-            if ended() {
-                break;
+        // Esc, then as long as the core takes to answer
+        let esc_at = |stage, cx: &mut VisualTestContext| {
+            hush.update(cx, |app, cx| {
+                app.history = Some((stage, 0, 0));
+                cx.notify();
+            });
+            cx.run_until_parked();
+            cx.simulate_keystrokes("escape");
+            for _ in 0..200 {
+                if ended() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
             }
-            std::thread::sleep(Duration::from_millis(10));
+        };
+        // while it waits for the phone or runs, Esc keeps it
+        for stage in [HistoryStage::Waiting, HistoryStage::Downloading] {
+            esc_at(stage, &mut cx);
+            assert!(!ended(), "{stage:?}: the core wasn't asked to end it");
         }
+        // failed: Esc is Continue Without History, as the button there
+        esc_at(HistoryStage::Failed, &mut cx);
         assert!(ended(), "the core was asked to end the transfer");
         let _ = std::fs::remove_dir_all(&data);
     }

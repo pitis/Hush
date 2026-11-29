@@ -335,8 +335,8 @@ have one.
   safety number 360; the stories window 720×520.
 - Text fields in dialogs: `field()`, 28 tall, 6 corners, the field fill and a separator border.
 - The history transfer is its own panel over the chats (28 padding, at most 380 wide, 12 corners):
-  a spinner, a 220×4 accent bar, or on failure a warning and Retry; Continue Without History (or
-  Esc) at every stage.
+  a spinner, a 220×4 accent bar, or on failure a warning and Retry; Continue Without History at
+  every stage, and Esc does the same once it has failed.
 
 ### Settings
 - A dialog 440 wide that scrolls in a short window, laid out as a form: labels right-aligned in a

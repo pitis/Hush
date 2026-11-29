@@ -57,8 +57,8 @@ References: Messages.app (a floating sidebar, little chrome of its own), Telegra
   Space presses it, and it shows the theme's focus ring. A message's hover buttons (React, Reply,
   More) show under the pointer only, and right-click menus (a message's, a chat's, a file's) open
   from the pointer only, so the keyboard doesn't reach them.
-- Dialogs keep Tab inside and close on Esc; the history transfer's Esc is Continue Without
-  History.
+- Dialogs keep Tab inside and close on Esc. The history transfer takes Esc only once it has failed,
+  as Continue Without History; while it runs, a stray Esc doesn't give the history up.
 - Contrast (WCAG AA, 4.5:1): body text passes everywhere, and the secondary grey on the window,
   sidebar and field. Short of it: the time and ticks on an outgoing bubble (2.7:1), white on the
   accent (the selected chat while the window is active, unread badges: 3.6 to 4:1; the row's second
