@@ -60,7 +60,7 @@ pub(crate) async fn run(
             cleanup(db, tmp).await?;
             l.on_event(CoreEvent::Error {
                 message: if relink_requested {
-                    "Your phone wants this Mac relinked before sending history. Use Transfer                      Message History in Settings to try again."
+                    "Your phone wants this computer relinked before sending history. Use Transfer Message History in Settings to try again."
                         .into()
                 } else {
                     "Your phone didn't send message history.".into()

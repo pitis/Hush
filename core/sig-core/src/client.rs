@@ -621,7 +621,7 @@ impl Client {
     async fn swap_restore(&self, work: &std::path::Path, lock: &mut Option<std::fs::File>) -> Result<(), CoreError> {
         if !self.stop_unlinked(lock).await? {
             return Err(CoreError::InvalidInput {
-                message: "this Mac was linked meanwhile: nothing was restored".into(),
+                message: "this computer was linked meanwhile: nothing was restored".into(),
             });
         }
         let swapping = storage("can't put the backup in place");
