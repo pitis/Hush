@@ -1,7 +1,7 @@
 .DEFAULT_GOAL := help
 SHELL := /bin/bash -o pipefail
 
-.PHONY: help setup desktop run bundle install perf test check format lint worktree update card
+.PHONY: help setup desktop run bundle install publish perf test check format lint worktree update card
 
 help: ## List available commands
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-10s\033[0m %s\n", $$1, $$2}'
@@ -23,6 +23,9 @@ bundle: ## macOS: build the release app into a signed core/target/bundle.noindex
 
 install: ## macOS: build Hush.app and put it in /Applications, in place of the one there
 	scripts/bundle.sh --install
+
+publish: ## macOS: release origin/main as the next version on GitHub: make publish [version=0.2]
+	scripts/publish.sh $(version)
 
 perf: ## Build the release app and measure it against the M1 budget: size, launch, idle RAM and CPU (macOS, linked)
 	cd core && cargo build -p hush-desktop --release

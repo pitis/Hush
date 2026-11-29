@@ -2,7 +2,8 @@
 
 Signal client for macOS, Windows and Linux: a Rust core (`core/sig-core`) on
 [presage](https://github.com/whisperfish/presage) + a Rust app on GPUI (`core/desktop`).
-Unofficial, personal use. AGPL-3.0 (inherited from presage).
+Unofficial, for anyone on those systems: each merge is followed by a public release
+(`make publish`). AGPL-3.0 (inherited from presage).
 
 - Spec: `docs/superpowers/specs/2026-10-15-m1-daily-driver-design.md`
 - Plans: `docs/superpowers/plans/`
@@ -43,7 +44,8 @@ answer, never for mechanics.
    finding that needs a product decision stays unfixed and goes to the owner. Then report the
    same in chat. The PR is ready for the owner only after this step.
 8. **Merge only on the owner's go**: squash (`gh pr merge --squash --delete-branch`), then
-   `make card issue=<n> status="Done"`.
+   `make card issue=<n> status="Done"`, then `make publish`: it releases the merged main as the
+   next version with the macOS app, and the release workflow adds Windows and Linux.
 
 ## Worktrees
 
@@ -54,12 +56,15 @@ answer, never for mechanics.
 - `make update` merges `origin/main`, or the stacked base until its PR is merged, into the
   branch; on a conflict it makes no merge and prints the `git merge` to run.
 - Remove a worktree with `git worktree remove` once its PR is merged or closed (check
-  `git status` there first).
+  `git status` there first). `worktrees/publish` stays so `make publish` builds incrementally
+  (its release build takes disk like any worktree's); removing it is safe (the next publish
+  recreates it, slowly). Don't edit there: `make publish` refuses local changes.
 
 ## Git
 
 - **Never `--no-verify`.** The hooks in `.githooks/` (enabled by `make setup`) and `make check`
-  are the only gate; there is no CI. Fix the cause or stop and ask.
+  are the only gate; there is no CI (the one workflow builds releases). Fix the cause or stop and
+  ask.
 - **Never force-push, never rebase a pushed branch.** To catch up: `make update`. Same for
   `commit --amend` or `reset --hard` on pushed commits.
 - One issue = one PR; review fixes go on the same branch. No `#NNN` in commit messages (only in
@@ -84,6 +89,12 @@ answer, never for mechanics.
   per build). Its bundle id is the removed Mac app's, `dev.pitis.hush`: `make install` replaces that
   app's /Applications/Hush.app, and macOS's notification permission for it carries over.
 - No "Signal" name or logo in the app.
+- Releases (`make publish`, `scripts/publish.sh`): v0.1, then 0.1.1, 0.1.2, …; `version=0.2` starts
+  a line; an already released commit is skipped. It builds origin/main's `Hush.app` (arm64) in
+  `worktrees/publish` with the release's version (`HUSH_VERSION`, shown in About) and makes the
+  GitHub release; `.github/workflows/release.yml` then builds Windows x64 and Linux x64 (on
+  Ubuntu 24.04: glibc 2.39 and later), checks each starts, and attaches them. A failed one
+  re-runs with `gh workflow run release.yml -f tag=v<version>`. Releases are public.
 - The desktop app (`core/desktop`) uses GPUI through `gpui-kit`, which follows the latest stable
   Rust: the toolchain is pinned in `core/rust-toolchain.toml`; bump it with gpui-kit. Its data
   folder ("Hush") and key (`dev.pitis.hush`/`db-key`) are the same on every system, and on macOS
@@ -97,7 +108,7 @@ answer, never for mechanics.
 
 ## Commands
 
-`make setup` · `make desktop` · `make run` · `make bundle` · `make install` · `make perf` ·
-`make format` · `make lint` ·
+`make setup` · `make desktop` · `make run` · `make bundle` · `make install` · `make publish` ·
+`make perf` · `make format` · `make lint` ·
 `make test` · `make check` ·
 `make worktree name=… branch=…` · `make update` · `make card issue=… status=…`
