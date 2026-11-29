@@ -448,7 +448,7 @@ impl Hush {
     /// its Reply sends what was typed (`NotificationDelegate`).
     /// shortcut: one that launched Hush (macOS keeps them after it quits) comes before the core and
     /// the chats: a click brings up the window only, Mark as Read does nothing, and a reply is said
-    /// not sent; hold it until the chats load (the Mac app waited up to 10 s, `AppStore.ready`) if
+    /// not sent (Hush wasn't ready); hold it until the chats load (the Mac app waited up to 10 s, `AppStore.ready`) if
     /// answering a Hush that quit should work.
     fn used(&mut self, response: Response, window: &mut Window, cx: &mut Context<Self>) {
         let Some(asked) = asked(&response) else { return };
@@ -460,19 +460,17 @@ impl Hush {
             if reply {
                 self.reply_failed(&response.tag, None, "Hush wasn't ready", SEND_AGAIN, cx);
             }
-            return;
+            return tracing::warn!("a notification was used before Hush was ready");
         };
         let opaque = |id: &str| client.opaque_id(id.to_owned());
         // the chats not loaded yet (a click that launched the app), or it has left the list
         let Some(id) = self.notifications.chat_named(&response.tag, &self.chats, opaque) else {
             if reply {
-                self.reply_failed(
-                    &response.tag,
-                    None,
-                    "its chat is gone",
-                    "Its chat is no longer in Hush.",
-                    cx,
-                );
+                let (reason, then) = match self.chats.is_empty() {
+                    true => ("Hush wasn't ready", SEND_AGAIN),
+                    false => ("its chat is gone", "Its chat is no longer in Hush."),
+                };
+                self.reply_failed(&response.tag, None, reason, then, cx);
             }
             return tracing::warn!("a notification's chat isn't listed");
         };
@@ -598,7 +596,8 @@ fn listen(used: impl Fn(Response, &mut App) + 'static, cx: &mut App) {
 }
 
 /// Ours (`system`): GPUI's take no reply typed in and play no sound, on Linux take none back, and
-/// on macOS group none by chat. None of GPUI's is called outside tests.
+/// on macOS group none by chat. Hush calls none of GPUI's outside tests (gpui-component's init
+/// still registers GPUI's handler; on macOS `center::start` takes its delegate).
 #[cfg(not(test))]
 fn show(n: Posted, _: &mut App) {
     system::show(n);
@@ -609,7 +608,7 @@ fn dismiss(tag: &str, _: &mut App) {
     system::dismiss(tag);
 }
 
-/// `system` tells what was done with them from a thread of its own.
+/// `system` tells what was done with them from another thread (on macOS, the system's).
 #[cfg(not(test))]
 fn listen(used: impl Fn(Response, &mut App) + 'static, cx: &mut App) {
     use futures::StreamExt as _;
@@ -1416,6 +1415,13 @@ mod window_tests {
         let said = hush.update(cx, |app, _| app.error.take());
         assert_eq!(said.as_deref(), Some("Your reply couldn't be sent: its chat is gone"));
 
+        // one that launched Hush (macOS) comes before the chats
+        let chats = hush.update(cx, |app, _| std::mem::take(&mut app.chats));
+        reply(window, &hush, "#club|m", "on my way", cx);
+        let said = hush.update(cx, |app, _| app.error.take());
+        assert_eq!(said.as_deref(), Some("Your reply couldn't be sent: Hush wasn't ready"));
+        hush.update(cx, |app, _| app.chats = chats);
+
         let client = hush.update(cx, |app, _| app.client.take());
         reply(window, &hush, "#ana|m", "on my way", cx);
         let said = hush.update(cx, |app, _| app.error.take());
@@ -1426,10 +1432,14 @@ mod window_tests {
             words,
             [
                 ("Reply not sent", "Its chat is no longer in Hush."),
+                ("Reply not sent", "Open the chat to send it again."),
                 ("Reply not sent", "Open the chat to send it again.")
             ]
         );
-        assert_eq!(on_show(cx), ["#gone|reply-failed", "#ana|reply-failed"]);
+        assert_eq!(
+            on_show(cx),
+            ["#gone|reply-failed", "#club|reply-failed", "#ana|reply-failed"]
+        );
         hush.update(cx, |app, _| app.client = client);
         std::fs::remove_dir_all(&data).unwrap();
     }

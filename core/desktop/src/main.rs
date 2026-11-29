@@ -58,6 +58,7 @@ fn main() {
             // the View menu says whether the sidebar shows
             cx.set_menus(menus(hush.read(cx).sidebar_hidden()));
             app::settings::shortcut(window, hush.downgrade(), cx);
+            // after `gpui_kit::init`: on macOS this takes the notification center's delegate from GPUI
             app::notifications::responses(window, hush.downgrade(), cx);
             app::systray::start(window, hush.downgrade(), cx);
             app::network::watch(hush.downgrade(), cx);

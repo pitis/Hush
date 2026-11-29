@@ -1,21 +1,13 @@
 //! macOS's notifications, posted to `UNUserNotificationCenter` here rather than through GPUI, whose
-//! handler drops what was typed and which sets no sound and no thread: a box to reply in, the
-//! system's sound, and a chat's grouped in its thread. Only from Hush.app: the center needs a
-//! bundle (`cargo run`'s bare program shows none). They outlast Hush: a click relaunches it.
+//! actions are buttons only and which sets no sound and no thread: a box to reply in, the system's
+//! sound, and a chat's grouped in its thread. Only from Hush.app: the center needs a bundle
+//! (`cargo run`'s bare program shows none). They outlast Hush: a click relaunches it.
 
-use super::{group, Posted, Response, MARK_READ, REPLY};
-
-/// The category of a message's notification with its content shown: Reply and Mark as Read.
-const MESSAGE: &str = "message";
-
-/// The notification's thread, its chat's opaque id (a chat's notifications, its "Reply not sent"
-/// too, group together), and with its content shown its category.
-fn thread_and_category(n: &Posted) -> (&str, Option<&'static str>) {
-    (group(&n.tag), n.actions.then_some(MESSAGE))
-}
+use super::{Response, MARK_READ, REPLY};
 
 /// What was done with our notification `tag`: `action` is the button's id, or the system's for a
-/// click on the notification (its dismissal isn't asked for); `typed`, what was typed into Reply.
+/// click on the notification (its dismissal isn't asked for: it would read as a click); `typed`,
+/// what was typed into Reply.
 fn response(tag: String, action: String, typed: Option<String>) -> Response {
     let action = [REPLY, MARK_READ].contains(&action.as_str()).then_some(action);
     Response {
@@ -28,9 +20,8 @@ fn response(tag: String, action: String, typed: Option<String>) -> Response {
 #[cfg(not(test))]
 pub(super) use system::{dismiss, show, start};
 
-// in macOS tests too, for its delegate's test
+// in macOS tests too: only the center needs the bundle
 #[cfg(target_os = "macos")]
-#[cfg_attr(test, allow(dead_code))]
 mod system {
     use std::cell::{Cell, RefCell};
 
@@ -48,8 +39,12 @@ mod system {
         UNUserNotificationCenterDelegate,
     };
 
-    use super::super::{Posted, Response, MARK_READ, REPLY};
-    use super::{response, thread_and_category, MESSAGE};
+    use super::super::{group, Posted, Response, MARK_READ, REPLY};
+    use super::response;
+
+    /// The category of a notification with its content shown (a message's or a reaction's): Reply
+    /// and Mark as Read.
+    const MESSAGE: &str = "message";
 
     struct Center {
         center: Retained<UNUserNotificationCenter>,
@@ -73,8 +68,8 @@ mod system {
         let center = UNUserNotificationCenter::currentNotificationCenter();
         let delegate = Delegate::new(used);
         // the center keeps one delegate: ours replaces GPUI's (gpui-component's init has GPUI set
-        // it, once); GPUI's own notifications, whose categories would replace ours, aren't shown
-        // outside tests
+        // it, once), so this runs after `gpui_kit::init`; GPUI's own notifications, whose
+        // categories would replace ours, aren't shown outside tests
         center.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
         center.setNotificationCategories(&NSSet::from_retained_slice(&[message()]));
         CENTER.set(Some(Center {
@@ -84,8 +79,8 @@ mod system {
         }));
     }
 
-    /// Reply, a box with Send, and Mark as Read: neither brings Hush up.
-    fn message() -> Retained<UNNotificationCategory> {
+    /// Reply, a box with Send, and Mark as Read: neither brings a running Hush to the front.
+    pub(super) fn message() -> Retained<UNNotificationCategory> {
         let reply =
             UNTextInputNotificationAction::actionWithIdentifier_title_options_textInputButtonTitle_textInputPlaceholder(
                 &NSString::from_str(REPLY),
@@ -113,21 +108,6 @@ mod system {
             if !center.asked.replace(true) {
                 ask(&center.center);
             }
-            let content = UNMutableNotificationContent::new();
-            content.setTitle(&NSString::from_str(&n.title));
-            content.setBody(&NSString::from_str(&n.body));
-            content.setSound(Some(&UNNotificationSound::defaultSound()));
-            let (thread, category) = thread_and_category(&n);
-            content.setThreadIdentifier(&NSString::from_str(thread));
-            if let Some(category) = category {
-                content.setCategoryIdentifier(&NSString::from_str(category));
-            }
-            // no trigger: now; one with the same tag replaces it
-            let request = UNNotificationRequest::requestWithIdentifier_content_trigger(
-                &NSString::from_str(&n.tag),
-                &content,
-                None,
-            );
             let shown = RcBlock::new(|error: *mut NSError| {
                 // SAFETY: when not null, a valid NSError for the call
                 if let Some(e) = unsafe { error.as_ref() } {
@@ -136,8 +116,25 @@ mod system {
             });
             center
                 .center
-                .addNotificationRequest_withCompletionHandler(&request, Some(&shown));
+                .addNotificationRequest_withCompletionHandler(&request(&n), Some(&shown));
         });
+    }
+
+    /// With the system's sound, in its chat's thread (its opaque id, which starts the tag: a chat's
+    /// notifications group together, its "Reply not sent" too), and with its content shown in the
+    /// category with Reply. Its id is the tag: a newer one with the same tag replaces it, and it is
+    /// taken back by it.
+    pub(super) fn request(n: &Posted) -> Retained<UNNotificationRequest> {
+        let content = UNMutableNotificationContent::new();
+        content.setTitle(&NSString::from_str(&n.title));
+        content.setBody(&NSString::from_str(&n.body));
+        content.setSound(Some(&UNNotificationSound::defaultSound()));
+        content.setThreadIdentifier(&NSString::from_str(group(&n.tag)));
+        if n.actions {
+            content.setCategoryIdentifier(&NSString::from_str(MESSAGE));
+        }
+        // no trigger: now
+        UNNotificationRequest::requestWithIdentifier_content_trigger(&NSString::from_str(&n.tag), &content, None)
     }
 
     /// Banners and the sound; macOS asks once per bundle id (Hush.app's is the Mac app's).
@@ -189,8 +186,8 @@ mod system {
                 done.call(());
             }
 
-            // shown, with the sound, also while Hush is the active app (its window closed or
-            // minimized): Hush posts none while its window is in front
+            // shown, with the sound, also while Hush is the active app (its window minimized, or
+            // the screen locked): Hush posts none while its window is in front
             #[unsafe(method(userNotificationCenter:willPresentNotification:withCompletionHandler:))]
             fn presented(
                 &self,
@@ -217,63 +214,106 @@ mod system {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{reply_failed_tag, Posted};
-    use super::{response, thread_and_category};
-
-    fn posted(tag: &str, actions: bool) -> Posted {
-        Posted {
-            tag: tag.into(),
-            title: "Ana in Family".into(),
-            body: "hi".into(),
-            actions,
-            chat_name: Some("Family".into()),
-        }
-    }
+    use super::super::{asked, Asked};
+    use super::response;
 
     #[test]
-    fn a_chats_notifications_share_its_thread_and_only_those_with_content_have_reply() {
-        let message = posted("chat-1|ana-1|1|", true);
-        let reaction = posted("chat-1|me-1|2|ana-1|👍", true);
-        let failed = posted(&reply_failed_tag(&message.tag), false);
-        assert_eq!(thread_and_category(&message), ("chat-1", Some("message")));
-        assert_eq!(thread_and_category(&reaction), ("chat-1", Some("message")));
+    fn a_click_mark_as_read_and_a_reply_ask_what_they_ask_on_the_other_systems() {
+        let asks =
+            |action: &str, typed: Option<&str>| asked(&response("t".into(), action.into(), typed.map(Into::into)));
         assert_eq!(
-            thread_and_category(&failed),
-            ("chat-1", None),
-            "Reply not sent: no buttons"
+            asks("com.apple.UNNotificationDefaultActionIdentifier", None),
+            Some(Asked::Open)
         );
-        assert_eq!(thread_and_category(&posted("chat-2|bo-1|3|", false)), ("chat-2", None));
+        assert_eq!(asks("mark-read", None), Some(Asked::MarkRead));
+        assert_eq!(
+            asks("reply", Some(" on my way\n")),
+            Some(Asked::Reply(Some("on my way".into())))
+        );
+        assert_eq!(asks("reply", Some("")), None, "Send with nothing typed");
+        assert_eq!(asks("reply", None), Some(Asked::Reply(None)), "said as not sent");
     }
 
-    #[test]
-    fn a_click_mark_as_read_and_a_reply_reach_the_app_as_on_the_other_systems() {
-        let said = |action: &str, typed: Option<&str>| {
-            let r = response("t".into(), action.into(), typed.map(Into::into));
-            (r.tag, r.action, r.text)
-        };
-        let click = "com.apple.UNNotificationDefaultActionIdentifier";
-        assert_eq!(said(click, None), ("t".into(), None, None));
-        assert_eq!(said("mark-read", None), ("t".into(), Some("mark-read".into()), None));
-        assert_eq!(
-            said("reply", Some(" on my way")),
-            ("t".into(), Some("reply".into()), Some(" on my way".into()))
-        );
-        // a reply whose text didn't come: said as not sent
-        assert_eq!(said("reply", None), ("t".into(), Some("reply".into()), None));
-    }
-
-    /// Made as Hush.app makes it (a selector the protocol lacks fails here, in a debug build).
+    /// The system's objects, made as Hush.app makes them.
     #[cfg(target_os = "macos")]
-    #[test]
-    fn the_delegate_hears_responses_and_shows_notifications_while_hush_is_active() {
+    mod objects {
         use objc2::sel;
         use objc2_foundation::NSObjectProtocol as _;
-        let (used, _) = futures::channel::mpsc::unbounded();
-        let delegate = super::system::Delegate::new(used);
-        assert!(delegate
-            .respondsToSelector(sel!(userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:)));
-        assert!(
-            delegate.respondsToSelector(sel!(userNotificationCenter:willPresentNotification:withCompletionHandler:))
-        );
+        use objc2_user_notifications::{UNNotificationActionOptions, UNTextInputNotificationAction};
+
+        use super::super::super::{reply_failed_tag, Posted};
+        use super::super::system::{dismiss, message, request, show, start, Delegate};
+
+        fn posted(tag: &str, actions: bool) -> Posted {
+            Posted {
+                tag: tag.into(),
+                title: "Ana in Family".into(),
+                body: "a < b & c".into(),
+                actions,
+                chat_name: Some("Family".into()),
+            }
+        }
+
+        #[test]
+        fn a_notification_plays_the_sound_groups_in_its_chat_and_goes_by_its_tag() {
+            let message = request(&posted("chat-1|ana-1|1|", true));
+            let content = message.content();
+            assert_eq!(
+                message.identifier().to_string(),
+                "chat-1|ana-1|1|",
+                "replaced and taken back by it"
+            );
+            assert_eq!(content.body().to_string(), "a < b & c", "plain text: nothing escaped");
+            assert!(content.sound().is_some());
+            assert_eq!(content.threadIdentifier().to_string(), "chat-1");
+            assert_eq!(content.categoryIdentifier().to_string(), "message");
+            let reaction = request(&posted("chat-1|me-1|2|ana-1|👍", true));
+            assert_eq!(reaction.content().threadIdentifier().to_string(), "chat-1");
+            let failed = request(&posted(&reply_failed_tag("chat-1|ana-1|1|"), false));
+            assert_eq!(
+                failed.content().threadIdentifier().to_string(),
+                "chat-1",
+                "with its chat's"
+            );
+            assert_eq!(failed.content().categoryIdentifier().to_string(), "", "no buttons");
+        }
+
+        #[test]
+        fn reply_takes_text_and_neither_button_brings_hush_up() {
+            let category = message();
+            assert_eq!(category.identifier().to_string(), "message");
+            let actions = category.actions().to_vec();
+            let ids: Vec<_> = actions.iter().map(|a| a.identifier().to_string()).collect();
+            assert_eq!(ids, ["reply", "mark-read"]);
+            let foreground = UNNotificationActionOptions::Foreground;
+            assert!(actions.iter().all(|a| !a.options().contains(foreground)));
+            let reply = actions[0].downcast_ref::<UNTextInputNotificationAction>();
+            assert_eq!(
+                reply.map(|r| r.textInputButtonTitle().to_string()).as_deref(),
+                Some("Send")
+            );
+        }
+
+        #[test]
+        fn outside_hush_app_nothing_shows_and_nothing_aborts() {
+            // a test has no bundle id, as `cargo run`'s program: the center would abort it
+            let (used, mut heard) = futures::channel::mpsc::unbounded();
+            start(used);
+            show(posted("chat-1|ana-1|1|", true));
+            dismiss("chat-1|ana-1|1|");
+            assert!(heard.try_recv().is_err_and(|e| e.is_closed()), "nothing kept to tell");
+        }
+
+        /// A selector the protocol lacks fails here, in a debug build.
+        #[test]
+        fn the_delegate_answers_both_of_the_centers_calls() {
+            let (used, _) = futures::channel::mpsc::unbounded();
+            let delegate = Delegate::new(used);
+            assert!(delegate.respondsToSelector(
+                sel!(userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:)
+            ));
+            assert!(delegate
+                .respondsToSelector(sel!(userNotificationCenter:willPresentNotification:withCompletionHandler:)));
+        }
     }
 }
