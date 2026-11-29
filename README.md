@@ -85,6 +85,9 @@ WebRTC uses the static C runtime). The release workflow (`.github/workflows/rele
 both that way. On Windows Hush opens no console: its log goes to `hush.log` in its data folder (also
 with `HUSH_DATA_DIR`), 1 MB at most before it becomes `hush.log.1`, and to stderr only for what
 starts it with one, as PowerShell does with `Start-Process hush.exe -RedirectStandardError err.log`.
+On every system a panic is logged as one scrubbed line (its place and message); only a debug build
+(`make run`, `cargo run`) also prints Rust's own report to stderr, with a backtrace under
+`RUST_BACKTRACE=1`.
 
 Releases: `make publish` (macOS, the owner's Mac) builds origin/main's Hush.app and makes the next
 GitHub release with it; the release workflow then adds the Windows and Linux builds.

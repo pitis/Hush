@@ -61,16 +61,20 @@ pub fn keep_in(folder: &Path) {
     }
 }
 
-/// Each panic into the log with its place, then to the hook before (std's: stderr). The message is
-/// whatever the code that panicked wrote (an `expect`'s text, an `unwrap`'s error, a dependency's
-/// own), scrubbed like every line (std's hook prints it as it is, to stderr).
+/// Each panic into the log with its place. The message is whatever the code that panicked wrote
+/// (an `expect`'s text, an `unwrap`'s error, a dependency's own), scrubbed like every line. Only a
+/// debug build then hands it to the hook before (std's: stderr, with a backtrace under
+/// `RUST_BACKTRACE=1`): that prints the message as it is, ids and all, which a release build keeps
+/// out of every log.
 fn log_panics() {
     let before = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |panic| {
         let place = panic.location().map(ToString::to_string).unwrap_or_default();
         let message = panic.payload_as_str().unwrap_or("(not text)");
         tracing::error!("panicked at {place}: {message}");
-        before(panic);
+        if cfg!(debug_assertions) {
+            before(panic);
+        }
     }));
 }
 
