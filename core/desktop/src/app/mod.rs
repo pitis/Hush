@@ -1615,9 +1615,10 @@ fn now_ms(executor: &BackgroundExecutor) -> i64 {
     clock.utc_now().timestamp_millis()
 }
 
-/// A field's caret blinks only while the window is active; otherwise nothing redraws for it.
-/// gpui-base stops the blink on the first frame the inactive window draws, but a minimised window
-/// draws none, and a field given the keys while the window is inactive starts blinking.
+/// A field's caret blinks only while the window is active; otherwise nothing redraws for it. GPUI
+/// blurs the field on the first frame an inactive window draws, which stops gpui-base's blink, but
+/// a minimised window draws none, and a field given the keys while inactive would blink on. The
+/// setting is the app's, following this window's activation: Hush has one window.
 fn blink_while_active(window: &Window, cx: &mut App) {
     let blink = if window.is_window_active() {
         CursorBlink::default()

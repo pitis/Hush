@@ -944,25 +944,30 @@ mod window_tests {
             let notified = notified.clone();
             cx.observe(&composer, move |_, _| notified.set(notified.get() + 1))
         });
-        // the composer's redraws over 3 s: 6 blinks at gpui-base's 500 ms
-        let redraws = |cx: &mut VisualTestContext| {
+        // the composer's notifies over 3 s: 6 blinks at gpui-base's 500 ms
+        let notifies = |cx: &mut VisualTestContext| {
             let before = notified.get();
             cx.executor().advance_clock(Duration::from_secs(3));
             cx.run_until_parked();
             notified.get() - before
         };
-        // GPUI's test windows start behind: given the keys there, as a chat opened from the tray
-        // is when the system won't bring the window up
-        assert_eq!(redraws(&mut cx), 0, "given the keys behind, it doesn't blink");
+        // GPUI's test windows start behind: the composer got the keys there, as with a chat opened
+        // from the tray when the system won't bring the window up
+        assert!(!cx.update(|window, _| window.is_window_active()));
+        assert_eq!(notifies(&mut cx), 0, "given the keys behind, it doesn't blink");
         cx.update(|window, _| window.activate_window());
         cx.run_until_parked();
-        assert!(redraws(&mut cx) >= 5, "in front, it blinks");
+        assert!(notifies(&mut cx) >= 5, "in front, it blinks");
         // (test windows draw a frame here, which stopped it before too; a minimised one draws none)
         cx.deactivate_window();
         cx.run_until_parked();
-        assert_eq!(redraws(&mut cx), 0, "behind another app, nothing redraws for it");
+        assert_eq!(notifies(&mut cx), 0, "behind another app, nothing redraws for it");
+        // the keys given again behind (they're still there, so no focus event): it stays still
+        cx.update(|window, cx| composer.update(cx, |c, cx| c.focus(window, cx)));
+        cx.run_until_parked();
+        assert_eq!(notifies(&mut cx), 0, "given the keys behind again, it doesn't blink");
         cx.update(|window, _| window.activate_window());
         cx.run_until_parked();
-        assert!(redraws(&mut cx) >= 5, "in front again, it blinks again");
+        assert!(notifies(&mut cx) >= 5, "in front again, it blinks again");
     }
 }

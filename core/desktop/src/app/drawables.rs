@@ -177,7 +177,7 @@ mod window_tests {
     }
 
     #[gpui::test]
-    fn a_window_another_app_is_in_front_of_lets_go_though_its_caret_blinks(cx: &mut TestAppContext) {
+    fn a_window_another_app_is_in_front_of_lets_go_though_it_keeps_drawing(cx: &mut TestAppContext) {
         let (mut cx, hush) = in_front(cx);
         let before = let_goes();
         cx.deactivate_window();
