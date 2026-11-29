@@ -128,8 +128,9 @@ fn unhide() {
 
 /// A launch: asks the Hush running over `folder` to show its window; true once it answered (it
 /// brings the window up as it can).
-/// False with none running or one that can't be reached: this launch goes on, and says so if the
-/// data is open already.
+/// False with none running or one that can't be reached: this launch goes on (`open`), waits a few
+/// seconds if the data is open already (one quitting lets it go, one still opening answers), and
+/// says Hush is already running if it stays open.
 pub fn show_running(folder: &Path) -> bool {
     let ask = || -> io::Result<bool> {
         let found = std::fs::read_to_string(folder.join(FILE))?;
@@ -198,12 +199,13 @@ mod tests {
     use std::net::{Ipv4Addr, TcpListener};
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
+    use std::time::Instant;
 
     use async_compat::Compat;
     use futures::channel::mpsc::unbounded;
     use futures::StreamExt;
 
-    use super::super::{open, Home};
+    use super::super::{open, Home, QUITTING_WITHIN};
     use super::{listen, show_running, FILE};
 
     fn folder(name: &str) -> PathBuf {
@@ -251,20 +253,65 @@ mod tests {
         std::fs::remove_dir_all(&theirs).unwrap();
     }
 
+    fn home(folder: &Path) -> Home {
+        Home {
+            folder: folder.to_owned(),
+            key: || Ok("ab".repeat(32)),
+            forget_key: || Ok(()),
+        }
+    }
+
     #[test]
     fn a_launch_that_cant_reach_the_running_hush_says_it_runs() {
         let folder = folder("open");
-        let home = Home {
-            folder: folder.clone(),
-            key: || Ok("ab".repeat(32)),
-            forget_key: || Ok(()),
-        };
+        let home = home(&folder);
         let (events, _) = unbounded();
-        let (running, _) = open(&home, events.clone()).unwrap();
+        let (running, _) = open(&home, events.clone()).unwrap().expect("opened");
+        let asked = Instant::now();
         let again = open(&home, events).map(drop);
         assert_eq!(again, Err("Hush is already running.".into()));
+        assert!(asked.elapsed() >= QUITTING_WITHIN, "after waiting for one quitting");
         futures::executor::block_on(Compat::new(running.stop()));
         drop::<Arc<_>>(running);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_launch_while_hush_quits_opens_once_the_data_is_let_go() {
+        let folder = folder("quitting");
+        let home = home(&folder);
+        let (events, _) = unbounded();
+        let (quitting, _) = open(&home, events.clone()).unwrap().expect("opened");
+        // its core stops a moment into the launch's wait
+        let stopped = std::thread::spawn(move || {
+            std::thread::sleep(QUITTING_WITHIN / 5);
+            futures::executor::block_on(Compat::new(quitting.stop()));
+        });
+        let (opened, _) = open(&home, events).unwrap().expect("opened");
+        stopped.join().unwrap();
+        futures::executor::block_on(Compat::new(opened.stop()));
+        drop::<Arc<_>>(opened);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_launch_waiting_for_the_data_hands_over_to_the_hush_that_opened_it() {
+        let folder = folder("handover");
+        let home = home(&folder);
+        let (events, _) = unbounded();
+        // two launches at once: the first has the data, and answers later launches a moment on
+        let (first, _) = open(&home, events.clone()).unwrap().expect("opened");
+        let answering = std::thread::spawn({
+            let folder = folder.clone();
+            move || {
+                std::thread::sleep(QUITTING_WITHIN / 5);
+                listen(&folder).unwrap()
+            }
+        });
+        assert!(matches!(open(&home, events), Ok(None)), "handed over");
+        assert!(answering.join().unwrap().try_recv().is_ok(), "the first came up");
+        futures::executor::block_on(Compat::new(first.stop()));
+        drop::<Arc<_>>(first);
         std::fs::remove_dir_all(&folder).unwrap();
     }
 }
@@ -413,7 +460,7 @@ mod window_tests {
 
     #[gpui::test]
     fn a_later_launch_brings_up_the_window_once_this_hush_has_the_data(cx: &mut TestAppContext) {
-        let (window, hush, dir) = open("launch", Demo::Chat, cx);
+        let (window, hush, dir) = open("window-launch", Demo::Chat, cx);
         // its core not open (another Hush has the data): that one answers later launches
         assert!(!dir.join(FILE).exists());
 

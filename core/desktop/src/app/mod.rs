@@ -7,6 +7,7 @@ use std::hash::Hash;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
+use std::time::{Duration, Instant};
 
 use async_compat::Compat;
 use futures::channel::mpsc::{unbounded, UnboundedSender};
@@ -31,6 +32,7 @@ mod drafts;
 mod events;
 mod files;
 mod group;
+pub mod layout;
 mod login;
 pub mod menus;
 pub mod navigate;
@@ -214,6 +216,8 @@ pub struct Hush {
     core_log: core_log::CoreLog,
     /// About or the Core Log over the window.
     sheets: menus::Sheets,
+    /// The sidebar's width and whether it shows, and the window's place, kept.
+    layout: layout::Layout,
 }
 
 /// This computer's data folder and keychain entry: set by `Hush::new` for the real window, and by
@@ -283,23 +287,40 @@ impl EventListener for Listener {
     }
 }
 
-/// The core over this computer's data folder, and that folder.
-fn open(home: &Home, events: UnboundedSender<CoreEvent>) -> Result<(Arc<Client>, PathBuf), String> {
+/// How long a launch waits for the data while the Hush that has it quits (which waits 5 s at most
+/// for its core, sig-core's `STOP_WITHIN`, then ends), trying again this often.
+const QUITTING_WITHIN: Duration = Duration::from_millis(if cfg!(test) { 1000 } else { 6000 });
+const TRY_AGAIN: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 250 });
+
+/// The core over this computer's data folder, and that folder; none once the Hush that has the data
+/// took this launch (brought its window up), and this one ends. Waits up to `QUITTING_WITHIN`: run
+/// it off the window's thread (`boot`), which shows the spinner meanwhile.
+fn open(home: &Home, events: UnboundedSender<CoreEvent>) -> Result<Option<(Arc<Client>, PathBuf)>, String> {
     let data_dir = home.folder.clone();
     let dir = data_dir
         .to_str()
         .ok_or("the data folder's path isn't valid text")?
         .to_owned();
     let key = (home.key)()?;
-    let client = Client::open(dir, key, Arc::new(Listener(events))).map_err(|e| match e {
-        // another Hush has it, one this launch couldn't reach (`running`)
+    let listener = Arc::new(Listener(events));
+    // the data open already: another Hush has it, one this launch couldn't reach (`running`). It may
+    // be quitting, or opening still (two launches at once) and about to answer.
+    let waits = Instant::now() + QUITTING_WITHIN;
+    let client = loop {
+        match Client::open(dir.clone(), key.clone(), listener.clone()) {
+            Err(CoreError::AlreadyOpen) if running::show_running(&data_dir) => return Ok(None),
+            Err(CoreError::AlreadyOpen) if Instant::now() < waits => std::thread::sleep(TRY_AGAIN),
+            opened => break opened,
+        }
+    }
+    .map_err(|e| match e {
         CoreError::AlreadyOpen => "Hush is already running.".to_owned(),
         e => format!("couldn't open the data: {e}"),
     })?;
     // only now: a second copy of Hush, refused the folder, mustn't clear the running one's
     files::clear_open_copies(&data_dir);
     attach::clear_pasted(&data_dir);
-    Ok((client, data_dir))
+    Ok(Some((client, data_dir)))
 }
 
 /// This computer's data folder: the real app's only (tests have folders of their own).
@@ -322,6 +343,9 @@ impl Hush {
             .detach();
         Self::observe(window, cx);
         let mut app = Self::window(window, cx);
+        if let Some(home) = cx.try_global::<Home>() {
+            app.layout.sidebar = layout::Sidebar::read(&home.folder);
+        }
         app.boot(false, cx);
         app
     }
@@ -341,6 +365,19 @@ impl Hush {
             cx.defer_in(window, |_, window, _| window.refresh());
         })
         .detach();
+        // the history transfer's screen, which holds the window's root, takes the keys from the
+        // chats behind it (a field they were in, or one Tab found), as a dialog does; what's over
+        // it keeps its own. Its progress comes as events, which have no window to move them.
+        cx.observe_in(&cx.entity(), window, |this, _, window, cx| {
+            if this.history.is_some() && this.chats_on_top() && !this.focus.contains_focused(window, cx) {
+                this.focus.focus(window, cx);
+            }
+        })
+        .detach();
+        // its size and place, kept for the next launch; a move to another display can come after
+        // the move itself
+        cx.observe_window_bounds(window, Self::window_moved).detach();
+        cx.observe_window_display(window, Self::window_moved).detach();
         // the active window stays active under a locked screen: being seen is a separate test
         cx.observe_window_visibility(window, |this, _, window, cx| {
             this.window_visible = window.is_visible();
@@ -507,6 +544,7 @@ impl Hush {
             focus,
             core_log: Default::default(),
             sheets: Default::default(),
+            layout: Default::default(),
         }
     }
 
@@ -542,7 +580,9 @@ impl Hush {
             | crate::Demo::Typing
             | crate::Demo::BackUp
             | crate::Demo::CoreLog(_)
-            | crate::Demo::About => {
+            | crate::Demo::About
+            | crate::Demo::SidebarHidden
+            | crate::Demo::SidebarWidest => {
                 app.screen = Screen::Chats;
                 app.chats = crate::demo::chats();
                 app.contacts = addable(&app.chats, app.own_aci.as_deref());
@@ -576,6 +616,8 @@ impl Hush {
                 match screen {
                     crate::Demo::CoreLog(errors) => app.demo_core_log(errors, window, cx),
                     crate::Demo::About => app.show_sheet(menus::Sheet::About, window, cx),
+                    crate::Demo::SidebarHidden => app.layout.sidebar.hidden = true,
+                    crate::Demo::SidebarWidest => app.layout.sidebar.width = layout::WIDEST,
                     _ => {}
                 }
                 match screen {
@@ -650,12 +692,14 @@ impl Hush {
     }
 
     /// Starts receiving, or linking when this computer isn't linked yet.
-    fn opened(&mut self, opened: Result<(Arc<Client>, PathBuf), String>, cx: &mut Context<Self>) {
+    fn opened(&mut self, opened: Result<Option<(Arc<Client>, PathBuf)>, String>, cx: &mut Context<Self>) {
         let client = match opened {
-            Ok((client, data_dir)) => {
+            Ok(Some((client, data_dir))) => {
                 self.data_dir = data_dir;
                 client
             }
+            // the Hush that has the data brought its window up: one Hush runs
+            Ok(None) => return quit(cx),
             Err(e) => {
                 self.screen = Screen::Failed(e);
                 return cx.notify();
@@ -937,7 +981,8 @@ impl Hush {
             self.switch(Some(id), window, cx);
         }
         // what's still over the chats keeps the keys: a dialog or Settings (as the Mac's sheets and
-        // windows do, so what's typed in it isn't lost), or what's over the chat open
+        // windows do, so what's typed in it isn't lost), what's over the chat open, or the history
+        // transfer's screen
         if self.can_search() {
             self.composer.update(cx, |input, cx| input.focus(window, cx));
         }

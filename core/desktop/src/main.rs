@@ -46,13 +46,15 @@ fn main() {
             cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
             cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
             cx.bind_keys(key_bindings());
-            cx.set_menus(menus());
             // closed for good only with no core open (`app::running`): nothing runs, so Hush quits
             cx.on_window_closed(|cx, _| app::quit(cx)).detach();
-            let (window, hush) = gpui_kit::open_window(window_options(cx), cx, |window, cx| {
-                cx.new(|cx| app::Hush::new(window, cx))
-            })
-            .expect("the window opens");
+            let mut options = window_options(cx);
+            app::layout::restore(&mut options, cx);
+            let (window, hush) =
+                gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| app::Hush::new(window, cx)))
+                    .expect("the window opens");
+            // the View menu says whether the sidebar shows
+            cx.set_menus(menus(hush.read(cx).sidebar_hidden()));
             app::settings::shortcut(window, hush.downgrade(), cx);
             app::notifications::responses(window, hush.downgrade(), cx);
             app::systray::start(window, hush.downgrade(), cx);
@@ -71,6 +73,7 @@ fn key_bindings() -> Vec<KeyBinding> {
     all.extend(app::attach::keys());
     all.extend(app::navigate::keys());
     all.extend(app::settings::keys());
+    all.extend(app::layout::keys());
     // the Mac app's menus show these; elsewhere the system and the window's buttons do them
     if cfg!(target_os = "macos") {
         all.extend([
@@ -85,7 +88,7 @@ fn key_bindings() -> Vec<KeyBinding> {
 
 /// The Mac app's menu bar (SwiftUI's standard menus and `ChatCommands`): macOS only, the one
 /// system with one.
-fn menus() -> [Menu; 4] {
+fn menus(sidebar_hidden: bool) -> [Menu; 5] {
     use app::menus::*;
     use gpui_kit::component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
     [
@@ -112,6 +115,7 @@ fn menus() -> [Menu; 4] {
             MenuItem::os_action("Paste", Paste, OsAction::Paste),
             MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
         ]),
+        Menu::new("View").items([app::layout::sidebar_item(sidebar_hidden)]),
         Menu::new("Chats").items(chats_menu()),
         Menu::new("Window").items([
             MenuItem::action("Minimize", Minimize),
@@ -237,6 +241,10 @@ pub enum Demo {
     CoreLog(usize),
     /// About Hush over the chat.
     About,
+    /// The chat with the sidebar hidden.
+    SidebarHidden,
+    /// The chat with the sidebar dragged to its widest.
+    SidebarWidest,
 }
 
 /// `hush --snapshot <folder>`: renders made-up screens, light and dark, to PNGs there and quits,
@@ -290,6 +298,8 @@ fn snapshot(dir: std::path::PathBuf) {
                 ("core-log", Demo::CoreLog(3)),
                 ("core-log-empty", Demo::CoreLog(0)),
                 ("about", Demo::About),
+                ("sidebar-hidden", Demo::SidebarHidden),
+                ("sidebar-widest", Demo::SidebarWidest),
             ];
             cx.spawn(async move |cx| {
                 for (mode, theme) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {

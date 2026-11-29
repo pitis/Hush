@@ -66,8 +66,13 @@ pub fn keys() -> [KeyBinding; 2] {
 }
 
 impl Hush {
-    /// The sidebar is there, with no dialog over it.
+    /// The sidebar is there, with nothing over it.
     pub(super) fn can_search(&self) -> bool {
+        self.history.is_none() && self.chats_on_top()
+    }
+
+    /// The chats, with nothing over them but the history transfer's screen, if that.
+    pub(super) fn chats_on_top(&self) -> bool {
         matches!(self.screen, Screen::Chats)
             && self.dialog.is_none()
             && self.group.is_none()
@@ -78,9 +83,10 @@ impl Hush {
             && !self.sheets.showing()
     }
 
-    /// The sidebar's search field gets the keys.
+    /// The sidebar's search field gets the keys, the sidebar shown first if hidden.
     pub(super) fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.can_search() {
+            self.show_sidebar(cx);
             self.search.update(cx, |s, cx| s.focus(window, cx));
         }
     }
