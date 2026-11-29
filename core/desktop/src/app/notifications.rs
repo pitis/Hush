@@ -20,7 +20,8 @@ use crate::text;
 
 /// Who this app is to the system: the Windows AppUserModelID, the Linux window's app id (Wayland)
 /// and WM_CLASS (X11), and the name a launcher's `.desktop` file needs for the unread count
-/// (`dev.pitis.hush.desktop`; none is shipped yet). The Mac app's bundle id.
+/// (`dev.pitis.hush.desktop`; none is shipped yet). The Mac app's bundle id too: on macOS it names
+/// the LaunchAgent, and the user defaults the Mac app's choices are taken from (`app::home`).
 pub const APP_ID: &str = "dev.pitis.hush";
 /// The notification's button that marks its chat read.
 const MARK_READ: &str = "mark-read";

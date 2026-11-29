@@ -269,7 +269,10 @@ mod tests {
         let (running, _) = open(&home, events.clone()).unwrap().expect("opened");
         let asked = Instant::now();
         let again = open(&home, events).map(drop);
-        assert_eq!(again, Err("Hush is already running.".into()));
+        assert_eq!(
+            again,
+            Err("Hush is already running: quit it, then open Hush again.".into())
+        );
         assert!(asked.elapsed() >= QUITTING_WITHIN, "after waiting for one quitting");
         futures::executor::block_on(Compat::new(running.stop()));
         drop::<Arc<_>>(running);

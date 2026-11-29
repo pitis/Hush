@@ -41,21 +41,26 @@ pub(super) fn set(on: bool) -> Result<(), String> {
 #[cfg(not(windows))]
 const OLD_ID: &str = "dev.pitis.HushDesktop";
 
-/// An entry left under the old name still opens Hush at login: one under Hush's name, for this
-/// executable, takes its place (with both, it would open twice).
+/// An entry left under the old name still opens Hush at login: it moves to Hush's name (with both,
+/// it would open twice).
 #[cfg(not(windows))]
 pub(super) fn replace_old() -> Result<(), String> {
     match (entry_for(OLD_ID), entry()) {
-        (Some(old), Some(new)) if old.exists() => replace(&old, &new, &exe()?),
+        (Some(old), Some(new)) => replace(&old, &new),
         _ => Ok(()),
     }
 }
 
-/// The entry at `old` gives way to one at `new` that opens `exe`, written first: Hush opens at
-/// login whatever fails.
+/// The entry at `old`, if any, moves to `new` as it was (the copy of Hush it opens too), under
+/// Hush's id; written there first, so Hush opens at login whatever fails.
 #[cfg(not(windows))]
-fn replace(old: &Path, new: &Path, exe: &str) -> Result<(), String> {
-    write(new, Some(exe))?;
+fn replace(old: &Path, new: &Path) -> Result<(), String> {
+    let kept = match std::fs::read_to_string(old) {
+        Ok(kept) => kept,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.to_string()),
+    };
+    std::fs::write(new, kept.replace(OLD_ID, APP_ID)).map_err(|e| e.to_string())?;
     write(old, None)
 }
 
@@ -179,18 +184,18 @@ fn switched_off(name: &str) -> bool {
     off.is_ok_and(|v| v.first().is_some_and(|b| b & 1 == 1))
 }
 
-/// A value left under the old name still opens Hush at login: one under Hush's name, for this
-/// executable, takes its place, written first (with both, it would open twice); one switched off
-/// stays off.
+/// A value left under the old name still opens Hush at login: it moves to Hush's name as it was
+/// (the copy of Hush it opens too), written there first (with both, it would open twice); one
+/// switched off stays off.
 #[cfg(windows)]
 pub(super) fn replace_old() -> Result<(), String> {
     use windows_registry::CURRENT_USER;
     let run = CURRENT_USER.create(RUN).map_err(|e| e.to_string())?;
-    if run.get_string(OLD_NAME).is_err() {
+    let Ok(kept) = run.get_string(OLD_NAME) else {
         return Ok(());
-    }
+    };
     if !switched_off(OLD_NAME) {
-        set(true)?;
+        run.set_string(NAME, kept).map_err(|e| e.to_string())?;
     }
     gone(run.remove_value(OLD_NAME))?;
     match CURRENT_USER.options().read().write().open(APPROVED) {
@@ -226,7 +231,7 @@ fn gone(removed: windows_registry::Result<()>) -> Result<(), String> {
 
 #[cfg(all(test, not(windows)))]
 mod tests {
-    use super::{autostart, launch_agent, opens, replace, write};
+    use super::{autostart, contents, launch_agent, opens, replace, write, APP_ID, OLD_ID};
 
     #[test]
     fn the_launch_agent_opens_the_app_at_login() {
@@ -276,17 +281,16 @@ mod tests {
     }
 
     #[test]
-    fn an_entry_under_the_old_name_gives_way_to_hushs() {
+    fn an_entry_under_the_old_name_moves_to_hushs_as_it_was() {
         let dir = std::env::temp_dir().join(format!("hush-desktop-login-old-{}", std::process::id()));
-        let (old, new) = (
-            dir.join("dev.pitis.HushDesktop.plist"),
-            dir.join("dev.pitis.hush.plist"),
-        );
+        let (old, new) = (dir.join("old"), dir.join("new"));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(&old, "an entry for an older build").unwrap();
-        replace(&old, &new, "/apps/hush").unwrap();
+        replace(&old, &new).unwrap();
+        assert!(!new.exists(), "none to move: off stays off");
+        std::fs::write(&old, contents("/apps/older build").replace(APP_ID, OLD_ID)).unwrap();
+        replace(&old, &new).unwrap();
         assert!(!old.exists());
-        assert!(opens(&new, "/apps/hush"));
+        assert!(opens(&new, "/apps/older build"), "the copy it opened, under Hush's id");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

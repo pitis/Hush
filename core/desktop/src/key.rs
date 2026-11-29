@@ -1,6 +1,8 @@
 //! The database key, created once per computer and kept in the OS keychain (macOS Keychain,
-//! Windows Credential Manager, Secret Service on Linux): the Mac app's `Keychain.swift`, under its
-//! name, so on macOS its key opens its data folder as it is (`app::home`).
+//! Windows Credential Manager, Secret Service on Linux) under the Mac app's name (`Keychain.swift`,
+//! not its move from Semaphore's), so on macOS its key opens its data folder as it is (`app::home`).
+//! shortcut: unsigned, this app reads the Mac app's item only through the keychain's prompt, again
+//! for each build; sign it as the Mac app is once it ships.
 
 const SERVICE: &str = "dev.pitis.hush";
 /// Where this app kept it as "Hush Desktop": it moves with its folder (`app::home`).
@@ -46,7 +48,8 @@ fn forget_in(entry: &keyring::Entry) -> Result<(), String> {
 
 fn copy_in(old: &keyring::Entry, new: &keyring::Entry) -> Result<(), String> {
     match old.get_password() {
-        // over any kept under Hush's name: with no folder of its own, it opens nothing
+        // over any kept under Hush's name: called only while there's no "Hush" folder
+        // (`app::home`), so that one opens nothing
         Ok(hex) => new
             .set_password(&hex)
             .map_err(|e| format!("couldn't keep the database key under Hush's name: {e}")),
@@ -105,6 +108,23 @@ mod tests {
         );
         forget_in(&old).unwrap();
         assert!(matches!(old.get_password(), Err(keyring::Error::NoEntry)));
+    }
+
+    #[test]
+    fn the_names_are_the_mac_apps_and_the_old_ones() {
+        // `Keychain.swift`'s service and account: another name makes a new key, which can't read
+        // its data
+        assert_eq!((SERVICE, ACCOUNT), ("dev.pitis.hush", "db-key"));
+        assert_eq!(OLD_SERVICE, "dev.pitis.hush.desktop");
+    }
+
+    #[test]
+    fn an_old_key_that_cant_be_kept_under_hushs_name_stops_the_move() {
+        let (old, new) = (entry(), entry());
+        old.set_password("old key").unwrap();
+        refusing(&new);
+        assert!(copy_in(&old, &new).is_err());
+        assert_eq!(old.get_password().unwrap(), "old key");
     }
 
     #[test]

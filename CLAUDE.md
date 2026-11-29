@@ -82,8 +82,9 @@ answer, never for mechanics.
   either app.
 - The desktop app (`core/desktop`) uses GPUI through `gpui-kit`, which follows the latest stable
   Rust: the toolchain is pinned in `core/rust-toolchain.toml`; bump it with gpui-kit. Its data
-  folder is "Hush" and its key `dev.pitis.hush`/`db-key` on every system: on macOS the Mac app's
-  own, opened as they are (`core/desktop/src/app/home.rs`).
+  folder ("Hush") and key (`dev.pitis.hush`/`db-key`) are the same on every system, and on macOS
+  the Mac app's own, opened as they are: renaming either orphans the data
+  (`core/desktop/src/app/home.rs`, `core/desktop/src/key.rs`).
 - The Mac app is signed with the owner's Apple Development certificate (team `95KQ82C586`,
   `app/project.yml`): the Keychain trusts rebuilds only under a stable signature. Builds need
   that certificate in the login keychain.

@@ -312,10 +312,10 @@ fn open(home: &Home, events: UnboundedSender<CoreEvent>) -> Result<Option<(Arc<C
             Err(CoreError::AlreadyOpen) if Instant::now() < waits => std::thread::sleep(TRY_AGAIN),
             opened => break opened,
         }
-    };
-    home::left_alone(&data_dir);
-    let client = client.map_err(|e| match e {
-        CoreError::AlreadyOpen => "Hush is already running.".to_owned(),
+    }
+    .map_err(|e| match e {
+        // on macOS maybe the Mac app, which a launch can't bring up
+        CoreError::AlreadyOpen => "Hush is already running: quit it, then open Hush again.".to_owned(),
         e => format!("couldn't open the data: {e}"),
     })?;
     // only now: a second copy of Hush, refused the folder, mustn't clear the running one's
@@ -696,6 +696,9 @@ impl Hush {
     fn opened(&mut self, opened: Result<Option<(Arc<Client>, PathBuf)>, String>, cx: &mut Context<Self>) {
         let client = match opened {
             Ok(Some((client, data_dir))) => {
+                if let Some(note) = home::left_alone(&data_dir) {
+                    self.core_log.keep(chrono::Utc::now(), note);
+                }
                 self.data_dir = data_dir;
                 client
             }

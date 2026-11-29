@@ -197,12 +197,16 @@ impl Choice for NotificationContent {
 pub(super) fn adopt_mac(folder: &Path, mac: impl Fn(&str) -> Option<String>) {
     adopt::<Appearance>(folder, mac("appearance"));
     adopt::<NotificationContent>(folder, mac("notifications.content"));
-    let tray = mac("menuBar.show").map(|shown| if shown == "true" { "shown" } else { "hidden" });
+    let tray = mac("menuBar.show").and_then(|shown| match shown.as_str() {
+        "true" => Some("shown"),
+        "false" => Some("hidden"),
+        _ => None,
+    });
     adopt::<ShowInTray>(folder, tray.map(String::from));
 }
 
-/// `word` (the Mac app's, which this one's files keep) as the choice, unless one is made here or
-/// it isn't one known.
+/// `word`, as this app's files keep it (the Mac app's own; the tray's Bool as `shown` or `hidden`),
+/// as the choice, unless one is made here or it isn't one known.
 fn adopt<C: Choice>(folder: &Path, word: Option<String>) {
     if folder.join(C::FILE).exists() {
         return;
@@ -704,8 +708,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
         adopt_mac(&folder, |key| (key == "appearance").then(|| "sepia".into()));
         assert!(!folder.exists(), "nothing kept");
+        adopt_mac(&folder, |key| (key == "menuBar.show").then(|| "1".into()));
+        assert!(!folder.exists(), "nor a Bool that isn't one");
         adopt_mac(&folder, |key| (key == "menuBar.show").then(|| "true".into()));
-        assert_eq!(ShowInTray::read(&folder), ShowInTray::Shown);
+        assert_eq!(std::fs::read_to_string(folder.join(ShowInTray::FILE)).unwrap(), "shown");
         let _ = std::fs::remove_dir_all(&folder);
     }
 
@@ -713,7 +719,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn the_mac_apps_user_defaults_are_read_by_their_kind() {
-        let domain = "dev.pitis.hush.tests.desktop-defaults";
+        let domain = &format!("dev.pitis.hush.tests.desktop-defaults-{}", std::process::id());
         let defaults = |args: &[&str]| {
             let done = std::process::Command::new("/usr/bin/defaults")
                 .args(args)
@@ -730,7 +736,7 @@ mod tests {
         let file = dirs::home_dir()
             .unwrap()
             .join(format!("Library/Preferences/{domain}.plist"));
-        std::fs::remove_file(file).unwrap();
+        let _ = std::fs::remove_file(file);
         assert_eq!(read("appearance").as_deref(), Some("dark"));
         assert_eq!(read("menuBar.show").as_deref(), Some("false"));
         assert_eq!(read("notifications.content"), None);
