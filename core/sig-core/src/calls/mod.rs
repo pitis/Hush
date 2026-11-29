@@ -8,7 +8,7 @@ use presage::libsignal_service::protocol::ServiceId;
 pub use actor::{AudioDevice, AudioDevices};
 
 /// Why a call ended, typed so the app can decide what to show and whether to notify.
-#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CallEnd {
     /// We hung up (or declined).
     HungUp,
@@ -44,7 +44,7 @@ pub(crate) mod state;
 pub(crate) mod wire;
 
 /// Where a call is, as the app shows it.
-#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CallPhase {
     /// Someone is calling us (rings until accepted or declined).
     Incoming,
