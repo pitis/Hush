@@ -1,12 +1,13 @@
 //! What a message's actions draw (the Mac app's `MessageRow` and `ComposerView` sizes): the
 //! buttons beside a bubble on hover, its menu, its quote, its reactions, the reply or edit bar
-//! above the composer, and message text that can be selected.
+//! above the composer, message text that can be selected, and the timeline's keys: the message
+//! selected from them, its band and its menu.
 
 use std::ops::Range;
 use std::panic::Location;
 use std::rc::Rc;
 
-use gpui_kit::base::{TextSelection, TextSelectionHandle, TextSelectionRegistration, TextSelectionRun};
+use gpui_kit::base::{TextSelection, TextSelectionHandle, TextSelectionRegistration, TextSelectionRun, POPUP_PRIORITY};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputState, MoveUp};
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
@@ -17,7 +18,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use sig_core::projection::Message;
 
-use super::{Item, RowActions, QUICK_REACTIONS};
+use super::{Item, Key, RowActions, Shown, QUICK_REACTIONS};
 use crate::app::view::{icon, pressable};
 use crate::app::{previews, Hush};
 use crate::style::Palette;
@@ -35,16 +36,68 @@ pub(in crate::app) struct ActionCx {
     pub mono: SharedString,
     /// The reaction picker's field that "+" focuses.
     other: Entity<InputState>,
+    /// The message ↑↓ selected, while the timeline (or its menu) has the keys.
+    selected: Option<Key>,
+    /// Its menu, opened from the keys.
+    menu: Option<Entity<PopupMenu>>,
+    shown: Rc<Shown>,
 }
 
 impl Hush {
-    pub(in crate::app) fn action_cx(&self, cx: &Context<Self>) -> ActionCx {
+    pub(in crate::app) fn action_cx(&self, window: &Window, cx: &Context<Self>) -> ActionCx {
+        let a = &self.actions;
+        let keys = a.timeline.is_focused(window) || a.menu.is_some();
         ActionCx {
-            app: cx.entity().downgrade(),
-            focus: self.actions.focus().clone(),
+            app: cx.weak_entity(),
+            focus: a.focus().clone(),
             mono: cx.theme().mono_font_family.clone(),
-            other: self.actions.other.clone(),
+            other: a.other.clone(),
+            selected: a.selected.clone().filter(|_| keys),
+            menu: a.menu.as_ref().map(|(menu, _)| menu.clone()),
+            shown: a.shown.clone(),
         }
+    }
+
+    /// The timeline as a Tab stop of its own, with a message selected while it has the keys: ↑↓
+    /// move the selection, Return (off macOS the menu key or ⇧F10 too) opens its menu, Esc gives the
+    /// keys back to the composer.
+    pub(in crate::app) fn with_keys(&self, timeline: Div, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        let focus = self.actions.timeline();
+        let (shown, app) = (self.actions.shown.clone(), cx.weak_entity());
+        timeline
+            .id("messages")
+            .role(Role::List)
+            .aria_label("Messages")
+            // an empty chat has nothing to select
+            .when(!self.messages.is_empty(), |this| this.track_focus(focus))
+            // a click leaves the keys where they were, as on a pressable
+            .on_any_mouse_down(|_, window, _| window.prevent_default())
+            .on_key_down(cx.listener(|app, e: &KeyDownEvent, window, cx| {
+                // not while a control in a message has them (a pill's Return is its own)
+                if app.actions.timeline().is_focused(window) && app.timeline_key(&e.keystroke, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            // where the window tests find it (recorded only in debug builds with `snapshot`)
+            .when(focus.is_focused(window), |this| {
+                this.debug_selector(|| "focused messages".into())
+            })
+            // after the rows: whether the selected one was drawn, and a selection its row didn't
+            // bring into view goes to the top
+            .child(
+                canvas(
+                    move |_, _, cx| {
+                        shown.drawn.set(shown.drawing.replace(false));
+                        if shown.reveal.replace(false) {
+                            cx.defer(move |cx| {
+                                let _ = app.update(cx, |app, cx| app.scroll_to_selected(cx));
+                            });
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute(),
+            )
     }
 
     /// The composer, under the reply or the edit (with ✕, or Esc, to drop it); ↑ in its empty
@@ -177,6 +230,63 @@ pub(in crate::app) fn build_menu(
     menu
 }
 
+/// Whether the row is the message ↑↓ selected, while the timeline (or its menu) has the keys.
+pub(in crate::app) fn selected(row: &RowActions, act: &ActionCx) -> bool {
+    act.selected.as_ref() == Some(&row.key)
+}
+
+/// In the selected row: it tells the timeline it was drawn, and once ↑↓ moved there, drawn partly
+/// below the view, the timeline scrolls to show it, and a pixel of the next, so the next ↓ finds
+/// that one drawn. Above the view, or not drawn, `with_keys` takes it to the top.
+pub(in crate::app) fn in_view(act: &ActionCx) -> impl IntoElement {
+    let shown = act.shown.clone();
+    canvas(
+        move |bounds, window, _| {
+            shown.drawing.set(true);
+            let view = window.content_mask().bounds;
+            if !shown.reveal.get() || bounds.top() < view.top() {
+                return;
+            }
+            shown.reveal.set(false);
+            if bounds.bottom() > view.bottom() {
+                let below = bounds.bottom_right() + point(px(0.), px(1.));
+                window.request_autoscroll(Bounds::from_corners(bounds.origin, below));
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
+}
+
+/// Behind the selected message's line, 2 above and below it (the first of a run keeps 8 above, so
+/// it starts 6 in) and 8 past its sides, with 8 corners: the accent at 20%.
+pub(in crate::app) fn band(first: bool, p: Palette) -> Div {
+    div()
+        .absolute()
+        .top(px(if first { 6. } else { 0. }))
+        .bottom(px(-2.))
+        .left(px(-8.))
+        .right(px(-8.))
+        .rounded(px(8.))
+        .bg(p.accent.opacity(0.2))
+}
+
+/// The message's menu opened from the keys: 4 under its bubble, from the bubble's outer edge (right
+/// for ours, left for theirs), kept in the window.
+fn keys_menu(menu: Entity<PopupMenu>, outgoing: bool) -> Div {
+    let corner = if outgoing { Anchor::TopRight } else { Anchor::TopLeft };
+    // where a window test finds it (recorded only in debug builds with `snapshot`)
+    let menu = div().debug_selector(|| "message menu".into()).child(menu);
+    let menu = anchored().anchor(corner).snap_to_window_with_margin(px(8.)).child(menu);
+    div()
+        .absolute()
+        .top(relative(1.))
+        .mt(px(4.))
+        .map(|this| if outgoing { this.right_0() } else { this.left_0() })
+        .child(deferred(menu).with_priority(POPUP_PRIORITY))
+}
+
 /// A message's line: the pointer over it shows its buttons, a right-click its menu (the whole
 /// line, gaps included).
 pub(in crate::app) fn with_menu(line: Div, row: &Rc<RowActions>, act: &ActionCx) -> AnyElement {
@@ -200,9 +310,15 @@ fn row_button(id: &'static str, name: &str, label: &'static str, p: Palette) -> 
 }
 
 /// The bubble, with the menu, Reply and React beside it on hover (React nearest the bubble), in
-/// the room the row keeps beside it, so they don't narrow it.
+/// the room the row keeps beside it, so they don't narrow it; and, opened from the keys, its menu
+/// under it.
 pub(in crate::app) fn beside(bubble: Div, row: &Rc<RowActions>, outgoing: bool, act: &ActionCx, p: Palette) -> Div {
-    let wrap = div().relative().max_w_full().child(bubble);
+    let opened = act.menu.clone().filter(|_| selected(row, act));
+    let wrap = div()
+        .relative()
+        .max_w_full()
+        .child(bubble)
+        .children(opened.map(|menu| keys_menu(menu, outgoing)));
     if row.deleted {
         return wrap;
     }
@@ -802,6 +918,9 @@ mod window_tests {
                         focus: cx.focus_handle(),
                         mono: "Menlo".into(),
                         other: cx.new(|cx| InputState::new(window, cx)),
+                        selected: None,
+                        menu: None,
+                        shown: Default::default(),
                     },
                     opened: into,
                 })

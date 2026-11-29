@@ -584,6 +584,8 @@ impl Hush {
             crate::Demo::Chat
             | crate::Demo::NewGroup
             | crate::Demo::Reply
+            | crate::Demo::Selected
+            | crate::Demo::SelectedMenu
             | crate::Demo::Compose
             | crate::Demo::Search
             | crate::Demo::SearchInChat
@@ -613,6 +615,9 @@ impl Hush {
                 }
                 if let crate::Demo::Compose = screen {
                     app.demo_compose(window, cx);
+                }
+                if let crate::Demo::Selected | crate::Demo::SelectedMenu = screen {
+                    app.demo_selected(matches!(screen, crate::Demo::SelectedMenu), window, cx);
                 }
                 if let crate::Demo::Search | crate::Demo::SearchInChat = screen {
                     app.demo_search(matches!(screen, crate::Demo::SearchInChat), window, cx);

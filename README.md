@@ -20,7 +20,9 @@ Windows in the same folder: Open at login starts that path); the data and the li
   login password and choose Always Allow.
 - **Windows** (x64, Windows 10 or 11): `Hush-<version>-windows-x64.zip`. Unzip it and run
   `hush.exe`. It isn't signed, so Windows may warn that it doesn't know the app: More info > Run
-  anyway. Its data is in `%LOCALAPPDATA%\Hush`.
+  anyway. Its data is in `%LOCALAPPDATA%\Hush`, and its log there in `hush.log` (with `hush.log.1`,
+  the one before it): attach both to a bug report. They say what went wrong and when (a panic in
+  Hush too), with errors and opaque ids only, never what messages say.
 - **Linux** (x64, glibc 2.39 or later: Ubuntu 24.04, Debian 13, Fedora 40 or newer):
   `Hush-<version>-linux-x64.tar.gz`. It needs a Vulkan driver and a Secret Service (GNOME Keyring
   or KWallet) for its key. To install it with its launcher entry:
@@ -75,8 +77,9 @@ doesn't build yet: the SQLCipher fork's Rust crypto assumes a signed C `char`. W
 any folder with `lib` and `include` in it (the SQLite build script asks for it although SQLCipher
 doesn't use OpenSSL there), and `RUSTFLAGS=-C target-feature=+crt-static` (RingRTC's prebuilt
 WebRTC uses the static C runtime). The release workflow (`.github/workflows/release.yml`) builds
-both that way. On Windows Hush opens no console, so its log goes nowhere unless what starts it
-takes it, as PowerShell does with `Start-Process hush.exe -RedirectStandardError hush.log`.
+both that way. On Windows Hush opens no console: its log goes to `hush.log` in its data folder (also
+with `HUSH_DATA_DIR`), 1 MB at most before it becomes `hush.log.1`, and to stderr only for what
+starts it with one, as PowerShell does with `Start-Process hush.exe -RedirectStandardError err.log`.
 
 Releases: `make publish` (macOS, the owner's Mac) builds origin/main's Hush.app and makes the next
 GitHub release with it; the release workflow then adds the Windows and Linux builds.

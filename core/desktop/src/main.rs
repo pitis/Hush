@@ -1,7 +1,8 @@
 //! Hush for Windows, Linux and macOS: a GPUI window over the core (`sig-core`).
 
 // Windows: no console window with it (at every login, with Open at login). Its stderr, where the
-// core logs there, then goes nowhere unless the launcher hands it one (`cargo run`, a redirect)
+// core logs there, then goes nowhere unless the launcher hands it one (`cargo run`, a redirect): the
+// log goes to `hush.log` in the data folder too (`sig_core::logging::keep_in`)
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod app;
@@ -23,14 +24,26 @@ const QUIT_KEY: &str = "cmd-q";
 const QUIT_KEY: &str = "ctrl-q";
 
 fn main() {
+    // from the start, not from the core's open (`Client::open` starts it too): what goes wrong
+    // before is logged
+    sig_core::logging::init();
     #[cfg(feature = "snapshot")]
     if let [_, flag, dir] = std::env::args().collect::<Vec<_>>().as_slice() {
         if flag == "--snapshot" {
             return snapshot(dir.into());
         }
     }
+    let folder = app::folder();
+    #[cfg(windows)]
+    if let Ok(folder) = &folder {
+        sig_core::logging::keep_in(folder);
+        // each launch's first line in the file, with its version (and the release check's sign that
+        // lines reach it)
+        let version = option_env!("HUSH_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"));
+        tracing::info!(version, "Hush started");
+    }
     // one Hush over the data: a later launch brings the running one's window up instead
-    if app::folder().is_ok_and(|folder| app::running::show_running(&folder)) {
+    if folder.is_ok_and(|folder| app::running::show_running(&folder)) {
         return;
     }
     // the whole Lucide set: the default one lacks icons used here (the clock, for one)
@@ -58,6 +71,7 @@ fn main() {
             // the View menu says whether the sidebar shows
             cx.set_menus(menus(hush.read(cx).sidebar_hidden()));
             app::settings::shortcut(window, hush.downgrade(), cx);
+            // after `gpui_kit::init`: on macOS this takes the notification center's delegate from GPUI
             app::notifications::responses(window, hush.downgrade(), cx);
             app::systray::start(window, hush.downgrade(), cx);
             app::network::watch(hush.downgrade(), cx);
@@ -182,6 +196,10 @@ pub enum Demo {
     NewGroup,
     /// The chat, replying to a message whose buttons and reaction picker show.
     Reply,
+    /// The chat with the keys in its timeline, Ana's long message selected.
+    Selected,
+    /// That message's menu opened from the keys.
+    SelectedMenu,
     /// A chat's pictures, recordings and files, and files waiting to be sent.
     Files,
     /// That chat, our photo's right-click menu open: its file's items, then its message's.
@@ -270,6 +288,8 @@ fn snapshot(dir: std::path::PathBuf) {
                 ("chat", Demo::Chat),
                 ("new-group", Demo::NewGroup),
                 ("reply", Demo::Reply),
+                ("selected", Demo::Selected),
+                ("selected-menu", Demo::SelectedMenu),
                 ("files", Demo::Files),
                 ("file-menu", Demo::FileMenu),
                 ("compose", Demo::Compose),
