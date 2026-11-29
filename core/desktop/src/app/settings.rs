@@ -191,6 +191,45 @@ impl Choice for NotificationContent {
     ];
 }
 
+/// The Mac app's choices, each taken once, while none is made here: `Appearance.key`,
+/// `NotificationContent.key` and `MenuBar.key` in its user defaults, read by `mac` (its texts as
+/// they are, its Bools as `true` or `false`). Its user defaults are left as they are.
+pub(super) fn adopt_mac(folder: &Path, mac: impl Fn(&str) -> Option<String>) {
+    adopt::<Appearance>(folder, mac("appearance"));
+    adopt::<NotificationContent>(folder, mac("notifications.content"));
+    let tray = mac("menuBar.show").map(|shown| if shown == "true" { "shown" } else { "hidden" });
+    adopt::<ShowInTray>(folder, tray.map(String::from));
+}
+
+/// `word` (the Mac app's, which this one's files keep) as the choice, unless one is made here or
+/// it isn't one known.
+fn adopt<C: Choice>(folder: &Path, word: Option<String>) {
+    if folder.join(C::FILE).exists() {
+        return;
+    }
+    let Some((choice, _, _)) = word.and_then(|word| C::ALL.iter().find(|(_, known, _)| *known == word)) else {
+        return;
+    };
+    if let Err(e) = choice.save(folder) {
+        tracing::warn!(error = %e, file = C::FILE, "the Mac app's setting couldn't be kept");
+    }
+}
+
+/// A domain's user defaults, as cfprefsd has them (newer than its file, maybe): a text as it is, a
+/// number (a Bool) as `true` or `false`.
+#[cfg(target_os = "macos")]
+pub(super) fn mac_defaults(domain: &str) -> impl Fn(&str) -> Option<String> {
+    use objc2_foundation::{NSNumber, NSString, NSUserDefaults};
+    let kept = NSUserDefaults::standardUserDefaults().persistentDomainForName(&NSString::from_str(domain));
+    move |key| {
+        let value = kept.as_ref()?.objectForKey(&NSString::from_str(key))?;
+        if let Some(text) = value.downcast_ref::<NSString>() {
+            return Some(text.to_string());
+        }
+        value.downcast_ref::<NSNumber>().map(|n| n.boolValue().to_string())
+    }
+}
+
 /// The choices kept, the appearance applied now, and the system's followed while it's chosen.
 pub(super) fn load(window: &mut Window, cx: &mut Context<Hush>) {
     if let Some(folder) = cx.try_global::<Home>().map(|home| home.folder.clone()) {
@@ -631,7 +670,71 @@ impl Hush {
 
 #[cfg(test)]
 mod tests {
-    use super::{Appearance, Choice, NotificationContent};
+    use std::collections::HashMap;
+
+    use super::super::systray::ShowInTray;
+    use super::{adopt_mac, Appearance, Choice, NotificationContent};
+
+    #[test]
+    fn the_mac_apps_choices_are_taken_once() {
+        let folder = std::env::temp_dir().join(format!("hush-desktop-mac-choices-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let mac = HashMap::from([
+            ("appearance", "dark"),
+            ("notifications.content", "name"),
+            ("menuBar.show", "false"),
+        ]);
+        let mac = |key: &str| mac.get(key).map(|v| v.to_string());
+        adopt_mac(&folder, mac);
+        assert_eq!(Appearance::read(&folder), Appearance::Dark);
+        assert_eq!(NotificationContent::read(&folder), NotificationContent::NameOnly);
+        assert_eq!(ShowInTray::read(&folder), ShowInTray::Hidden);
+        // made here since: kept
+        Appearance::Light.save(&folder).unwrap();
+        ShowInTray::Shown.save(&folder).unwrap();
+        adopt_mac(&folder, mac);
+        assert_eq!(Appearance::read(&folder), Appearance::Light);
+        assert_eq!(ShowInTray::read(&folder), ShowInTray::Shown);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_mac_choice_not_made_or_not_known_leaves_the_default() {
+        let folder = std::env::temp_dir().join(format!("hush-desktop-mac-unknown-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        adopt_mac(&folder, |key| (key == "appearance").then(|| "sepia".into()));
+        assert!(!folder.exists(), "nothing kept");
+        adopt_mac(&folder, |key| (key == "menuBar.show").then(|| "true".into()));
+        assert_eq!(ShowInTray::read(&folder), ShowInTray::Shown);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// Through cfprefsd, in a made-up domain of its own (never the Mac app's).
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_mac_apps_user_defaults_are_read_by_their_kind() {
+        let domain = "dev.pitis.hush.tests.desktop-defaults";
+        let defaults = |args: &[&str]| {
+            let done = std::process::Command::new("/usr/bin/defaults")
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(done.success(), "defaults {args:?}");
+        };
+        assert_eq!(super::mac_defaults(domain)("appearance"), None, "no such domain yet");
+        defaults(&["write", domain, "appearance", "dark"]);
+        defaults(&["write", domain, "menuBar.show", "-bool", "false"]);
+        let read = super::mac_defaults(domain);
+        defaults(&["delete", domain]);
+        // cfprefsd leaves the file, emptied
+        let file = dirs::home_dir()
+            .unwrap()
+            .join(format!("Library/Preferences/{domain}.plist"));
+        std::fs::remove_file(file).unwrap();
+        assert_eq!(read("appearance").as_deref(), Some("dark"));
+        assert_eq!(read("menuBar.show").as_deref(), Some("false"));
+        assert_eq!(read("notifications.content"), None);
+    }
 
     #[test]
     fn a_choice_is_kept_and_read_back() {

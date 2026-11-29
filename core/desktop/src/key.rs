@@ -1,22 +1,34 @@
 //! The database key, created once per computer and kept in the OS keychain (macOS Keychain,
-//! Windows Credential Manager, Secret Service on Linux). Like the Mac app's `Keychain.swift`, but
-//! under its own name: the two apps never share a key or a data folder.
+//! Windows Credential Manager, Secret Service on Linux): the Mac app's `Keychain.swift`, under its
+//! name, so on macOS its key opens its data folder as it is (`app::home`).
 
-const SERVICE: &str = "dev.pitis.hush.desktop";
+const SERVICE: &str = "dev.pitis.hush";
+/// Where this app kept it as "Hush Desktop": it moves with its folder (`app::home`).
+const OLD_SERVICE: &str = "dev.pitis.hush.desktop";
 const ACCOUNT: &str = "db-key";
 
 /// 32 random bytes as 64 lowercase hex characters; created on first use.
 pub fn db_key() -> Result<String, String> {
-    key_in(&entry()?)
+    key_in(&entry(SERVICE)?)
 }
 
 /// Removes the key, once the data it opened is gone (unlinking); none kept is fine.
 pub fn forget() -> Result<(), String> {
-    forget_in(&entry()?)
+    forget_in(&entry(SERVICE)?)
 }
 
-fn entry() -> Result<keyring::Entry, String> {
-    keyring::Entry::new(SERVICE, ACCOUNT).map_err(|e| match keyring::Entry::store_status() {
+/// The key kept under the old name, kept under Hush's too, before its folder moves; none is fine.
+pub fn copy_old() -> Result<(), String> {
+    copy_in(&entry(OLD_SERVICE)?, &entry(SERVICE)?)
+}
+
+/// Removes the key kept under the old name, once its folder moved.
+pub fn forget_old() -> Result<(), String> {
+    forget_in(&entry(OLD_SERVICE)?)
+}
+
+fn entry(service: &str) -> Result<keyring::Entry, String> {
+    keyring::Entry::new(service, ACCOUNT).map_err(|e| match keyring::Entry::store_status() {
         // the store's own reason; `e` only says there is no store
         Err(why) => {
             format!("the keychain isn't available ({why}); on Linux, Hush needs GNOME Keyring or KWallet running")
@@ -29,6 +41,17 @@ fn forget_in(entry: &keyring::Entry) -> Result<(), String> {
     match entry.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
         Err(e) => Err(format!("couldn't remove the database key from the keychain: {e}")),
+    }
+}
+
+fn copy_in(old: &keyring::Entry, new: &keyring::Entry) -> Result<(), String> {
+    match old.get_password() {
+        // over any kept under Hush's name: with no folder of its own, it opens nothing
+        Ok(hex) => new
+            .set_password(&hex)
+            .map_err(|e| format!("couldn't keep the database key under Hush's name: {e}")),
+        Err(keyring::Error::NoEntry) => Ok(()),
+        Err(e) => Err(format!("couldn't read the database key of “Hush Desktop”: {e}")),
     }
 }
 
@@ -63,6 +86,43 @@ mod tests {
         keyring::Entry { inner }
     }
 
+    fn refusing(entry: &keyring::Entry) {
+        let cred = entry.inner.as_any().downcast_ref::<mock::Cred>().unwrap();
+        cred.set_error(keyring::Error::NoStorageAccess("locked".into()));
+    }
+
+    #[test]
+    fn the_old_names_key_is_kept_under_hushs_over_any_there() {
+        let (old, new) = (entry(), entry());
+        old.set_password("old key").unwrap();
+        new.set_password("a key with no data").unwrap();
+        copy_in(&old, &new).unwrap();
+        assert_eq!(new.get_password().unwrap(), "old key");
+        assert_eq!(
+            old.get_password().unwrap(),
+            "old key",
+            "removed only once the folder moved"
+        );
+        forget_in(&old).unwrap();
+        assert!(matches!(old.get_password(), Err(keyring::Error::NoEntry)));
+    }
+
+    #[test]
+    fn no_old_key_copies_nothing() {
+        let (old, new) = (entry(), entry());
+        copy_in(&old, &new).unwrap();
+        assert!(matches!(new.get_password(), Err(keyring::Error::NoEntry)));
+    }
+
+    #[test]
+    fn an_old_key_that_doesnt_read_stops_the_move() {
+        let (old, new) = (entry(), entry());
+        old.set_password("old key").unwrap();
+        refusing(&old);
+        assert!(copy_in(&old, &new).is_err());
+        assert!(matches!(new.get_password(), Err(keyring::Error::NoEntry)));
+    }
+
     #[test]
     fn a_key_is_created_once_and_then_kept() {
         let entry = entry();
@@ -94,8 +154,7 @@ mod tests {
     fn a_keychain_that_refuses_access_keeps_the_key() {
         let entry = entry();
         entry.set_password("old").unwrap();
-        let cred = entry.inner.as_any().downcast_ref::<mock::Cred>().unwrap();
-        cred.set_error(keyring::Error::NoStorageAccess("locked".into()));
+        refusing(&entry);
         assert!(key_in(&entry).is_err());
         assert_eq!(entry.get_password().unwrap(), "old");
     }

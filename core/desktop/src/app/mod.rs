@@ -32,6 +32,7 @@ mod drafts;
 mod events;
 mod files;
 mod group;
+mod home;
 pub mod layout;
 mod login;
 pub mod menus;
@@ -54,11 +55,10 @@ mod typing;
 mod view;
 mod view_once;
 
-/// How the phone lists this computer.
-const DEVICE_NAME: &str = "Hush Desktop";
-/// Inside the OS's local app data folder (not Windows' roaming one: this device's keys stay on this
-/// computer); not the Mac app's "Hush", so the two never share data.
-const DATA_FOLDER: &str = "Hush Desktop";
+pub use home::folder;
+
+/// How the phone lists this computer (`AppStore.deviceName`).
+const DEVICE_NAME: &str = "Hush";
 /// A chat's newest messages load, a page more each time the timeline is scrolled up to the oldest.
 /// shortcut: each load reads them all again, with their reactions and files, back to the oldest
 /// shown; merge pages read with `Client::messages(id, before, limit)` (`AppStore.merge`) if a long
@@ -312,8 +312,9 @@ fn open(home: &Home, events: UnboundedSender<CoreEvent>) -> Result<Option<(Arc<C
             Err(CoreError::AlreadyOpen) if Instant::now() < waits => std::thread::sleep(TRY_AGAIN),
             opened => break opened,
         }
-    }
-    .map_err(|e| match e {
+    };
+    home::left_alone(&data_dir);
+    let client = client.map_err(|e| match e {
         CoreError::AlreadyOpen => "Hush is already running.".to_owned(),
         e => format!("couldn't open the data: {e}"),
     })?;
@@ -323,16 +324,12 @@ fn open(home: &Home, events: UnboundedSender<CoreEvent>) -> Result<Option<(Arc<C
     Ok(Some((client, data_dir)))
 }
 
-/// This computer's data folder: the real app's only (tests have folders of their own).
-pub fn folder() -> Option<PathBuf> {
-    dirs::data_local_dir().map(|dir| dir.join(DATA_FOLDER))
-}
-
 impl Hush {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        if let Some(folder) = folder() {
+        let folder = folder();
+        if let Ok(folder) = &folder {
             cx.set_global(Home {
-                folder,
+                folder: folder.clone(),
                 key: key::db_key,
                 forget_key: key::forget,
             });
@@ -346,7 +343,11 @@ impl Hush {
         if let Some(home) = cx.try_global::<Home>() {
             app.layout.sidebar = layout::Sidebar::read(&home.folder);
         }
-        app.boot(false, cx);
+        match folder {
+            Ok(_) => app.boot(false, cx),
+            // nothing opens: a new folder made now would leave the old one's data behind for good
+            Err(e) => app.screen = Screen::Failed(e),
+        }
         app
     }
 

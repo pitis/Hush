@@ -81,8 +81,9 @@ answer, never for mechanics.
 - The Mac app: arm64 only, macOS 26+ (Liquid Glass, no fallback). No "Signal" name or logo in
   either app.
 - The desktop app (`core/desktop`) uses GPUI through `gpui-kit`, which follows the latest stable
-  Rust: the toolchain is pinned in `core/rust-toolchain.toml`; bump it with gpui-kit. It keeps its
-  own data folder ("Hush Desktop") and keychain entry, never the Mac app's.
+  Rust: the toolchain is pinned in `core/rust-toolchain.toml`; bump it with gpui-kit. Its data
+  folder is "Hush" and its key `dev.pitis.hush`/`db-key` on every system: on macOS the Mac app's
+  own, opened as they are (`core/desktop/src/app/home.rs`).
 - The Mac app is signed with the owner's Apple Development certificate (team `95KQ82C586`,
   `app/project.yml`): the Keychain trusts rebuilds only under a stable signature. Builds need
   that certificate in the login keychain.
