@@ -55,9 +55,11 @@ References: Messages.app (a floating sidebar, little chrome of its own), Telegra
 - The keyboard reaches the chats, the composer, the menus, gpui-component's buttons and fields,
   every shortcut, and Hush's own small controls (notice actions, reaction pills and picker, poll
   options, swatches, stickers, the banner's ✕, a file's download…): Tab reaches each, Return or
-  Space presses it, and it shows the theme's focus ring. A message's hover buttons (React, Reply,
-  More) show under the pointer only, and right-click menus (a message's, a chat's, a file's) open
-  from the pointer only, so the keyboard doesn't reach them.
+  Space presses it, and it shows the theme's focus ring. The timeline is one Tab stop: there ↑↓
+  select a message (read out as the timeline's current one), Return or the menu key (⇧F10 off
+  macOS) opens its menu (React, Reply, Edit, Copy, Retry, Delete for Everyone…), and Esc gives the
+  keys back to the composer. A message's hover buttons (React, Reply, More) show under the pointer
+  only, and a chat's and a file's right-click menus open from the pointer only.
 - Dialogs keep Tab inside and close on Esc. The history transfer takes Esc only once it has failed,
   as Continue Without History; while it runs, a stray Esc doesn't give the history up.
 - Contrast (WCAG AA, 4.5:1): body text passes everywhere, and the secondary grey on the window,
