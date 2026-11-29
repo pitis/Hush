@@ -31,6 +31,7 @@ mod drafts;
 mod events;
 mod files;
 mod group;
+pub mod layout;
 mod login;
 pub mod menus;
 pub mod navigate;
@@ -213,6 +214,8 @@ pub struct Hush {
     core_log: core_log::CoreLog,
     /// About or the Core Log over the window.
     sheets: menus::Sheets,
+    /// The sidebar's width and whether it shows, and the window's place, kept.
+    layout: layout::Layout,
 }
 
 /// This computer's data folder and keychain entry: set by `Hush::new` for the real window, and by
@@ -253,6 +256,10 @@ fn stop(cx: &App) -> impl Future<Output = ()> {
         .try_global::<Core>()
         .map(|Core(client, drafts)| (client.clone(), drafts.finish()));
     let folder = cx.try_global::<Home>().map(|home| home.folder.clone());
+    // only the Hush that had the data showed any: a launch refused it, quitting, leaves them
+    if core.is_some() {
+        notifications::quitting();
+    }
     async move {
         let Some((client, written)) = core else { return };
         if let Some(folder) = &folder {
@@ -317,6 +324,9 @@ impl Hush {
             .detach();
         Self::observe(window, cx);
         let mut app = Self::window(window, cx);
+        if let Some(home) = cx.try_global::<Home>() {
+            app.layout.sidebar = layout::Sidebar::read(&home.folder);
+        }
         app.boot(false, cx);
         app
     }
@@ -345,6 +355,10 @@ impl Hush {
             }
         })
         .detach();
+        // its size and place, kept for the next launch; a move to another display can come after
+        // the move itself
+        cx.observe_window_bounds(window, Self::window_moved).detach();
+        cx.observe_window_display(window, Self::window_moved).detach();
         // the active window stays active under a locked screen: being seen is a separate test
         cx.observe_window_visibility(window, |this, _, window, cx| {
             this.window_visible = window.is_visible();
@@ -511,6 +525,7 @@ impl Hush {
             focus,
             core_log: Default::default(),
             sheets: Default::default(),
+            layout: Default::default(),
         }
     }
 
@@ -546,7 +561,9 @@ impl Hush {
             | crate::Demo::Typing
             | crate::Demo::BackUp
             | crate::Demo::CoreLog(_)
-            | crate::Demo::About => {
+            | crate::Demo::About
+            | crate::Demo::SidebarHidden
+            | crate::Demo::SidebarWidest => {
                 app.screen = Screen::Chats;
                 app.chats = crate::demo::chats();
                 app.contacts = addable(&app.chats, app.own_aci.as_deref());
@@ -580,6 +597,8 @@ impl Hush {
                 match screen {
                     crate::Demo::CoreLog(errors) => app.demo_core_log(errors, window, cx),
                     crate::Demo::About => app.show_sheet(menus::Sheet::About, window, cx),
+                    crate::Demo::SidebarHidden => app.layout.sidebar.hidden = true,
+                    crate::Demo::SidebarWidest => app.layout.sidebar.width = layout::WIDEST,
                     _ => {}
                 }
                 match screen {

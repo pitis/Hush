@@ -18,6 +18,7 @@ use sig_core::projection::{Conversation, ConversationKind, MessageKind, MessageS
 use sig_core::{ConnectionState, HistoryStage};
 
 use super::actions::{self, view::ActionCx};
+use super::layout::{self, SidebarEdge};
 use super::options::{self, backed};
 use super::{
     events, files, join_step, matching, polls, previews, stories, typing, view_once, Dialog, DialogKind, Hush,
@@ -26,7 +27,6 @@ use super::{
 use crate::style::{self, Palette};
 use crate::{qr, text};
 
-const SIDEBAR: f32 = 320.;
 /// The toolbar's height; on macOS the sidebar's top holds the window buttons.
 const TOOLBAR: f32 = 52.;
 /// Consecutive messages of one author join a run when this close (`Timeline.runGap`).
@@ -287,9 +287,10 @@ impl Hush {
             .children(self.render_results(p, cx));
         // macOS 26's sidebar: a panel floating in the window, inset from its edges
         v_flex()
-            .w(px(SIDEBAR))
+            .debug_selector(|| "sidebar".into())
+            .w(px(self.layout.sidebar.width))
             .flex_none()
-            .m(px(8.))
+            .m(px(layout::INSET))
             .mr_0()
             .rounded(px(16.))
             .overflow_hidden()
@@ -298,10 +299,12 @@ impl Hush {
             .border_color(p.separator)
             .when(cfg!(target_os = "macos"), |this| {
                 this.child(
-                    div()
-                        .h(px(TOOLBAR - 8.))
+                    h_flex()
+                        .h(px(TOOLBAR - layout::INSET))
                         .flex_none()
-                        .window_control_area(WindowControlArea::Drag),
+                        .pl(px(layout::WINDOW_BUTTONS - layout::INSET))
+                        .window_control_area(WindowControlArea::Drag)
+                        .child(self.render_sidebar_button(p, cx)),
                 )
             })
             .child(
@@ -785,10 +788,11 @@ impl Hush {
                 .flex_1()
                 .h_full()
                 .child(
-                    div()
+                    h_flex()
                         .h(px(TOOLBAR))
                         .flex_none()
-                        .window_control_area(WindowControlArea::Drag),
+                        .children(self.render_toolbar_start(p, cx))
+                        .child(div().flex_1().h_full().window_control_area(WindowControlArea::Drag)),
                 )
                 .child(empty_state("messages-square", title, detail, p));
         };
@@ -820,6 +824,7 @@ impl Hush {
                     .h(px(TOOLBAR))
                     .flex_none()
                     .pr(px(10.))
+                    .children(self.render_toolbar_start(p, cx))
                     .child(
                         v_flex()
                             .h_full()
@@ -1331,7 +1336,12 @@ impl Render for Hush {
             Screen::Chats => h_flex()
                 .size_full()
                 .items_stretch()
-                .child(self.render_sidebar(p, cx))
+                .on_drag_move(cx.listener(|this, e: &DragMoveEvent<SidebarEdge>, _, cx| {
+                    this.resize_sidebar(e.event.position.x, cx)
+                }))
+                .when(!self.layout.sidebar.hidden, |row| {
+                    row.child(self.render_sidebar(p, cx)).child(layout::sidebar_edge())
+                })
                 .child(self.render_chat(p, cx)),
             Screen::Unlinked => self.render_unlinked(p, cx),
             Screen::Failed(e) => {
