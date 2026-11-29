@@ -32,7 +32,7 @@ const STOP_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
 /// as long as the `Client` does.
 pub struct Client {
     commands: Mutex<Option<mpsc::UnboundedSender<Command>>>,
-    thread: Mutex<Option<JoinHandle<std::fs::File>>>,
+    thread: Mutex<Option<JoinHandle<actor::FolderLock>>>,
     db: ProjectionDb,
     linked: Arc<AtomicBool>,
     own_aci: Arc<Mutex<Option<String>>>,
@@ -555,7 +555,7 @@ impl Client {
 
     /// Waits for the core thread to end, so nothing writes the files again, and takes back the
     /// data folder's lock it held (none if it panicked, or another call joined it).
-    async fn join_core(&self, why: &str) -> Option<std::fs::File> {
+    async fn join_core(&self, why: &str) -> Option<actor::FolderLock> {
         drop(self.commands.lock().ok().and_then(|mut c| c.take()));
         let thread = self.thread.lock().ok().and_then(|mut t| t.take())?;
         match tokio::task::spawn_blocking(move || thread.join()).await {
@@ -570,7 +570,7 @@ impl Client {
     /// `join_core`, keeping the lock: no other Hush opens the data while the caller changes the
     /// folder. The caller drops it before it returns: the app opens a new `Client` next, which
     /// the lock would refuse.
-    async fn join_core_locked(&self, why: &str) -> Result<std::fs::File, CoreError> {
+    async fn join_core_locked(&self, why: &str) -> Result<actor::FolderLock, CoreError> {
         let lock = match self.join_core(why).await {
             Some(lock) => lock,
             // none handed back (a panic dropped it, or another call such as `stop` joined the
@@ -604,7 +604,7 @@ impl Client {
     /// Stops the core and drops presage's store if still unlinked (true); false: it was linked
     /// meanwhile, and runs on. Once the core is joined its lock is in `lock`, even if an error
     /// follows: the caller holds it until it's done with the folder.
-    async fn stop_unlinked(&self, lock: &mut Option<std::fs::File>) -> Result<bool, CoreError> {
+    async fn stop_unlinked(&self, lock: &mut Option<actor::FolderLock>) -> Result<bool, CoreError> {
         let (done, stopped) = tokio::sync::oneshot::channel();
         self.send(Command::StopUnlinked { done })?;
         if !stopped.await.map_err(|_| CoreError::Closed)? {
@@ -618,7 +618,11 @@ impl Client {
 
     /// The restore after the backup is read in `work`: stop the core (its lock in `lock`), mark,
     /// swap.
-    async fn swap_restore(&self, work: &std::path::Path, lock: &mut Option<std::fs::File>) -> Result<(), CoreError> {
+    async fn swap_restore(
+        &self,
+        work: &std::path::Path,
+        lock: &mut Option<actor::FolderLock>,
+    ) -> Result<(), CoreError> {
         if !self.stop_unlinked(lock).await? {
             return Err(CoreError::InvalidInput {
                 message: "this computer was linked meanwhile: nothing was restored".into(),

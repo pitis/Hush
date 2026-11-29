@@ -140,12 +140,11 @@ impl Hush {
 /// The timeline in a real (headless) window: `cargo test -p hush-desktop --features snapshot`.
 #[cfg(all(test, feature = "snapshot"))]
 mod window_tests {
-    use std::time::{Duration, Instant};
-
     use gpui_kit::{gpui, AnyWindowHandle, AppContext as _, Entity, TestAppContext, WindowOptions};
     use sig_core::projection::{Message, MessageKey};
     use sig_core::CoreEvent;
 
+    use super::super::view::ROWS_BUILT;
     use super::super::{Hush, PAGE};
     use crate::Demo;
 
@@ -371,23 +370,25 @@ mod window_tests {
         assert_eq!(depth(&hush, cx), 2 * PAGE);
     }
 
+    /// The rows built as `n` messages load and the window draws, and in the frame after: what
+    /// drawing them costs, however busy the machine is.
+    fn rows_drawn(n: usize, window: AnyWindowHandle, hush: &Entity<Hush>, cx: &mut TestAppContext) -> (usize, usize) {
+        ROWS_BUILT.set(0);
+        show(hush, &crate::demo::history(n), cx);
+        draw(window, cx);
+        let first = ROWS_BUILT.replace(0);
+        draw(window, cx);
+        (first, ROWS_BUILT.get())
+    }
+
     #[gpui::test]
-    fn a_long_history_draws_as_fast_as_a_short_one(cx: &mut TestAppContext) {
+    fn a_long_history_draws_only_the_rows_in_view(cx: &mut TestAppContext) {
         let (window, hush) = open(cx);
-        // the fastest of a few frames: what drawing costs, without the machine's other work
-        let frame = |n: usize, cx: &mut TestAppContext| -> Duration {
-            show(&hush, &crate::demo::history(n), cx);
-            draw(window, cx);
-            let frames = (0..5).map(|_| {
-                let start = Instant::now();
-                draw(window, cx);
-                start.elapsed()
-            });
-            frames.min().expect("five frames")
-        };
-        let short = frame(100, cx);
-        let long = frame(5_000, cx);
-        eprintln!("a frame with 100 messages loaded: {short:?}; with 5,000: {long:?}");
-        assert!(long < short * 2, "100 messages: {short:?}; 5,000: {long:?}");
+        let short = rows_drawn(100, window, &hush, cx);
+        let long = rows_drawn(5_000, window, &hush, cx);
+        assert!(
+            long.0 < short.0 * 2 && long.1 < short.1 * 2,
+            "rows drawn (as they load, then the next frame) with 100 messages: {short:?}; with 5,000: {long:?}"
+        );
     }
 }
