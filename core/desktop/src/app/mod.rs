@@ -253,6 +253,10 @@ fn stop(cx: &App) -> impl Future<Output = ()> {
         .try_global::<Core>()
         .map(|Core(client, drafts)| (client.clone(), drafts.finish()));
     let folder = cx.try_global::<Home>().map(|home| home.folder.clone());
+    // only the Hush that had the data showed any: a launch refused it, quitting, leaves them
+    if core.is_some() {
+        notifications::quitting();
+    }
     async move {
         let Some((client, written)) = core else { return };
         if let Some(folder) = &folder {
