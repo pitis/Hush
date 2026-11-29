@@ -825,4 +825,48 @@ mod window_tests {
         }
         std::fs::remove_dir_all(&data).unwrap();
     }
+
+    /// A chat's picture is decoded only as large as it is drawn, never whole by GPUI: a phone's
+    /// 640×640 picture took 1.6 MB, and as much again on the GPU, for every chat in the list.
+    #[gpui::test]
+    fn chat_pictures_are_held_as_small_as_they_are_drawn(cx: &mut TestAppContext) {
+        use gpui_kit::{Image, ImageFormat};
+        let (window, hush, data) = open_with_core("pictures", cx);
+        let mut bytes = std::io::Cursor::new(vec![]);
+        image::RgbaImage::from_pixel(640, 640, image::Rgba([90, 120, 200, 255]))
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        let bytes = bytes.into_inner();
+        // a file of the user's: the core reads it as it is
+        let file = data.join("ana.png");
+        std::fs::write(&file, &bytes).unwrap();
+        let path = file.to_str().unwrap().to_owned();
+        let ana = format!("c:{ANA}");
+        let (chat, picture) = (ana.clone(), path.clone());
+        act(window, &hush, cx, move |app, _, cx| {
+            app.chats.iter_mut().find(|c| c.id == chat).unwrap().avatar = Some(picture);
+            app.load_pictures(cx);
+        });
+        // read by the core on its own threads, then drawn in the list
+        for _ in 0..200 {
+            cx.run_until_parked();
+            if hush.read_with(cx, |app, _| app.picture(&path).is_some()) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let held = hush.read_with(cx, |app, _| app.picture(&path)).expect("read");
+        assert_eq!(
+            held.size(0),
+            gpui_kit::size(128.into(), 128.into()),
+            "Group Info's 64pt at 2×"
+        );
+        act(window, &hush, cx, |_, window, _| window.refresh());
+        let whole = std::sync::Arc::new(Image::from_bytes(ImageFormat::Png, bytes));
+        assert!(
+            !cx.update(|cx| whole.is_asset_cached(cx)),
+            "GPUI decoded the whole picture"
+        );
+        std::fs::remove_dir_all(&data).unwrap();
+    }
 }

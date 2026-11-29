@@ -164,7 +164,7 @@ impl Hush {
         if let Some(c) = self.chats.iter_mut().find(|c| c.id == bogdan) {
             c.avatar = Some("demo-bogdan".into());
         }
-        let picture = Image::from_bytes(ImageFormat::Png, crate::demo::picture());
+        let picture = super::files::avatar(&crate::demo::picture()).expect("the made-up picture decodes");
         self.pictures.insert("demo-bogdan".into(), Some(Arc::new(picture)));
         self.typing_event("g:01".into(), crate::demo::BOGDAN.into(), true, cx);
         let ana = crate::demo::ANA;
@@ -179,7 +179,7 @@ pub(super) struct Bubble {
     /// Who, in a group: their chat's id and their name.
     typer: Option<(String, String)>,
     /// Their picture, in a group.
-    picture: Option<Arc<Image>>,
+    picture: Option<Arc<RenderImage>>,
 }
 
 impl RenderOnce for Bubble {
@@ -290,10 +290,7 @@ mod window_tests {
     use std::rc::Rc;
     use std::sync::Arc;
 
-    use gpui_kit::{
-        gpui, AnyWindowHandle, AppContext as _, Context, Entity, Image, ImageFormat, TestAppContext, Window,
-        WindowOptions,
-    };
+    use gpui_kit::{gpui, AnyWindowHandle, AppContext as _, Context, Entity, TestAppContext, Window, WindowOptions};
     use sig_core::CoreEvent;
 
     use super::super::attach::window_tests::with_core;
@@ -418,7 +415,7 @@ mod window_tests {
         hush.update(cx, |app, _| {
             let chat = app.chats.iter_mut().find(|c| c.id == bogdan).unwrap();
             chat.avatar = Some("bogdan.png".into());
-            let picture = Image::from_bytes(ImageFormat::Png, crate::demo::picture());
+            let picture = super::super::files::avatar(&crate::demo::picture()).expect("the made-up picture decodes");
             app.pictures.insert("bogdan.png".into(), Some(Arc::new(picture)));
         });
         typing(&hush, "g:01", BOGDAN, true, cx);

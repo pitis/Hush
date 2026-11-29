@@ -86,7 +86,7 @@ pub(super) enum Gutter {
     Avatar {
         id: String,
         name: String,
-        picture: Option<Arc<Image>>,
+        picture: Option<Arc<RenderImage>>,
     },
 }
 
@@ -1182,7 +1182,7 @@ pub(super) fn answer_first(c: &Conversation) -> bool {
 }
 
 /// A person's or chat's picture, or their initials on their colour.
-pub(super) fn avatar(id: &str, name: &str, picture: Option<Arc<Image>>, size: f32) -> Div {
+pub(super) fn avatar(id: &str, name: &str, picture: Option<Arc<RenderImage>>, size: f32) -> Div {
     let base = style::avatar_color(id);
     let top = Hsla {
         l: (base.l + 0.08).min(1.),
@@ -1381,6 +1381,7 @@ impl RenderOnce for Pressable {
 impl Render for Hush {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.files.new_frame();
+        self.drawn_at = std::time::Instant::now();
         let p = style::palette(cx);
         let screen = match &self.screen {
             Screen::Opening => div().size_full().flex().items_center().justify_center().child(
