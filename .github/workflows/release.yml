@@ -12,28 +12,32 @@ on:
         required: true
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   TAG: ${{ inputs.tag || github.event.release.tag_name }}
   CARGO_INCREMENTAL: 0
-  GH_TOKEN: ${{ github.token }}
 
 jobs:
   windows:
     runs-on: windows-latest
+    permissions:
+      # the upload to the release
+      contents: write
     defaults:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.TAG }}
+          # nothing here pushes: the write token stays out of .git/config
+          persist-credentials: false
       - name: Rust (core/rust-toolchain.toml) and protoc
         run: |
           (cd core && rustup toolchain install)
           choco install protoc --no-progress -y
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: core
           # a run for a tag restores main's caches, never another tag's: only a run from main
@@ -63,6 +67,8 @@ jobs:
           if (-not $up) { throw "hush.exe quit within 20 s (exit $($p.ExitCode))" }
           if (-not (Test-Path "$env:HUSH_DATA_DIR\dev-key")) { throw "hush.exe made no key in its data folder" }
       - name: Upload
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           zip="$PWD/Hush-${TAG#v}-windows-x64.zip"
           (cd core/target/release && 7z a -tzip "$zip" hush.exe)
@@ -71,10 +77,13 @@ jobs:
   linux:
     # its glibc (2.39) is the oldest the build runs on: Ubuntu 24.04, Debian 13, Fedora 40 and later
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.TAG }}
+          persist-credentials: false
       - name: Rust (core/rust-toolchain.toml) and system packages
         run: |
           (cd core && rustup toolchain install)
@@ -86,7 +95,7 @@ jobs:
             libvulkan-dev libasound2-dev libpulse-dev \
             librsvg2-bin desktop-file-utils xvfb xauth mesa-vulkan-drivers
           desktop-file-validate core/desktop/dev.pitis.hush.desktop
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: core
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -103,6 +112,8 @@ jobs:
           [ "$status" = 124 ] || { echo "✗ hush quit within 20 s, or not on SIGTERM (exit $status)"; exit 1; }
           [ -f "$HUSH_DATA_DIR/dev-key" ] || { echo "✗ hush made no key in its data folder"; exit 1; }
       - name: Upload
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           mkdir hush
           cp core/target/release/hush core/desktop/dev.pitis.hush.desktop hush/
