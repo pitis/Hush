@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConversationKind {
     Direct,
     Group,
@@ -17,7 +17,7 @@ impl ConversationKind {
     }
 }
 
-#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Conversation {
     pub id: String,
     pub kind: ConversationKind,
@@ -78,7 +78,7 @@ pub struct Conversation {
 
 /// A bubble colour or a wallpaper: one colour (solid) or a gradient of several, at `angle` degrees (0: bottom to
 /// top, 90: left to right, as in Signal's backups). Colours are 0xAARRGGBB.
-#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChatColor {
     pub colors: Vec<u32>,
     pub angle: u32,
@@ -157,7 +157,7 @@ pub struct StorageItemRow {
 }
 
 /// What kind of file a message has (its first one).
-#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct FileSummary {
     pub content_type: String,
     pub file_name: Option<String>,
@@ -167,7 +167,7 @@ pub struct FileSummary {
 /// Delivery state of a message. The variant order matches the stored integers, and a later state
 /// never gets downgraded (receipts apply `MAX`). `Failed` is only reached from `Pending`.
 /// For incoming messages, `Read` means read on this account.
-#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum MessageStatus {
     Failed,
     Pending,
@@ -194,7 +194,7 @@ impl MessageStatus {
     }
 }
 
-#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Quote {
     pub author: String,
     pub sent_at: i64,
@@ -206,14 +206,14 @@ pub struct Quote {
 /// A style or a mention over part of a message's text (Signal's `BodyRange`). `start` and
 /// `length` count UTF-16 code units, as Signal sends them. A mention covers a placeholder
 /// character (U+FFFC) that the app shows as "@name".
-#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BodyRange {
     pub start: u32,
     pub length: u32,
     pub style: TextStyle,
 }
 
-#[derive(uniffi::Enum, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TextStyle {
     Bold,
     Italic,
@@ -253,7 +253,7 @@ pub(crate) fn ranges_from_row(row: Option<String>) -> Vec<BodyRange> {
     })
 }
 
-#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reaction {
     pub reactor: String,
     pub emoji: String,
@@ -261,7 +261,7 @@ pub struct Reaction {
 
 /// What a message is. `Normal` is text and/or files; the others have nothing we can show yet and
 /// are shown as placeholders (worded like Signal Desktop's).
-#[derive(uniffi::Enum, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum MessageKind {
     Normal,
     Sticker {
@@ -318,7 +318,7 @@ impl MessageKind {
 }
 
 /// A story: text, or one photo or video, shown for a day.
-#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Story {
     /// The author's chat, the group's, or ours (`c:<our aci>`) for our own.
     pub conversation_id: String,
@@ -331,7 +331,7 @@ pub struct Story {
     pub viewed: bool,
 }
 
-#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct StoryText {
     pub text: String,
     /// Signal's TextAttachment.Style: 0 default, 1 regular, 2 bold, 3 serif, 4 script, 5 condensed.
@@ -359,14 +359,14 @@ pub struct NewStory {
 }
 
 /// A poll as its votes stand: each option with who chose it.
-#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Poll {
     pub options: Vec<PollOption>,
     pub allow_multiple: bool,
     pub ended: bool,
 }
 
-#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PollOption {
     pub text: String,
     /// ACIs, sorted.
@@ -374,7 +374,7 @@ pub struct PollOption {
 }
 
 /// Identity of a message, and the paging cursor for `messages`.
-#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MessageKey {
     pub author: String,
     pub sent_at: i64,
@@ -382,7 +382,7 @@ pub struct MessageKey {
 
 /// A message, identified by `(author, sent_at)`. Own messages use our own ACI as `author`.
 /// A deleted message has no `body` (and no quote text).
-#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Message {
     pub conversation_id: String,
     pub author: String,
@@ -415,7 +415,7 @@ impl Message {
 }
 
 /// Something that happened in a chat that isn't a message.
-#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChatEventKind {
     /// A message between us and `author` couldn't be decrypted, by us or by them (a retry
     /// receipt): a broken session.
@@ -464,7 +464,7 @@ impl ChatEventKind {
 }
 
 /// Shown in a chat's timeline among its messages, at `at`.
-#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ChatEvent {
     pub id: i64,
     pub conversation_id: String,
@@ -482,14 +482,14 @@ pub const HIGHLIGHT_END: char = '\u{E001}';
 
 /// A message found by search, with the text around the match (matches between
 /// `HIGHLIGHT_START` and `HIGHLIGHT_END`).
-#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SearchHit {
     pub message: Message,
     pub snippet: String,
 }
 
 /// Where a message's file is. Incoming files start `Pending` (not downloaded).
-#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AttachmentState {
     Pending,
     Downloading,
@@ -515,7 +515,7 @@ impl AttachmentState {
 }
 
 /// A file of a message (a photo, voice note, document…).
-#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Attachment {
     pub id: i64,
     pub message: MessageKey,
@@ -530,12 +530,11 @@ pub struct Attachment {
     pub state: AttachmentState,
     /// Here, or can still be downloaded. False for one no longer on the server (from history),
     /// of unknown size, or larger than the core fetches: nothing to offer but "Not available".
-    #[uniffi(default = true)]
     pub available: bool,
 }
 
 /// A received link preview (title, url, image), shown with its message.
-#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct LinkPreview {
     pub url: String,
     pub title: Option<String>,
@@ -544,7 +543,7 @@ pub struct LinkPreview {
 }
 
 /// What a message shows besides its text: its reactions, files, link preview and poll.
-#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MessageDetails {
     pub key: MessageKey,
     pub reactions: Vec<Reaction>,
@@ -554,7 +553,7 @@ pub struct MessageDetails {
 }
 
 /// An installed sticker pack, for the picker: its id (hex) and the stickers we have images of.
-#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct StickerPackInfo {
     pub id: String,
     pub title: String,
@@ -563,7 +562,7 @@ pub struct StickerPackInfo {
 }
 
 /// A sticker in a pack: its id in the pack, its emoji, and its image as a file.
-#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct StickerInfo {
     pub id: u32,
     pub emoji: Option<String>,
@@ -572,7 +571,7 @@ pub struct StickerInfo {
 
 /// A link preview to send with a message: its link (which must be in the message's text), what
 /// its page says, and the page's image as a file to send.
-#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PreviewDraft {
     pub url: String,
     pub title: Option<String>,
@@ -581,7 +580,7 @@ pub struct PreviewDraft {
 }
 
 /// A file to send, described by the app (it knows types and image sizes).
-#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct OutgoingFile {
     pub path: String,
     pub content_type: String,

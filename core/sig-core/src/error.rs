@@ -1,5 +1,5 @@
-/// Errors surfaced to Swift.
-#[derive(Debug, thiserror::Error, uniffi::Error)]
+/// The errors the core's calls return.
+#[derive(Debug, thiserror::Error)]
 pub enum CoreError {
     #[error("storage: {message}")]
     Storage { message: String },

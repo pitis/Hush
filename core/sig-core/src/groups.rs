@@ -7,7 +7,7 @@ use presage::manager::GroupEdit;
 use presage::model::groups::Group;
 
 /// A group as its info panel shows it, beyond what its chat has (title, picture, timer).
-#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct GroupInfo {
     pub description: String,
     pub members: Vec<GroupMember>,
@@ -28,7 +28,7 @@ pub struct GroupInfo {
 }
 
 /// Who a group's invite link lets in.
-#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LinkAccess {
     Off,
     /// Anyone with the link joins.
@@ -37,14 +37,14 @@ pub enum LinkAccess {
     Approval,
 }
 
-#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct GroupMember {
     pub aci: String,
     pub admin: bool,
 }
 
 /// A group as its invite link shows it to someone outside.
-#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct GroupPreview {
     /// Its chat (`g:…`): it holds the group's key, so it is never logged.
     pub conversation_id: String,
@@ -95,7 +95,7 @@ pub fn member_preview(group: &Group, conversation_id: String) -> GroupPreview {
 }
 
 /// How joining through a link went.
-#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct GroupJoined {
     pub conversation_id: String,
     /// We asked; an admin lets us in.
@@ -103,7 +103,7 @@ pub struct GroupJoined {
 }
 
 /// A change to a group the app asks for.
-#[derive(uniffi::Enum, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum GroupChange {
     Title {
         title: String,

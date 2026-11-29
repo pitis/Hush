@@ -30,7 +30,6 @@ const STOP_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
 /// thread and reports back through the `EventListener`.
 /// Keep the `EventListener` free of strong references back to the `Client`: the core thread lives
 /// as long as the `Client` does.
-#[derive(uniffi::Object)]
 pub struct Client {
     commands: Mutex<Option<mpsc::UnboundedSender<Command>>>,
     thread: Mutex<Option<JoinHandle<std::fs::File>>>,
@@ -632,10 +631,8 @@ impl Client {
     }
 }
 
-#[uniffi::export]
 impl Client {
     /// Opens (creating if needed) the data in `data_dir` with the 64-hex-char `db_key_hex`.
-    #[uniffi::constructor]
     pub fn open(
         data_dir: String,
         db_key_hex: String,
@@ -855,7 +852,6 @@ fn trimmed(text: &str, ranges: Vec<BodyRange>) -> (String, Vec<BodyRange>) {
     (kept, ranges)
 }
 
-#[uniffi::export(async_runtime = "tokio")]
 impl Client {
     /// Shows `body` at once as a pending message and queues it for sending (it moves to Sent or
     /// Failed, reported through `MessageChanged`). Returns the new message's key. `ranges` are
@@ -2027,7 +2023,7 @@ mod tests {
         let sink = Arc::new(Sink(Mutex::new(vec![])));
         let client = Client::open(dir.0.to_string_lossy().into(), "ab".repeat(32), sink.clone()).unwrap();
         assert!(!client.is_linked());
-        // the app calls these from UniFFI's runtime, not the core thread's
+        // the app calls these from its own runtime (async-compat's), not the core thread's
         let rt = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
