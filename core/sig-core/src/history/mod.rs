@@ -7,7 +7,7 @@ pub(crate) mod read;
 pub(crate) mod test_archive;
 
 /// What the app shows while history arrives.
-#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HistoryStage {
     /// Waiting for the phone to upload the archive.
     Waiting,

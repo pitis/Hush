@@ -13,7 +13,7 @@ use crate::projection::{ChatEventKind, ProjectionDb};
 use crate::send::Recipient;
 
 /// Our safety number with a contact, as both of us see it.
-#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SafetyNumber {
     /// 60 digits.
     pub digits: String,
