@@ -71,9 +71,9 @@ pub fn keys() -> Vec<KeyBinding> {
 
 impl Hush {
     /// What `keys` and the Chats menu do, on the window's root while they can act (the Mac app's
-    /// `ChatCommands` rules): a menu item greys and its keys do nothing when no element on the
-    /// focused one's way handles its action. The chat-switching ones land in the composer, as in
-    /// Desktop.
+    /// `ChatCommands` rules, and not under the history transfer's screen, which the Mac's ignore):
+    /// a menu item greys and its keys do nothing when no element on the focused one's way handles
+    /// its action. The chat-switching ones land in the composer, as in Desktop.
     pub(super) fn chats_actions(&self, root: Div, cx: &mut Context<Self>) -> Div {
         let can = self.can_search();
         let open = can && self.selected.is_some();
@@ -265,13 +265,16 @@ mod window_tests {
     use gpui_kit::{
         gpui, Action, AnyWindowHandle, App, AppContext as _, Entity, FocusHandle, Focusable as _, TestAppContext,
     };
+    use sig_core::HistoryStage;
 
     use super::super::attach::AttachFiles;
     use super::super::core_log::OpenCoreLog;
     use super::super::menus::{CloseWindow, Sheet};
     use super::super::search::{Search, SearchInChat};
     use super::super::{DialogKind, Hush, Outcome, Screen};
-    use super::{CloseChat, FindChat, FocusComposer, JumpToChat, NextChat, PreviousUnreadChat};
+    use super::{
+        CloseChat, FindChat, FocusComposer, JumpToChat, NextChat, NextUnreadChat, PreviousChat, PreviousUnreadChat,
+    };
     use crate::demo::{BOGDAN, STRANGER};
     use crate::Demo;
 
@@ -535,5 +538,93 @@ mod window_tests {
             offered(&OpenCoreLog, cx) && offered(&CloseWindow, cx),
             "the Window menu's stay"
         );
+    }
+
+    /// The history transfer's screen over the chats, or not.
+    fn transfer(window: AnyWindowHandle, hush: &Entity<Hush>, on: bool, cx: &mut TestAppContext) {
+        act(window, hush, cx, |app, _, cx| {
+            app.history = on.then_some((HistoryStage::Waiting, 0, 0));
+            cx.notify();
+        })
+    }
+
+    #[gpui::test]
+    fn the_chats_menu_and_its_keys_wait_for_the_history_transfer(cx: &mut TestAppContext) {
+        let (window, hush) = open(Demo::Chat, cx);
+        window.update(cx, |_, window, _| window.activate_window()).unwrap();
+        transfer(window, &hush, true, cx);
+        let menu: [&dyn Action; 11] = [
+            &FindChat,
+            &Search,
+            &SearchInChat,
+            &PreviousChat,
+            &NextChat,
+            &PreviousUnreadChat,
+            &NextUnreadChat,
+            &JumpToChat(1),
+            &FocusComposer,
+            &AttachFiles,
+            &CloseChat,
+        ];
+        for action in menu {
+            assert!(!offered(action, cx), "{} under the transfer", action.name());
+        }
+        assert!(
+            offered(&OpenCoreLog, cx) && offered(&CloseWindow, cx),
+            "the Window menu's stay"
+        );
+        // the keys change no chat behind it, and give no field there the keys, nor does Tab
+        cx.simulate_keystrokes(window, "alt-down alt-shift-down secondary-2 secondary-shift-c");
+        assert_eq!(open_chat(&hush, cx).as_deref(), Some("g:01"));
+        for keys in [
+            "secondary-k",
+            "secondary-f",
+            "secondary-shift-f",
+            "secondary-shift-t",
+            "tab",
+            "tab",
+            "shift-tab",
+        ] {
+            cx.simulate_keystrokes(window, keys);
+            assert!(!focused(window, &hush, search, cx), "{keys}");
+            assert!(!focused(window, &hush, composer, cx), "{keys}");
+        }
+
+        // the transfer over, they act again
+        transfer(window, &hush, false, cx);
+        for action in menu {
+            assert!(offered(action, cx), "{} after the transfer", action.name());
+        }
+        cx.simulate_keystrokes(window, "alt-down");
+        assert_eq!(open_chat(&hush, cx), Some(format!("c:{}", crate::demo::ANA)));
+    }
+
+    #[gpui::test]
+    fn the_history_transfer_takes_the_keys_from_the_chats_behind_it(cx: &mut TestAppContext) {
+        // the search field had them as it showed: its arrows open no chat behind it
+        let (window, hush) = open(Demo::Chat, cx);
+        act(window, &hush, cx, |app, window, cx| {
+            app.search.update(cx, |s, cx| s.focus(window, cx))
+        });
+        transfer(window, &hush, true, cx);
+        cx.simulate_keystrokes(window, "down");
+        assert_eq!(open_chat(&hush, cx).as_deref(), Some("g:01"));
+        assert!(!focused(window, &hush, search, cx));
+
+        // the composer had them: what's typed doesn't reach it
+        let (window, hush) = open(Demo::Chat, cx);
+        act(window, &hush, cx, |app, window, cx| {
+            app.composer.update(cx, |c, cx| c.focus(window, cx))
+        });
+        transfer(window, &hush, true, cx);
+        cx.simulate_input(window, "x");
+        let typed = hush.read_with(cx, |app, cx| app.composer.read(cx).value().to_string());
+        assert_eq!(typed, "");
+
+        // a chat opened under it (from a notification) doesn't give its composer them either
+        act(window, &hush, cx, |app, window, cx| {
+            app.select(format!("c:{}", crate::demo::ANA), window, cx)
+        });
+        assert!(!focused(window, &hush, composer, cx));
     }
 }

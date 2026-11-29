@@ -1010,7 +1010,9 @@ impl Hush {
                                     .on_click(cx.listener(|this, _, _, cx| this.retry_history(cx))),
                             )
                         }),
-                ),
+                )
+                // the window's root, which has the keys when nothing else does: Tab stays in here
+                .focus_trap("history", &self.focus),
         )
     }
 }
@@ -1374,8 +1376,9 @@ impl Render for Hush {
             .bg(p.window)
             .text_color(p.text)
             .text_size(px(13.))
-            // on no area, so clicks leave the focus where it is
-            .child(div().track_focus(&self.focus));
+            // on no area, so clicks leave the focus where it is; the history transfer's screen
+            // holds it while it shows
+            .when(history.is_none(), |root| root.child(div().track_focus(&self.focus)));
         self.menu_actions(root, cx)
             .child(screen)
             .children(gear)

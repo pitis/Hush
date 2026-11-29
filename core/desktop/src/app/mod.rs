@@ -346,6 +346,15 @@ impl Hush {
             cx.defer_in(window, |_, window, _| window.refresh());
         })
         .detach();
+        // the history transfer's screen, which holds the window's root, takes the keys from the
+        // chats behind it (a field they were in, or one Tab found), as a dialog does; what's over
+        // it keeps its own. Its progress comes as events, which have no window to move them.
+        cx.observe_in(&cx.entity(), window, |this, _, window, cx| {
+            if this.history.is_some() && this.chats_on_top() && !this.focus.contains_focused(window, cx) {
+                this.focus.focus(window, cx);
+            }
+        })
+        .detach();
         // its size and place, kept for the next launch; a move to another display can come after
         // the move itself
         cx.observe_window_bounds(window, Self::window_moved).detach();
@@ -951,7 +960,8 @@ impl Hush {
             self.switch(Some(id), window, cx);
         }
         // what's still over the chats keeps the keys: a dialog or Settings (as the Mac's sheets and
-        // windows do, so what's typed in it isn't lost), or what's over the chat open
+        // windows do, so what's typed in it isn't lost), what's over the chat open, or the history
+        // transfer's screen
         if self.can_search() {
             self.composer.update(cx, |input, cx| input.focus(window, cx));
         }
