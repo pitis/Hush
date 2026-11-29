@@ -377,7 +377,7 @@ pub(super) struct RowActions {
 }
 
 impl Hush {
-    /// `composer`: the chat has one (it isn't `view::answer_first`).
+    /// `composer`: the chat has one (it isn't `super::view::answer_first`).
     pub(super) fn row_actions(&self, m: &Message, composer: bool, now_ms: i64) -> Rc<RowActions> {
         let me = self.own_aci.as_deref();
         let k = key(m);
@@ -954,8 +954,8 @@ impl Hush {
         }
     }
 
-    /// `--snapshot`'s timeline with the keys, the message starting with `body` selected (Ana's long
-    /// one, the request's); `menu`: its menu open.
+    /// `--snapshot`'s timeline with the keys, the message starting with `body` selected; `menu`: its
+    /// menu open.
     pub(super) fn demo_selected(&mut self, body: &str, menu: bool, window: &mut Window, cx: &mut Context<Self>) {
         let m = self
             .messages

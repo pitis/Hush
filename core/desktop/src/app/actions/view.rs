@@ -309,9 +309,9 @@ fn row_button(id: &'static str, name: &str, label: &'static str, p: Palette) -> 
         .rounded_full()
 }
 
-/// The bubble, with the menu, Reply and React beside it on hover (React nearest the bubble), in
-/// the room the row keeps beside it, so they don't narrow it; and, opened from the keys, its menu
-/// under it.
+/// The bubble, with the menu, Reply (where its menu has it) and React beside it on hover (React
+/// nearest the bubble), in the room the row keeps beside it, so they don't narrow it; and, opened
+/// from the keys, its menu under it.
 pub(in crate::app) fn beside(bubble: Div, row: &Rc<RowActions>, outgoing: bool, act: &ActionCx, p: Palette) -> Div {
     let opened = act.menu.clone().filter(|_| selected(row, act));
     let wrap = div()
