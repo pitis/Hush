@@ -88,11 +88,12 @@ jobs:
         run: |
           (cd core && rustup toolchain install)
           sudo apt-get update -q
-          # the build's (README; libpulse for calls' audio), then the icon's, the desktop file
-          # check's and the start check's (a display, software Vulkan)
+          # the build's (README), then the icon's, the desktop file check's and the start check's (a
+          # display, software Vulkan). Not libpulse-dev: with it cubeb links its PulseAudio backend,
+          # a Rust static library with its own std, and the link fails on duplicate symbols
           sudo apt-get install -yq --no-install-recommends protobuf-compiler clang cmake pkg-config \
             libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libfontconfig-dev libfreetype-dev \
-            libvulkan-dev libasound2-dev libpulse-dev \
+            libvulkan-dev libasound2-dev \
             librsvg2-bin desktop-file-utils xvfb xauth mesa-vulkan-drivers
           desktop-file-validate core/desktop/dev.pitis.hush.desktop
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
