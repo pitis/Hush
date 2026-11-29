@@ -651,6 +651,34 @@ mod window_tests {
     }
 
     #[gpui::test]
+    fn a_notification_for_the_group_leaves_the_panel_and_one_for_another_chat_closes_it(cx: &mut TestAppContext) {
+        let (window, hush) = open(Demo::AddMembers, cx);
+        let shown = |hush: &Entity<Hush>, cx: &mut TestAppContext| {
+            hush.read_with(cx, |app, _| app.group.as_ref().map(|g| g.sheet.is_some()))
+        };
+        // the group open: nothing changes, as in the Mac app, and Add Members keeps the keys
+        in_window(window, &hush, cx, |app, window, cx| {
+            app.select("g:01".into(), window, cx)
+        });
+        assert_eq!(shown(&hush, cx), Some(true));
+        cx.simulate_keystrokes(window, "escape");
+        assert_eq!(shown(&hush, cx), Some(false), "Esc closes the sheet");
+
+        // another chat: the panel goes, with its sheet, and the keys go to that chat
+        in_window(window, &hush, cx, |app, window, cx| {
+            app.add_group_members(window, cx);
+            app.select(format!("c:{}", crate::demo::ANA), window, cx)
+        });
+        assert_eq!(shown(&hush, cx), None);
+        let composer = window
+            .update(cx, |_, window, cx| {
+                hush.read(cx).composer.focus_handle(cx).is_focused(window)
+            })
+            .unwrap();
+        assert!(composer, "the keys go to the chat");
+    }
+
+    #[gpui::test]
     fn return_closes_the_panel_as_done_does_unless_a_control_has_the_keys(cx: &mut TestAppContext) {
         let (window, hush) = open(Demo::GroupInfo, cx);
         // Tab to Edit Name and Description…: Return presses it (on its release), as Space would

@@ -318,18 +318,26 @@ mod window_tests {
     }
 
     #[gpui::test]
-    fn a_chat_opened_from_a_notification_closes_the_sheet(cx: &mut TestAppContext) {
+    fn a_notification_for_the_chat_open_leaves_the_sheet_and_one_for_another_closes_it(cx: &mut TestAppContext) {
         let (window, hush) = open(cx);
-        // the chat open, whose composer would get the keys, and another
-        for chat in [format!("c:{ANA}"), "g:01".into()] {
+        let view = |cx: &mut TestAppContext| {
             act(window, &hush, cx, |app, window, cx| {
                 app.open_safety_number(ANA.into(), "Ana Popescu".into(), window, cx)
-            });
-            assert!(read(&hush, cx).is_some());
-            act(window, &hush, cx, |app, window, cx| {
-                app.select(chat.clone(), window, cx)
-            });
-            assert_eq!(read(&hush, cx), None, "{chat}");
-        }
+            })
+        };
+        // the chat open: nothing changes, as in the Mac app, and the sheet keeps the keys
+        view(cx);
+        act(window, &hush, cx, |app, window, cx| {
+            app.select(format!("c:{ANA}"), window, cx)
+        });
+        assert!(read(&hush, cx).is_some());
+        cx.simulate_keystrokes(window, "escape");
+        assert_eq!(read(&hush, cx), None, "Esc closes it");
+        // another chat: it goes
+        view(cx);
+        act(window, &hush, cx, |app, window, cx| {
+            app.select("g:01".into(), window, cx)
+        });
+        assert_eq!(read(&hush, cx), None);
     }
 }
