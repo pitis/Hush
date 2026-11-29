@@ -1987,9 +1987,11 @@ mod tests {
 #[cfg(all(test, feature = "snapshot"))]
 mod window_tests {
     use gpui_kit::{
-        gpui, AnyWindowHandle, AppContext as _, Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext,
-        WindowOptions,
+        gpui, AnyWindowHandle, AppContext as _, Entity, Focusable as _, Modifiers, MouseButton, TestAppContext,
+        VisualTestContext, WindowOptions,
     };
+
+    use sig_core::projection::AttachmentState;
 
     use super::super::attach::window_tests::with_core;
     use super::super::view::window_tests::{press, said, tab_to};
@@ -2012,6 +2014,51 @@ mod window_tests {
                 "{file}"
             );
         }
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[gpui::test]
+    fn a_download_pressed_from_the_keyboard_keeps_the_keys_while_it_comes(cx: &mut TestAppContext) {
+        let (mut cx, hush) = super::super::view::window_tests::open(Demo::Files, cx);
+        // the photo still to download, then the file that failed to: each on its way
+        for (file, id) in [("file-3", 3), ("file-5", 5)] {
+            tab_to(&mut cx, file);
+            hush.update(&mut cx, |app, cx| {
+                let all = app.files.by_message.values_mut().flatten();
+                all.filter(|a| a.id == id)
+                    .for_each(|a| a.state = AttachmentState::Downloading);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let focused: &'static str = format!("focused {file}").leak();
+            assert!(cx.debug_bounds(focused).is_some(), "{file} keeps the keys");
+        }
+    }
+
+    #[gpui::test]
+    fn a_click_on_a_file_presses_it_and_leaves_the_keys_in_the_composer(cx: &mut TestAppContext) {
+        let (mut cx, hush) = super::super::view::window_tests::open(Demo::Files, cx);
+        let data = std::env::temp_dir().join(format!("hush-desktop-download-click-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        with_core(&hush, &data, &mut cx);
+        let composer = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| hush.read(cx).composer.focus_handle(cx).is_focused(window))
+        };
+        cx.update(|window, cx| hush.read(cx).composer.focus_handle(cx).focus(window, cx));
+        assert!(composer(&mut cx));
+        let photo = cx.debug_bounds("file-3").expect("drawn").center();
+        cx.simulate_click(photo, Modifiers::none());
+        assert!(said(&hush, &mut cx).starts_with("Couldn't download the file: "));
+        assert!(composer(&mut cx), "the click left the keys where they were");
+        assert_eq!(cx.debug_bounds("focused file-3"), None);
+        // a right-click's menu, closed, hands them back to the composer too
+        let ours = cx.debug_bounds("file-7").expect("drawn").center();
+        cx.simulate_mouse_down(ours, MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(ours, MouseButton::Right, Modifiers::none());
+        cx.run_until_parked();
+        assert!(!composer(&mut cx), "the menu has the keys");
+        cx.simulate_keystrokes("escape");
+        assert!(composer(&mut cx), "the right-click left the keys where they were");
         let _ = std::fs::remove_dir_all(&data);
     }
 

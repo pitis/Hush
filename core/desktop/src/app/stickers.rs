@@ -314,7 +314,7 @@ mod window_tests {
         press(&mut cx, "enter");
         assert!(
             hush.read_with(&cx, |app, _| app.stickers.picker.is_none()),
-            "sent: the picker closes"
+            "pressed: the picker closes"
         );
     }
 

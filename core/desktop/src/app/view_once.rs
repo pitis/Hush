@@ -456,14 +456,40 @@ mod window_tests {
     #[gpui::test]
     fn tab_stays_in_the_look_close_included(cx: &mut TestAppContext) {
         let (mut cx, hush) = super::super::view::window_tests::open(Demo::ViewOnce, cx);
-        for _ in 0..3 {
-            cx.simulate_keystrokes("tab");
-            let inside = cx.update(|window, cx| {
-                let viewer = hush.read(cx).view_once.viewer.as_ref().expect("it shows");
-                viewer.focus.contains_focused(window, cx)
-            });
-            assert!(inside, "Tab stays in the look");
+        let data = std::env::temp_dir().join(format!("hush-desktop-once-tab-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        for look in ["photo", "video"] {
+            if look == "video" {
+                let dir = data.join(files::OPEN_FOLDER).join("0123456789abcdef");
+                std::fs::create_dir_all(&dir).unwrap();
+                hush.update_in(&mut cx, |app, window, cx| {
+                    let focus = cx.focus_handle();
+                    focus.focus(window, cx);
+                    app.data_dir = data.clone();
+                    app.view_once.viewer = Some(super::Viewer {
+                        look: Look::Video(dir),
+                        focus,
+                    });
+                    cx.notify();
+                });
+                cx.run_until_parked();
+            }
+            for _ in 0..3 {
+                cx.simulate_keystrokes("tab");
+                let inside = cx.update(|window, cx| {
+                    let viewer = hush.read(cx).view_once.viewer.as_ref().expect("it shows");
+                    viewer.focus.contains_focused(window, cx)
+                });
+                assert!(inside, "Tab stays in the {look}'s look");
+            }
+            // the keys are on Close, the trap's one stop
+            super::super::view::window_tests::press(&mut cx, "enter");
+            assert!(
+                hush.read_with(&cx, |app, _| app.view_once.viewer.is_none()),
+                "Close closes the {look}'s look"
+            );
         }
+        let _ = std::fs::remove_dir_all(&data);
     }
 
     fn act(

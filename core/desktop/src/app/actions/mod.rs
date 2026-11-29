@@ -1093,7 +1093,7 @@ mod window_tests {
         assert!(picking(&cx));
         tab_to(&mut cx, "reaction-0");
         press(&mut cx, "space");
-        assert!(!picking(&cx), "reacted: the picker closes");
+        assert!(!picking(&cx), "pressed: the picker closes");
     }
 
     #[gpui::test]

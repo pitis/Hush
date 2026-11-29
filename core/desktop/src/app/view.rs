@@ -1335,7 +1335,8 @@ pub(super) fn pressable(control: Stateful<Div>) -> Pressable {
 #[derive(IntoElement)]
 pub(super) struct Pressable(Stateful<Div>);
 
-// built on as the div it wraps: a click, a context menu, a popover's trigger
+// built on as the div it wraps (a click, a context menu, a popover's trigger); its focus handle, tab
+// order and, while it has the keys, debug selector are its own
 impl InteractiveElement for Pressable {
     fn interactivity(&mut self) -> &mut Interactivity {
         self.0.interactivity()
@@ -1366,7 +1367,8 @@ impl RenderOnce for Pressable {
         let focused = focus.is_focused(window);
         self.0
             .track_focus(&focus)
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            // any button: a right-click's menu would hand the keys back to the control, not where they were
+            .on_any_mouse_down(|_, window, _| window.prevent_default())
             .when(focused, |this| {
                 // the window tests find what has the keys by this
                 this.focus_ring_style(window, cx)

@@ -300,10 +300,10 @@ mod tests {
 mod window_tests {
     use std::time::Duration;
 
-    use gpui_kit::{gpui, AppContext as _, Entity, TestAppContext, WindowOptions};
+    use gpui_kit::{gpui, AppContext as _, TestAppContext, WindowOptions};
 
     use super::super::attach::window_tests::with_core;
-    use super::super::view::window_tests::{open, press, tab_to};
+    use super::super::view::window_tests::{open, press, said, tab_to};
     use super::super::Hush;
     use crate::Demo;
 
@@ -314,22 +314,11 @@ mod window_tests {
         let _ = std::fs::remove_dir_all(&data);
         with_core(&hush, &data, &mut cx);
         cx.executor().allow_parking();
-        // the first an open poll has (an ended poll's options take no vote)
+        // an open poll's first option: an ended poll's options take no vote, so Tab skips them
         tab_to(&mut cx, "poll-option-0");
         press(&mut cx, "enter");
         assert!(said(&hush, &mut cx).starts_with("Couldn't vote: "));
         let _ = std::fs::remove_dir_all(&data);
-    }
-
-    fn said(hush: &Entity<Hush>, cx: &mut TestAppContext) -> String {
-        for _ in 0..200 {
-            cx.run_until_parked();
-            if let Some(error) = hush.update(cx, |app, _| app.error.take()) {
-                return error;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        panic!("nothing was said");
     }
 
     #[gpui::test]

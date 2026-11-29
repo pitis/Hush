@@ -115,7 +115,10 @@ impl Hush {
                             .aria_label("Sticker packs")
                             .flex_none()
                             .gap(px(4.))
-                            .pb(px(8.))
+                            // room for a tab's focus ring inside the scroll's clip
+                            .pt(px(3.))
+                            .px(px(3.))
+                            .pb(px(5.))
                             .overflow_x_scroll()
                             .children(tabs),
                     )
@@ -129,7 +132,8 @@ impl Hush {
                             .min_h_0()
                             .py(px(10.))
                             .overflow_y_scroll()
-                            .child(h_flex().w(px(312.)).flex_wrap().gap(px(8.)).children(cells)),
+                            // four to a row, with room for a sticker's focus ring inside the scroll's clip
+                            .child(h_flex().w(px(312.)).pl(px(3.)).flex_wrap().gap(px(7.)).children(cells)),
                     )
             }
         };

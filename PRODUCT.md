@@ -55,7 +55,8 @@ References: Messages.app (a floating sidebar, little chrome of its own), Telegra
   every shortcut, and Hush's own small controls (notice actions, reaction pills and picker, poll
   options, swatches, stickers, the banner's ✕, a file's download…): Tab reaches each, Return or
   Space presses it, and it shows the theme's focus ring. A message's hover buttons (React, Reply,
-  More) show under the pointer only, so the keyboard doesn't reach them.
+  More) show under the pointer only, and right-click menus (a message's, a chat's, a file's) open
+  from the pointer only, so the keyboard doesn't reach them.
 - Dialogs keep Tab inside and close on Esc; the history transfer's Esc is Continue Without
   History.
 - Contrast (WCAG AA, 4.5:1): body text passes everywhere, and the secondary grey on the window,
