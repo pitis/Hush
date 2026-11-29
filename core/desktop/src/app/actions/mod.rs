@@ -68,27 +68,45 @@ pub fn mine<'a>(reactions: &'a [Reaction], me: Option<&str>) -> Option<&'a str> 
         .map(|r| r.emoji.as_str())
 }
 
-/// A picked character that can be a reaction (the Mac app's `isReaction`): an emoji, not a digit or
-/// symbol that only has an emoji form ("1", "#", "©").
+/// A picked character that can be a reaction (the Mac app's `isReaction`): one emoji, as a picker
+/// gives it. That is one character made only of emoji and their joiners that begins as an emoji:
+/// one shown as an emoji alone (😀, a flag's letter), in its emoji form (❤️), with a skin tone on an
+/// emoji that takes one (☝🏽), or a keycap (1️⃣), the only way a digit, "#" or "*" is one. The rest
+/// of a longer one (joined emoji 👩‍👩‍👧, a flag) isn't checked. Not text: a digit or symbol
+/// without its keycap or emoji form ("1", "1️", "#", "©"), letters with marks or not, punctuation,
+/// space, or two emoji.
 pub fn is_reaction(s: &str) -> bool {
-    let mut characters = s.graphemes(true);
-    if characters.next().is_none() || characters.next().is_some() {
+    let mut scalars = s.chars();
+    let (Some(first), second) = (scalars.next(), scalars.next()) else {
+        return false;
+    };
+    // the joiners are the emoji components that aren't emoji: the joiner, the emoji form, the
+    // keycap and the tags (a subdivision's flag)
+    if s.graphemes(true).nth(1).is_some()
+        || !first.is_emoji_char()
+        || !s.chars().all(UnicodeEmoji::is_emoji_char_or_emoji_component)
+    {
         return false;
     }
-    let mut scalars = s.chars();
-    let first = scalars.next().map(UnicodeEmoji::emoji_status);
-    // more than one scalar (an emoji form, a skin tone, joined emoji, a flag; as in the Mac app's,
-    // any character so made), or one shown as an emoji alone
-    scalars.next().is_some()
-        || matches!(
-            first,
-            Some(
-                EmojiStatus::EmojiPresentation
-                    | EmojiStatus::EmojiPresentationAndModifierBase
-                    | EmojiStatus::EmojiPresentationAndEmojiComponent
-                    | EmojiStatus::EmojiPresentationAndModifierAndEmojiComponent
-            )
-        )
+    // a digit, "#" or "*" (the only ASCII emoji) is an emoji only as a keycap
+    if first.is_ascii() {
+        return s.ends_with('\u{20E3}');
+    }
+    let status = first.emoji_status();
+    // a skin tone (the only emoji modifier) goes only on an emoji that takes one
+    if second.map(UnicodeEmoji::emoji_status) == Some(EmojiStatus::EmojiPresentationAndModifierAndEmojiComponent) {
+        return matches!(
+            status,
+            EmojiStatus::EmojiModifierBase | EmojiStatus::EmojiPresentationAndModifierBase
+        );
+    }
+    matches!(
+        status,
+        EmojiStatus::EmojiPresentation
+            | EmojiStatus::EmojiPresentationAndModifierBase
+            | EmojiStatus::EmojiPresentationAndEmojiComponent
+            | EmojiStatus::EmojiPresentationAndModifierAndEmojiComponent
+    ) || second == Some('\u{FE0F}')
 }
 
 /// What the field "+" focuses was given, as a reaction: its first character, if it is one.
@@ -922,13 +940,58 @@ mod tests {
 
     #[test]
     fn a_reaction_is_one_emoji_with_its_skin_tone_or_joined_parts_not_text() {
-        // shown as emoji alone, or a sequence (emoji form, skin tone, joined, flag, keycap)
-        for emoji in ["😀", "👍", "🙏", "🇦", "🏽", "🇷🇴", "❤️", "👍🏽", "👩‍👩‍👧", "🏳️‍🌈", "1️⃣"]
-        {
+        // shown as emoji alone, or a sequence (emoji form, skin tone, joined, flag, keycap with or
+        // without the emoji form, tags)
+        for emoji in [
+            "😀",
+            "👍",
+            "🙏",
+            "🇦",
+            "🏽",
+            "🇷🇴",
+            "❤️",
+            "©️",
+            "👍🏽",
+            "☝🏽",
+            "👩‍👩‍👧",
+            "🏳️‍🌈",
+            "1️⃣",
+            "1\u{20E3}",
+            "#️⃣",
+            "🏴󠁧󠁢󠁳󠁣󠁴󠁿",
+        ] {
             assert!(is_reaction(emoji), "{emoji}");
         }
-        // a digit or symbol that only has an emoji form, letters, more than one, nothing
-        for text in ["1", "#", "©", "❤", "a", "ab", "😀😀", "😀a", ""] {
+        // a digit or symbol alone, a digit without its keycap, the text form, a skin tone on an emoji
+        // that takes none, letters (with marks too: a decomposed "é", "é" in an emoji form, an Indic
+        // or Hangul cluster), punctuation, an emoji with a mark, space, joiners alone, two, nothing
+        for text in [
+            "1",
+            "1\u{FE0F}",
+            "#",
+            "©",
+            "❤",
+            "☝",
+            "❤\u{FE0E}",
+            "👍\u{FE0E}",
+            "©🏽",
+            "😀🏽",
+            "a",
+            "e\u{301}",
+            "\u{E9}\u{FE0F}",
+            "कि",
+            "\u{1112}\u{1161}\u{11AB}",
+            "!",
+            "?\u{301}",
+            "😀\u{301}",
+            " ",
+            "\u{FE0F}",
+            "\u{FE0F}\u{FE0F}",
+            "ab",
+            "😀😀",
+            "😀a",
+            "",
+        ] {
             assert!(!is_reaction(text), "{text:?}");
         }
     }
