@@ -1,4 +1,4 @@
-//! What the window draws: its components (`DESIGN.md`, Components), at the Mac app's views' sizes.
+//! What the window draws: its components (`DESIGN.md`, Components).
 
 use std::collections::HashSet;
 use std::rc::Rc;

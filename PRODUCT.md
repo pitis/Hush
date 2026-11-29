@@ -7,21 +7,21 @@ product
 ## Users
 
 The owner, every day, alongside their phone. Most sessions are short: glance, reply, back to work.
-Some are long conversations. And, since Hush runs on macOS, Windows and Linux, anyone at any
-desktop computer, not only Mac users: "this way it's for everyone".
+Some are long conversations.
 
 ## Product Purpose
 
-A desktop client for Signal on macOS, Windows and Linux: read and reply fast, keep history, without
-the Electron app. One app and one look on every system. Success: it feels at home on the desktop
-it runs on, and nothing about it gets in the way of the conversation.
+A desktop client for Signal: read and reply fast, keep history, without the Electron app. It runs
+on macOS, Windows and Linux, one app and one look on each, not only on the Mac: "this way it's for
+everyone". Success: on whichever system it runs, nothing about it gets in the way of the
+conversation.
 
 ## Brand Personality
 
 Quiet, precise, native. The conversation is the loudest thing on screen; chrome recedes. Every
-alignment and type step is deliberate. Hush is a compiled app, not a web page: where the system has
-something of its own (its font, title bar, menu bar, tray, notifications, alerts), Hush uses it, and
-it draws the rest itself, the same everywhere.
+alignment and type step is deliberate. Hush is a compiled app, not a web page: it uses the system's
+own parts where GPUI reaches them (fewer on Linux; `DESIGN.md` lists them) and draws the rest
+itself, the same everywhere.
 
 References: Messages.app (a floating sidebar, little chrome of its own), Telegram for macOS
 (polished density and bubbles), Linear and Raycast (precision, restraint, keyboard first).
@@ -35,8 +35,8 @@ References: Messages.app (a floating sidebar, little chrome of its own), Telegra
 
 ## Design Principles
 
-1. The system's where it has one: its font, title bar, menu bar on macOS, tray, notifications and
-   alerts. Hush draws the rest, one way on every system.
+1. The system's where GPUI reaches it: the tray, notifications, the menu bar on macOS, and on macOS
+   and Windows the font, title bar and alerts. Hush draws the rest, one way on every system.
 2. Content over chrome: messages carry the colour and weight; controls stay quiet until needed.
 3. Structure, not decoration: layers are told apart by fill, a hairline and their corners; nothing
    is drawn only to decorate.
@@ -46,9 +46,20 @@ References: Messages.app (a floating sidebar, little chrome of its own), Telegra
 
 ## Accessibility & Inclusion
 
-Follows the system's light and dark appearance (Settings can fix one) and its reduced-motion
-setting on all three systems, where moving things stand still. Every control and message has a role
-and a spoken label for the system's screen reader (GPUI's AccessKit), and a keyboard path; dialogs
-keep Tab inside and close on Esc. Body text and the secondary grey meet WCAG AA contrast (4.5:1)
-on their surfaces; a bubble's 60% time and ticks (down to 2.7:1) and, in light mode, the accent and
-red as text (3.3 to 4:1) fall short. High-contrast settings aren't followed.
+- Follows the system's light and dark appearance (Settings can fix one) and its reduced-motion
+  setting, read at launch on macOS and Windows and followed live on Linux (through the desktop
+  portal): moving things, the typing dots and spinners, stand still.
+- Every control and message has a role and a spoken label for the system's screen reader (GPUI's
+  AccessKit).
+- The keyboard reaches the chats, the composer, the menus, gpui-component's buttons and fields, and
+  every shortcut. Many of Hush's own small controls take a click only: notice actions, reaction
+  pills and picker, poll options, swatches, stickers, the banner's ✕, a file's download.
+- Dialogs keep Tab inside and close on Esc, except the view-once viewer (no Tab trap) and the
+  history transfer (no Esc).
+- Contrast (WCAG AA, 4.5:1): body text passes everywhere, and the secondary grey on the window,
+  sidebar and field. Short of it: the time and ticks on an outgoing bubble (2.7:1), white on the
+  accent (the selected chat while the window is active, unread badges: 3.6 to 4:1; the row's second
+  line 2.9 to 3.1:1), the secondary grey on the selection grey (3.9 to 4.2:1), the accent and red as
+  text in most places (3.3 to 4.3:1), and the yellow warnings ("Not sent" in a light chat list:
+  1.3:1).
+- High-contrast settings aren't followed.

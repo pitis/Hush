@@ -106,11 +106,11 @@ components:
 
 Hush is one window and a messenger inside it: the chat list in a sidebar on the left, the open chat
 on the right, the composer at its foot. It is a Rust app on GPUI (through `gpui-kit` and its
-gpui-component), and it draws the same on macOS, Windows and Linux: the Mac app's look, macOS's
-greys and blue, the conversation the loudest thing on screen. The system keeps what is its own: the
-font, the title bar, the menu bar on macOS, the tray, notifications and confirmation alerts. The
-system rejects what `PRODUCT.md` names: a web app in a window, decoration, busy colour, a generic
-chat template.
+gpui-component), and it draws the same on macOS, Windows and Linux: macOS's look, its greys and
+blue, the conversation the loudest thing on screen. The system keeps what GPUI lets it keep: the
+tray and notifications everywhere, the menu bar on macOS, and on macOS and Windows the font, the
+title bar and confirmation alerts (Linux gets fewer: see the table). The system rejects what
+`PRODUCT.md` names: a web app in a window, decoration, busy colour, a generic chat template.
 
 **Key Characteristics:**
 - One look on every system; only the system's own parts differ (below).
@@ -121,7 +121,7 @@ chat template.
 - Light and dark are both first-class: Hush follows the system, or Settings ▸ Appearance forces one.
 - The window opens at 1000×720, centred, and can't go under 820×520. Its place and size, and the
   sidebar's width and whether it shows, are kept between launches.
-- Sizes here are logical pixels: the Mac app's points.
+- Sizes here are logical pixels.
 
 ### What differs per system
 
@@ -129,17 +129,19 @@ chat template.
 | --- | --- | --- | --- |
 | UI font | the system font (SF Pro) | the system's UI font (Segoe UI by default) | IBM Plex Sans if installed, else GPUI's fallback |
 | Monospace | Menlo | Consolas | DejaVu Sans Mono |
-| Title bar | transparent: window buttons in the sidebar's top strip | the system's | the window manager's (Hush draws none of its own) |
-| Menu bar | Hush, Edit, View, Chats, Window | none: Settings ⚙ holds Core Log… | none, as Windows |
-| Shortcuts | ⌘, ⌥ | Ctrl, Alt | Ctrl, Alt |
-| Tray | menu bar item, black for the bar to tint; a click opens its menu | notification area, accent blue; left click opens the window, right click the menu | StatusNotifierItem, as Windows |
-| Unread count | the Dock's badge | none | the launcher's (Unity LauncherEntry), once a `.desktop` file is installed |
-| Notifications | GPUI's: Mark as Read | toasts: Reply box, sound, grouped by chat | freedesktop: Reply where the server takes one (KDE), sound |
+| Title bar | transparent: window buttons in the sidebar's top strip | the system's | the window manager's (X11, KDE); none where the compositor leaves it to the app (GNOME on Wayland), as Hush draws none |
+| Menu bar | Hush, Edit, View, Chats, Window | none: Settings opens from its gear | none, as Windows |
+| Shortcuts | ⌘, ⌥ | Ctrl, Alt (⌃⌘S is Ctrl+Shift+S) | as Windows |
+| Tray | menu bar item, black for the bar to tint, the unread count beside it; a click opens its menu | notification area, accent blue; left click opens the window, right click the menu | StatusNotifierItem, as Windows |
+| Unread count | the Dock's badge and the menu bar item | the tray's only: no taskbar badge | the launcher's (Unity LauncherEntry), once a `.desktop` file is installed |
+| Notifications | GPUI's: Mark as Read only | toasts: Reply box, Mark as Read, sound, grouped by chat | freedesktop: Mark as Read, Reply where the server takes one (KDE), sound |
 | Confirmations | the system's alert | the system's task dialog | GPUI's alert, drawn in the window |
-| Text field menu | the system's | the system's | drawn by gpui-component |
+| Text field menu | drawn by the system | drawn by the system | drawn by gpui-component |
 | Closing the window | hides Hush (the Dock brings it back) | minimizes it | minimizes it |
 
-The tray icon is Lucide's two bubbles, the left one filled while something is unread. Words follow
+The tray icon is Lucide's two bubbles, the left one filled while something is unread; its tooltip
+says "Hush, 3 unread". Closing the window hides it only once the core is open: before, Hush quits.
+Words follow
 the system: "↩" or "Enter" in the send button's tooltip, "Show in menu bar" or "Show in
 system tray".
 
@@ -147,19 +149,22 @@ system tray".
 
 Restrained: macOS's system greys and blue, as fixed values on every system (Hush doesn't read the
 system's accent), with colour reserved for messages. Two sources:
-- Hush's palette (`core/desktop/src/style.rs`): everything Hush draws itself.
+- Hush's palette (`core/desktop/src/style.rs`): everything Hush draws itself, but selected text
+  (the library's selection blue).
 - gpui-component's stock Default Light and Default Dark themes: its controls (buttons, checkboxes,
   radios, the segmented control, menus, popovers, tooltips, spinners, text fields' caret and
   selection). Its primary is near-black in light and near-white in dark, so a primary button
-  (Done, Create, Link Again) is neutral, never blue.
+  (Done, Create, Link Again) is neutral; only the timeline's "New messages" pill is painted in the
+  accent.
 
 ### Primary
 - **Outgoing Blue** (#2C6BED): outgoing bubbles; a chat's colour replaces it (one colour, or a
   gradient of its first and last at its angle). Also our reaction (45%, 50% in the picker), the
   ring of a story not seen and the frame of files dragged over a chat. Never chrome.
 - **Accent** (#007AFF light / #0A84FF dark): the selected chat while the window is active (white
-  text on it), unread badges, the send button, mentions, link-style actions (the connection's Retry,
-  View Safety Number), the history transfer's progress; the picked mention at 30%.
+  text on it), unread badges, the send button, mentions, link-style actions (the connection's
+  Retry, View Safety Number), the history transfer's progress, the "New messages" pill; the picked
+  mention at 30%.
 
 ### Neutral
 - **Window** (#FFFFFF / #1B1B1D): the conversation, the toolbar and dialog cards.
@@ -189,10 +194,11 @@ dialog) is a neutral of the palette, or it is wrong.
 
 ## 3. Typography
 
-**Font:** the system's UI font (GPUI's `.SystemUIFont`) at fixed pixel sizes; no display faces.
-macOS draws it in its system font; Windows in the font it names for icon titles (Segoe UI unless
-changed); Linux in IBM Plex Sans where installed, and where not, gpui-component names the family
-GPUI falls back to. Monospace text (the monospace style, the safety number) is gpui-component's
+**Font:** GPUI's `.SystemUIFont` at fixed pixel sizes. That is the system's UI font on macOS (its
+system font) and Windows (the font it names for icon titles, Segoe UI unless changed); on Linux GPUI
+asks for IBM Plex Sans, not the desktop's font, and where that isn't installed gpui-component names
+the family GPUI falls back to. No display faces: only text stories take fonts of their own.
+Monospace text (the monospace style, the safety number) is gpui-component's
 default per system, or an installed alternate when that's missing.
 
 ### Hierarchy
@@ -228,7 +234,8 @@ separator and the radius:
 5. Confirmations: the system's alert, or GPUI's on Linux.
 
 **The Flat Layers Rule.** A layer is told apart by its fill, a hairline and its corners. Never
-blur, glass or a drop shadow of Hush's own; only gpui-component's floating menus have one.
+blur, glass or a drop shadow of Hush's own; only gpui-component's menus, popovers and tooltips
+have one.
 
 ## 5. Components
 
@@ -259,12 +266,13 @@ blur, glass or a drop shadow of Hush's own; only gpui-component's floating menus
 ### Conversation toolbar
 - 52 tall. The chat's name (bold 15) and under it one line (11, secondary): typing…, Offline,
   Connecting…, "Disappearing messages: 1 week", or the contact's @username.
-- Trailing: ⓘ, one Chat Options menu: Disappearing Messages ▸ (a direct chat's), Chat Colour and
-  Wallpaper…, Search in Chat, View Safety Number…, Group Info… (a group's), and the note written
-  about a contact, greyed.
+- Trailing: ⓘ, one Chat Options menu: Disappearing Messages ▸ (a direct chat that can be written
+  to), Chat Colour and Wallpaper…, Search in Chat, View Safety Number… (a contact's chat), Group
+  Info… (a group's), and the note written about a contact, greyed.
 - Chat Colour and Wallpaper opens under ⓘ: presets six to a row (30 swatches, the chosen ringed in
   the text colour), Use Default for each, and "For this chat, on this computer."
-- With no chat open: an empty state ("Select a chat").
+- With no chat open: an empty state ("Select a chat"; with no chats yet, "Connecting…" or
+  "Connected — no messages yet").
 
 ### Timeline and bubbles
 - Rows keep 16 from the sides. A bubble is at most 560 wide and leaves 80 free on its far side,
@@ -281,11 +289,14 @@ blur, glass or a drop shadow of Hush's own; only gpui-component's floating menus
   260-wide row. A deleted message says so in italics at 60%.
 - Day separators: centred, medium 12, secondary. A message opened from the search is outlined in
   yellow for a moment.
+- While messages came in below the view, a "New messages" pill (the accent, white text) sits at
+  the bottom right; while an older page loads, a spinner sits at the top.
 - Hover: React, Reply and More (…) as 26 round ghost buttons in the free space beside the bubble; a
   right-click anywhere on the line opens More's menu. React offers the six quick reactions and "+"
   for any emoji.
 - Reactions: a pill (field fill, a 2px window-coloured border) over the bubble's lower edge, each
-  emoji at 12 with its count, ours tinted. A click lists who reacted, ours with Remove.
+  emoji at 12 (with its count when more than one), ours tinted. A click lists who reacted, ours
+  with Remove.
 
 ### Typing bubble
 - While someone types, the timeline ends with an incoming bubble (14×12 padding, 18 corners) of
@@ -323,22 +334,23 @@ blur, glass or a drop shadow of Hush's own; only gpui-component's floating menus
 - Widths: New chat, New group and Join a group 380, Group Info 400, Back Up 420, Settings 440, a
   safety number 360; the stories window 720×520.
 - Text fields in dialogs: `field()`, 28 tall, 6 corners, the field fill and a separator border.
-- The history transfer is a card over the chats: a spinner or a 220×4 accent bar, what it's doing,
-  and Continue Without History at every stage.
+- The history transfer is its own panel over the chats (28 padding, at most 380 wide, 12 corners):
+  a spinner, a 220×4 accent bar, or on failure a warning and Retry; Continue Without History at
+  every stage.
 
 ### Settings
 - A dialog 440 wide that scrolls in a short window, laid out as a form: labels right-aligned in a
   120 column. Appearance (System, Light, Dark), Notification content, Open at login, Show in menu
   bar (Show in system tray off macOS); once linked, the profile, Transfer Message History…, Back
   Up…, Sync chat settings to your phone and Unlink This Computer… in red. Core Log… sits at its
-  foot (Windows and Linux have no menu bar to hold it), Done at the right.
+  foot on every system (Windows and Linux have no menu bar to hold it), Done at the right.
 - Its gear is by the search field; on the link, unlinked and failed screens, in the top right.
 
 ### Stories
 - A window over the chats: on the left (220 wide) the chats with stories, a 30 avatar ringed in
-  Outgoing Blue while one isn't seen; on the right the story in a 9:16 card with 14 corners, under
-  its author, time, ‹ ›, and ✕. A text story sits on its colour or gradient; a video plays in the
-  system's player.
+  Outgoing Blue while one isn't seen; on the right, under its author, time, ‹ › and ✕, the
+  story: a text or video story in a 9:16 card with 14 corners, a photo fitted to the space. A text
+  story sits on its colour or gradient; a video plays in the system's player.
 
 ### Empty and first screens
 - An empty state: a 44 secondary icon, a bold 17 title, a secondary line at most 360 wide ("Select a
@@ -352,8 +364,8 @@ blur, glass or a drop shadow of Hush's own; only gpui-component's floating menus
 ## 6. Do's and Don'ts
 
 ### Do:
-- **Do** let the system draw what it owns: the font, the title bar and window buttons, the menu bar
-  on macOS, the tray, notifications and alerts.
+- **Do** let the system draw what GPUI lets it: the tray and notifications, the menu bar on macOS,
+  and where the system has them, the font, the title bar and window buttons and alerts.
 - **Do** draw with the palette (`style::palette`) and the shared pieces in `app/view.rs` (`modal`,
   `card`, `field`, `section`, `avatar`, `icon`, `label`, `empty_state`); use gpui-component's
   controls for buttons, checkboxes, menus and popovers.
