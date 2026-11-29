@@ -53,8 +53,12 @@ libc = "0.2"
 # the Dock's unread badge (GPUI has none); already GPUI's
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSResponder"] }
-# and the locale's short time, for its 12/24-hour clock; the Mac app's settings, in its user defaults
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSFormatter", "NSDateFormatter", "NSUserDefaults", "NSDictionary", "NSValue"] }
+# and the locale's short time, for its 12/24-hour clock; the Mac app's settings, in its user defaults;
+# the notification center's lists, sets, errors and bundle check
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSFormatter", "NSDateFormatter", "NSUserDefaults", "NSDictionary", "NSValue", "NSArray", "NSBundle", "NSError", "NSSet"] }
+# notifications with Reply typed in, the system's sound and a thread per chat (GPUI's have buttons
+# only and set neither); already GPUI's
+objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNNotification", "UNNotificationAction", "UNNotificationCategory", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSound", "UNUserNotificationCenter"] }
 # the network monitor's handler (Network.framework takes a block); already GPUI's
 block2 = "0.6"
 

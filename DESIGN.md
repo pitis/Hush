@@ -134,7 +134,7 @@ title bar and confirmation alerts (Linux gets fewer: see the table). The system 
 | Shortcuts | ⌘, ⌥ | Ctrl, Alt (⌃⌘S is Ctrl+Shift+S) | as Windows |
 | Tray | menu bar item, black for the bar to tint, the unread count beside it; a click opens its menu | notification area, accent blue; left click opens the window, right click the menu | StatusNotifierItem, as Windows |
 | Unread count | the Dock's badge and the menu bar item | the tray's only: no taskbar badge | the launcher's (Unity LauncherEntry), once a `.desktop` file is installed |
-| Notifications | GPUI's, from Hush.app only (`make bundle`): Mark as Read only | toasts: Reply box, Mark as Read, sound, grouped by chat | freedesktop: Mark as Read, Reply where the server takes one (KDE), sound |
+| Notifications | Notification Center, from Hush.app only (`make bundle`): Reply box, Mark as Read, sound, grouped by chat (its thread) | toasts: Reply box, Mark as Read, sound, grouped by chat | freedesktop: Mark as Read, Reply where the server takes one (KDE), sound |
 | Confirmations | the system's alert | the system's task dialog | GPUI's alert, drawn in the window |
 | Text field menu | drawn by the system | drawn by the system | drawn by gpui-component |
 | Closing the window | hides Hush (the Dock brings it back) | minimizes it | minimizes it |
