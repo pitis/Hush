@@ -17,7 +17,9 @@ Windows in the same folder: Open at login starts that path); the data and the li
   choose Open Anyway in System Settings > Privacy & Security (on macOS 12, System Preferences >
   Security & Privacy), or run `xattr -dr com.apple.quarantine /Applications/Hush.app` before
   opening it. After an update macOS may ask to let Hush use its key in the keychain: enter your
-  login password and choose Always Allow.
+  login password and choose Always Allow. Its log (a panic in Hush too) is in the system's log:
+  `log show --predicate 'subsystem == "dev.pitis.hush"' --last 1h` in Terminal, or live in
+  Console.app (Start streaming, then search for subsystem `dev.pitis.hush`).
 - **Windows** (x64, Windows 10 or 11): `Hush-<version>-windows-x64.zip`. Unzip it and run
   `hush.exe`. It isn't signed, so Windows may warn that it doesn't know the app: More info > Run
   anyway. Its data is in `%LOCALAPPDATA%\Hush`, and its log there in `hush.log` (with `hush.log.1`,
@@ -35,6 +37,9 @@ Windows in the same folder: Open at login starts that path); the data and the li
   # the launcher finds it without ~/.local/bin on the session's PATH
   sed -i "s|^Exec=hush|Exec=$HOME/.local/bin/hush|" ~/.local/share/applications/dev.pitis.hush.desktop
   ```
+
+  Its log (a panic in Hush too) goes to stderr: run `~/.local/bin/hush` in a terminal to see it;
+  started from the launcher, it is usually in the user journal (`journalctl --user -b`).
 
 ## Development
 
@@ -80,6 +85,9 @@ WebRTC uses the static C runtime). The release workflow (`.github/workflows/rele
 both that way. On Windows Hush opens no console: its log goes to `hush.log` in its data folder (also
 with `HUSH_DATA_DIR`), 1 MB at most before it becomes `hush.log.1`, and to stderr only for what
 starts it with one, as PowerShell does with `Start-Process hush.exe -RedirectStandardError err.log`.
+On every system a panic is logged as one scrubbed line (its place and message); only a debug build
+(`make run`, `cargo run`) also prints Rust's own report to stderr, with a backtrace under
+`RUST_BACKTRACE=1`.
 
 Releases: `make publish` (macOS, the owner's Mac) builds origin/main's Hush.app and makes the next
 GitHub release with it; the release workflow then adds the Windows and Linux builds.
