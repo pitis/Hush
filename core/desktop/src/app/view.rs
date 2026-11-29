@@ -1321,7 +1321,7 @@ pub(super) fn label(id: impl Into<ElementId>, role: Role, text: impl Into<Shared
 }
 
 impl Render for Hush {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.files.new_frame();
         let p = style::palette(cx);
         let screen = match &self.screen {
@@ -1379,7 +1379,9 @@ impl Render for Hush {
             // on no area, so clicks leave the focus where it is; the history transfer's screen
             // holds it while it shows
             .when(history.is_none(), |root| root.child(div().track_focus(&self.focus)));
-        self.menu_actions(root, cx)
+        let title_bar = self.render_title_bar(p, window, cx);
+        let root = self
+            .menu_actions(root, cx)
             .child(screen)
             .children(gear)
             .children(history)
@@ -1391,7 +1393,9 @@ impl Render for Hush {
             .children(self.render_settings(p, cx))
             // Back Up opens from Settings: over it
             .children(self.render_backup(p, cx))
-            .children(self.render_sheets(p, cx))
+            .children(self.render_sheets(p, cx));
+        // the title bar stays above the dialogs, as the system's does
+        v_flex().size_full().children(title_bar).child(root.flex_1().min_h_0())
     }
 }
 

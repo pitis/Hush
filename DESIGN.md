@@ -129,7 +129,7 @@ title bar and confirmation alerts (Linux gets fewer: see the table). The system 
 | --- | --- | --- | --- |
 | UI font | the system font (SF Pro) | the system's UI font (Segoe UI by default) | IBM Plex Sans if installed, else GPUI's fallback |
 | Monospace | Menlo | Consolas | DejaVu Sans Mono |
-| Title bar | transparent: window buttons in the sidebar's top strip | the system's | the window manager's (X11, KDE); none where the compositor leaves it to the app (GNOME on Wayland), as Hush draws none |
+| Title bar | transparent: window buttons in the sidebar's top strip | the system's | the window manager's (X11, KDE); Hush's where the compositor leaves it to the app (GNOME on Wayland) |
 | Menu bar | Hush, Edit, View, Chats, Window | none: Settings opens from its gear | none, as Windows |
 | Shortcuts | ⌘, ⌥ | Ctrl, Alt (⌃⌘S is Ctrl+Shift+S) | as Windows |
 | Tray | menu bar item, black for the bar to tint, the unread count beside it; a click opens its menu | notification area, accent blue; left click opens the window, right click the menu | StatusNotifierItem, as Windows |
@@ -246,6 +246,13 @@ have one.
   and drag the window, as the toolbar's title does. With the sidebar hidden, the toolbar leaves room
   for the window buttons and starts with the panel button. Windows and Linux: the panel button
   starts the chat's toolbar.
+- GNOME on Wayland, which leaves the title bar to the app: Hush's, 36 tall across the window's top
+  in the window colour, above everything (dialogs too). "Hush" centred (semibold 13, secondary),
+  and at its right edge 24 ghost buttons with 14 icons: Minimize, Maximize (Restore while
+  maximized) and Close, the first two where the compositor offers them; none is in the Tab order.
+  A drag moves the window, a double click maximizes it, a right click opens the system's window
+  menu, and Close closes as the system's does. The frame around the window (its shadow, border and
+  resize edges) is gpui-component's, square-cornered.
 - Under it: the search field (30 tall, 8 corners, fill; a 14 search icon, 13 text, ✕ empties it)
   and ghost icon buttons (15 icons): New Chat (a menu: New Chat by Username…, New Group…, Join
   Group by Link…), Stories (while there are any: a dashed circle, with a dot while some are new)
@@ -378,7 +385,8 @@ have one.
   ⌘B, ⌘I, ⇧⌘X, ⌘E, ⇧⌘B in the composer.
 
 ### Don't:
-- **Don't** look like a web app in a window: no custom title bar or window buttons, no web spacing.
+- **Don't** look like a web app in a window: no custom title bar or window buttons where the system
+  draws them (only GNOME on Wayland leaves them to Hush), no web spacing.
 - **Don't** add blur, glass or shadows of Hush's own.
 - **Don't** go busy or colourful: no accent on inactive states, no competing badges, no colour on
   chrome.

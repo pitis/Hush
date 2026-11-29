@@ -244,6 +244,8 @@ pub enum Demo {
     SidebarHidden,
     /// The chat with the sidebar dragged to its widest.
     SidebarWidest,
+    /// The chat under the title bar Hush draws on GNOME (Wayland).
+    TitleBar,
 }
 
 /// `hush --snapshot <folder>`: renders made-up screens, light and dark, to PNGs there and quits,
@@ -299,6 +301,7 @@ fn snapshot(dir: std::path::PathBuf) {
                 ("about", Demo::About),
                 ("sidebar-hidden", Demo::SidebarHidden),
                 ("sidebar-widest", Demo::SidebarWidest),
+                ("title-bar", Demo::TitleBar),
             ];
             cx.spawn(async move |cx| {
                 for (mode, theme) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
