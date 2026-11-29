@@ -1,0 +1,111 @@
+# Builds Hush for Windows and Linux and attaches them to a release: the one `make publish` makes
+# (with the macOS app), or any release's tag again: gh workflow run release.yml -f tag=v0.1
+name: Release builds
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The release's tag, like v0.1
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  TAG: ${{ inputs.tag || github.event.release.tag_name }}
+  CARGO_INCREMENTAL: 0
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+      - name: Rust (core/rust-toolchain.toml) and protoc
+        run: |
+          (cd core && rustup toolchain install)
+          choco install protoc --no-progress -y
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
+          # a run for a tag restores main's caches, never another tag's: only a run from main
+          # (workflow_dispatch) saves one a later release can use
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Build
+        working-directory: core
+        env:
+          # RingRTC's prebuilt WebRTC is built with the static C runtime (libcmt)
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: |
+          # the SQLite build script asks for OpenSSL's folders on Windows, though SQLCipher uses
+          # Rust crypto here (CLAUDE.md): empty ones do
+          export OPENSSL_DIR="$RUNNER_TEMP/no-openssl"
+          mkdir -p "$OPENSSL_DIR/lib" "$OPENSSL_DIR/include"
+          HUSH_VERSION=${TAG#v} cargo build --release --locked -p hush-desktop
+      - name: It starts
+        shell: pwsh
+        run: |
+          # its own data folder and key file; still running after 20 s, with its key made
+          $env:HUSH_DATA_DIR = "$env:RUNNER_TEMP\hush-data"
+          $p = Start-Process core\target\release\hush.exe -PassThru -RedirectStandardError "$env:RUNNER_TEMP\hush.log"
+          Start-Sleep 20
+          $up = -not $p.HasExited
+          if ($up) { Stop-Process $p }
+          Get-Content "$env:RUNNER_TEMP\hush.log"
+          if (-not $up) { throw "hush.exe quit within 20 s (exit $($p.ExitCode))" }
+          if (-not (Test-Path "$env:HUSH_DATA_DIR\dev-key")) { throw "hush.exe made no key in its data folder" }
+      - name: Upload
+        run: |
+          zip="$PWD/Hush-${TAG#v}-windows-x64.zip"
+          (cd core/target/release && 7z a -tzip "$zip" hush.exe)
+          gh release upload "$TAG" "$zip" --clobber --repo "$GITHUB_REPOSITORY"
+
+  linux:
+    # its glibc (2.39) is the oldest the build runs on: Ubuntu 24.04, Debian 13, Fedora 40 and later
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+      - name: Rust (core/rust-toolchain.toml) and system packages
+        run: |
+          (cd core && rustup toolchain install)
+          sudo apt-get update -q
+          # the build's (README; libpulse for calls' audio), then the icon's, the desktop file
+          # check's and the start check's (a display, software Vulkan)
+          sudo apt-get install -yq --no-install-recommends protobuf-compiler clang cmake pkg-config \
+            libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libfontconfig-dev libfreetype-dev \
+            libvulkan-dev libasound2-dev libpulse-dev \
+            librsvg2-bin desktop-file-utils xvfb xauth mesa-vulkan-drivers
+          desktop-file-validate core/desktop/dev.pitis.hush.desktop
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Build
+        working-directory: core
+        run: HUSH_VERSION=${TAG#v} cargo build --release --locked -p hush-desktop
+      - name: It starts
+        run: |
+          # its own data folder and key file; still running after 20 s (timeout's 124), quits on
+          # SIGTERM, with its key made
+          export HUSH_DATA_DIR=$RUNNER_TEMP/hush-data
+          status=0
+          xvfb-run -a timeout -k 5 20 core/target/release/hush || status=$?
+          [ "$status" = 124 ] || { echo "✗ hush quit within 20 s, or not on SIGTERM (exit $status)"; exit 1; }
+          [ -f "$HUSH_DATA_DIR/dev-key" ] || { echo "✗ hush made no key in its data folder"; exit 1; }
+      - name: Upload
+        run: |
+          mkdir hush
+          cp core/target/release/hush core/desktop/dev.pitis.hush.desktop hush/
+          rsvg-convert -w 512 -h 512 core/desktop/AppIcon.icon/Assets/girl.svg -o hush/dev.pitis.hush.png
+          tar -czf "Hush-${TAG#v}-linux-x64.tar.gz" hush
+          gh release upload "$TAG" "Hush-${TAG#v}-linux-x64.tar.gz" --clobber --repo "$GITHUB_REPOSITORY"

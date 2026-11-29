@@ -15,7 +15,8 @@ LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchSe
 [ "$(uname)" = Darwin ] || { echo "✗ Hush.app is built on macOS only" >&2; exit 1; }
 
 (cd "$ROOT/core" && cargo build --release -p hush-desktop)
-version=$(cd "$ROOT/core" && cargo pkgid -p hush-desktop)
+# the release's (`make publish` sets it; the app's About shows it too), else Cargo's
+version=${HUSH_VERSION:-$(cd "$ROOT/core" && cargo pkgid -p hush-desktop)}
 version=${version##*[#@]}
 
 rm -rf "$APP"
