@@ -113,11 +113,26 @@ impl Hush {
                 }))
                 .child(
                     h_flex()
-                        // the Mac app's Window ▸ Core Log: Windows and Linux have no menu bar
+                        .gap(px(8.))
+                        // the Mac app's Hush ▸ About Hush and Window ▸ Core Log: Windows and Linux
+                        // have no menu bar
                         .child(
-                            Button::new("core-log").ghost().small().label("Core Log…").on_click(
-                                cx.listener(|this, _, window, cx| this.show_sheet(Sheet::CoreLog, window, cx)),
-                            ),
+                            Button::new("about-hush")
+                                .debug_selector(|| "about-hush".into())
+                                .ghost()
+                                .small()
+                                .label("About Hush")
+                                .on_click(cx.listener(|this, _, window, cx| this.show_sheet(Sheet::About, window, cx))),
+                        )
+                        .child(
+                            Button::new("core-log")
+                                .debug_selector(|| "core-log".into())
+                                .ghost()
+                                .small()
+                                .label("Core Log…")
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.show_sheet(Sheet::CoreLog, window, cx)),
+                                ),
                         )
                         .child(div().flex_1())
                         .child(
