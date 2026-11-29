@@ -1723,10 +1723,7 @@ impl Client {
         self.own_aci().ok_or(CoreError::NotLinked)?;
         let (done, answer) = tokio::sync::oneshot::channel();
         self.send(Command::SafetyNumber { aci, done })?;
-        answer
-            .await
-            .map_err(|_| CoreError::Closed)?
-            .map_err(|message| CoreError::Storage { message })
+        answer.await.map_err(|_| CoreError::Closed)?
     }
 
     /// Changes a group, as its access control allows us; its members are told. Answers once the
@@ -3708,6 +3705,17 @@ mod tests {
             assert!(invalid(
                 client.set_profile(" ".into(), "Lovelace".into(), "".into()).await
             ));
+        });
+    }
+
+    #[test]
+    fn a_safety_number_that_cant_be_read_keeps_the_cores_reason() {
+        let (_dir, _sink, client, rt) = as_me("client-safety-number");
+        rt.block_on(async {
+            assert!(invalid(client.safety_number("nope".into()).await));
+            // the core has no link behind the client: not linked, not a storage failure
+            let read = client.safety_number(ALICE.into()).await;
+            assert!(matches!(read, Err(CoreError::NotLinked)), "{read:?}");
         });
     }
 

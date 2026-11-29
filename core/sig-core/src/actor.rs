@@ -133,7 +133,7 @@ pub enum Command {
     /// Our safety number with a contact (their ACI): None before any session with them.
     SafetyNumber {
         aci: presage::libsignal_service::prelude::Uuid,
-        done: oneshot::Sender<Result<Option<crate::safety::SafetyNumber>, String>>,
+        done: oneshot::Sender<Result<Option<crate::safety::SafetyNumber>, CoreError>>,
     },
     /// Changes a group (its members are told), then stores it in its chat.
     ChangeGroup {
@@ -801,7 +801,7 @@ async fn run(
             Command::SafetyNumber { aci, done } => {
                 let number = match &manager {
                     Some(m) => crate::safety::ours_with(m.store(), m.registration_data().service_ids.aci, aci).await,
-                    None => Err("not linked yet".into()),
+                    None => Err(CoreError::NotLinked),
                 };
                 let _ = done.send(number);
             }
