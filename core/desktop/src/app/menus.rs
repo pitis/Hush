@@ -7,6 +7,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::core_log::OpenCoreLog;
+use super::layout::ToggleSidebar;
 use super::running;
 use super::view::{card, label, modal};
 use super::Hush;
@@ -40,9 +41,12 @@ impl Sheets {
 
 impl Hush {
     /// The menus' actions on Hush's root, under which the keys always are (`Hush::focus`): the
-    /// Window menu's and these sheets' always, the Chats menu's while they can act.
+    /// Window menu's and these sheets' always, the View and Chats menus' while they can act.
     pub(super) fn menu_actions(&self, root: Div, cx: &mut Context<Self>) -> Div {
         self.chats_actions(root, cx)
+            .when(self.can_search(), |root| {
+                root.on_action(cx.listener(|app, _: &ToggleSidebar, _, cx| app.toggle_sidebar(cx)))
+            })
             .on_action(|_: &Minimize, window, _| window.minimize_window())
             .on_action(|_: &Zoom, window, _| window.zoom_window())
             .on_action({

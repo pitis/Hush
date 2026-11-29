@@ -78,9 +78,10 @@ impl Hush {
             && !self.sheets.showing()
     }
 
-    /// The sidebar's search field gets the keys.
+    /// The sidebar's search field gets the keys, the sidebar shown first if hidden.
     pub(super) fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.can_search() {
+            self.show_sidebar(cx);
             self.search.update(cx, |s, cx| s.focus(window, cx));
         }
     }
