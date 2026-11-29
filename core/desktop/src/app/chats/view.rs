@@ -9,7 +9,7 @@ use gpui_kit::*;
 use sig_core::projection::Conversation;
 
 use super::{answers, mute_until, prompt, Item, MUTES};
-use crate::app::view::{icon, label};
+use crate::app::view::{icon, label, pressable, Pressable};
 use crate::app::Hush;
 use crate::style::Palette;
 use crate::text;
@@ -95,7 +95,7 @@ impl Hush {
     }
 
     /// The way into the archive, under the inbox (`SidebarView.archiveRow`).
-    pub(in crate::app) fn render_archive_row(&self, p: Palette, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+    pub(in crate::app) fn render_archive_row(&self, p: Palette, cx: &mut Context<Self>) -> Option<Pressable> {
         let count = self.chats.iter().filter(|c| c.archived).count();
         if count == 0 || self.chat_actions.archive || !self.query.is_empty() || self.find.scope.is_some() {
             return None;
@@ -108,8 +108,7 @@ impl Hush {
             .child(div().flex_1().child("Archived Chats"))
             .child(div().text_color(p.secondary).child(count.to_string()));
         Some(
-            div()
-                .id("archived-chats")
+            pressable(div().id("archived-chats"))
                 .role(Role::Button)
                 .aria_label(format!("Archived Chats, {count}"))
                 .px(px(10.))

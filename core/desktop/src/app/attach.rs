@@ -17,7 +17,7 @@ use image::ImageDecoder as _;
 use sig_core::projection::db::MAX_ATTACHMENT;
 use sig_core::projection::OutgoingFile;
 
-use super::view::{answer_first, icon};
+use super::view::{answer_first, icon, pressable};
 use super::{files, Hush, Screen};
 use crate::style::Palette;
 
@@ -369,8 +369,7 @@ impl Hush {
                 .child(shown)
                 .child(div().max_w(px(140.)).text_size(px(12.)).truncate().child(name.clone()))
                 .child(
-                    div()
-                        .id(SharedString::from(format!("remove:{path}")))
+                    pressable(div().id(SharedString::from(format!("remove:{path}"))))
                         .role(Role::Button)
                         .aria_label(format!("Remove {name}"))
                         .cursor_pointer()

@@ -303,8 +303,23 @@ mod window_tests {
     use gpui_kit::{gpui, AppContext as _, Entity, TestAppContext, WindowOptions};
 
     use super::super::attach::window_tests::with_core;
+    use super::super::view::window_tests::{open, press, tab_to};
     use super::super::Hush;
     use crate::Demo;
+
+    #[gpui::test]
+    fn a_polls_option_is_voted_for_from_the_keyboard(cx: &mut TestAppContext) {
+        let (mut cx, hush) = open(Demo::Polls, cx);
+        let data = std::env::temp_dir().join(format!("hush-desktop-polls-keys-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        with_core(&hush, &data, &mut cx);
+        cx.executor().allow_parking();
+        // the first an open poll has (an ended poll's options take no vote)
+        tab_to(&mut cx, "poll-option-0");
+        press(&mut cx, "enter");
+        assert!(said(&hush, &mut cx).starts_with("Couldn't vote: "));
+        let _ = std::fs::remove_dir_all(&data);
+    }
 
     fn said(hush: &Entity<Hush>, cx: &mut TestAppContext) -> String {
         for _ in 0..200 {

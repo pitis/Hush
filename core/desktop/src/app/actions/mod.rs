@@ -1066,12 +1066,35 @@ mod tests {
 /// The actions in a real (headless) window: `cargo test -p hush-desktop --features snapshot`.
 #[cfg(all(test, feature = "snapshot"))]
 mod window_tests {
-    use gpui_kit::{gpui, AppContext as _, Context, EntityInputHandler as _, TestAppContext, Window, WindowOptions};
+    use gpui_kit::{
+        gpui, AppContext as _, Context, EntityInputHandler as _, TestAppContext, VisualTestContext, Window,
+        WindowOptions,
+    };
 
     use super::super::attach::window_tests::with_core;
     use super::super::compose::Typed;
+    use super::super::view::window_tests::{open, press, tab_to};
     use super::super::Hush;
     use crate::Demo;
+
+    #[gpui::test]
+    fn a_reaction_pill_opens_who_reacted_from_the_keyboard(cx: &mut TestAppContext) {
+        let (mut cx, _) = open(Demo::Chat, cx);
+        assert_eq!(cx.debug_bounds("reactors"), None);
+        tab_to(&mut cx, "pill");
+        press(&mut cx, "enter");
+        assert!(cx.debug_bounds("reactors").is_some(), "who reacted shows");
+    }
+
+    #[gpui::test]
+    fn the_pickers_reaction_is_pressed_from_the_keyboard(cx: &mut TestAppContext) {
+        let (mut cx, hush) = open(Demo::Reply, cx);
+        let picking = |cx: &VisualTestContext| hush.read_with(cx, |app, _| app.actions.picking.is_some());
+        assert!(picking(&cx));
+        tab_to(&mut cx, "reaction-0");
+        press(&mut cx, "space");
+        assert!(!picking(&cx), "reacted: the picker closes");
+    }
 
     #[gpui::test]
     fn an_emoji_given_after_plus_reacts_as_a_quick_one_and_anything_else_goes(cx: &mut TestAppContext) {

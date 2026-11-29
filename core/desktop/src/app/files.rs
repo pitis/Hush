@@ -1991,8 +1991,29 @@ mod window_tests {
         WindowOptions,
     };
 
+    use super::super::attach::window_tests::with_core;
+    use super::super::view::window_tests::{press, said, tab_to};
     use super::super::Hush;
     use crate::Demo;
+
+    #[gpui::test]
+    fn a_files_download_is_pressed_from_the_keyboard(cx: &mut TestAppContext) {
+        let (mut cx, hush) = super::super::view::window_tests::open(Demo::Files, cx);
+        let data = std::env::temp_dir().join(format!("hush-desktop-download-keys-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        // not linked: a download fails at once
+        with_core(&hush, &data, &mut cx);
+        // the photo still to download, then the file that failed to
+        for file in ["file-3", "file-5"] {
+            tab_to(&mut cx, file);
+            press(&mut cx, "enter");
+            assert!(
+                said(&hush, &mut cx).starts_with("Couldn't download the file: "),
+                "{file}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&data);
+    }
 
     fn open(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Hush>) {
         let opened = cx.update(|cx| {

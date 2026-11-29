@@ -12,7 +12,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use sig_core::projection::{Conversation, MessageKey, SearchHit, HIGHLIGHT_END, HIGHLIGHT_START};
 
-use super::view::{avatar, icon, label, section};
+use super::view::{avatar, icon, label, pressable, section};
 use super::{describe, Hush, Screen, PAGE};
 use crate::style::Palette;
 use crate::text;
@@ -351,8 +351,7 @@ impl Hush {
                         .truncate(),
                 )
                 .child(
-                    div()
-                        .id("all-chats")
+                    pressable(div().id("all-chats"))
                         .role(Role::Button)
                         .aria_label("All Chats")
                         .flex_none()

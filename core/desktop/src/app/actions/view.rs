@@ -18,7 +18,7 @@ use gpui_kit::*;
 use sig_core::projection::Message;
 
 use super::{Item, RowActions, QUICK_REACTIONS};
-use crate::app::view::icon;
+use crate::app::view::{icon, pressable};
 use crate::app::{previews, Hush};
 use crate::style::Palette;
 use crate::text::{BOLD, ITALIC, LINK, MENTION, MONOSPACE, SPOILER, STRIKETHROUGH};
@@ -73,8 +73,7 @@ impl Hush {
                         ),
                 )
                 .child(
-                    div()
-                        .id("composer-bar-close")
+                    pressable(div().id("composer-bar-close"))
                         .role(Role::Button)
                         .aria_label(close)
                         .cursor_pointer()
@@ -259,8 +258,7 @@ pub(in crate::app) fn beside(bubble: Div, row: &Rc<RowActions>, outgoing: bool, 
 /// emoji, into the field beside it.
 fn picker(row: &Rc<RowActions>, act: &ActionCx, popover: Entity<PopoverState>, p: Palette) -> Div {
     let app = act.app.clone();
-    let more = div()
-        .id("more-reactions")
+    let more = pressable(div().id("more-reactions"))
         .role(Role::Button)
         .aria_label("More reactions")
         .p(px(4.))
@@ -282,8 +280,7 @@ fn picker(row: &Rc<RowActions>, act: &ActionCx, popover: Entity<PopoverState>, p
             let ours = row.mine.as_deref() == Some(emoji);
             let react = on(act, row, move |app, m, _, cx| app.react(m, emoji, cx));
             let popover = popover.clone();
-            div()
-                .id(("reaction", i))
+            pressable(div().id(("reaction", i)))
                 .role(Role::Button)
                 .aria_label(if ours {
                     format!("{emoji}, yours: remove")
@@ -342,8 +339,9 @@ pub(in crate::app) fn message_text(
     behind: Hsla,
 ) -> AnyElement {
     if runs.iter().any(|(_, s)| s & SPOILER != 0) {
-        return div()
-            .id("text")
+        return pressable(div().id("text"))
+            .role(Role::Button)
+            .aria_label("Reveal spoiler")
             .cursor_pointer()
             .tooltip(|window, cx| Tooltip::new("Click to reveal").build(window, cx))
             .on_click(on(act, row, |app, m, _, cx| app.reveal(m, cx)))
@@ -449,8 +447,7 @@ fn fonts(runs: &[(Range<usize>, u8)], mono: &SharedString) -> Vec<(Range<usize>,
 
 /// A failed send's tick: Retry.
 pub(in crate::app) fn retry(row: &Rc<RowActions>, act: &ActionCx, p: Palette) -> AnyElement {
-    h_flex()
-        .id("retry")
+    pressable(h_flex().id("retry"))
         .role(Role::Button)
         .aria_label("Not sent. Retry")
         .gap(px(3.))
@@ -463,9 +460,9 @@ pub(in crate::app) fn retry(row: &Rc<RowActions>, act: &ActionCx, p: Palette) ->
 }
 
 /// Our own look as a popover's trigger.
-pub(in crate::app) struct Trigger(pub(in crate::app) Stateful<Div>);
+pub(in crate::app) struct Trigger<E>(pub(in crate::app) E);
 
-impl SelectableTrigger for Trigger {
+impl<E: IntoElement> SelectableTrigger for Trigger<E> {
     fn selected(self, _: bool) -> Self {
         self
     }
@@ -475,11 +472,11 @@ impl SelectableTrigger for Trigger {
     }
 }
 
-impl IntoElement for Trigger {
-    type Element = Stateful<Div>;
+impl<E: IntoElement> IntoElement for Trigger<E> {
+    type Element = E::Element;
 
     fn into_element(self) -> Self::Element {
-        self.0
+        self.0.into_element()
     }
 }
 
@@ -501,8 +498,8 @@ pub(in crate::app) fn pill(row: &Rc<RowActions>, outgoing: bool, act: &ActionCx,
             })
             .child(shown)
     });
-    let trigger = h_flex()
-        .id("pill")
+    // Return or Space opens it: the popover's own keys
+    let trigger = pressable(h_flex().id("pill"))
         .role(Role::Button)
         .aria_label(spoken.join(", "))
         .gap(px(4.))
@@ -531,6 +528,8 @@ pub(in crate::app) fn pill(row: &Rc<RowActions>, outgoing: bool, act: &ActionCx,
 /// Who reacted with what; ours can be taken back.
 fn reactors(row: &Rc<RowActions>, act: &ActionCx, popover: Entity<PopoverState>) -> Div {
     v_flex()
+        // where a window test finds it (recorded only in debug builds with `snapshot`)
+        .debug_selector(|| "reactors".into())
         .min_w(px(200.))
         .gap(px(6.))
         .children(row.reactors.iter().enumerate().map(|(i, (emoji, name, ours))| {

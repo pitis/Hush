@@ -2,12 +2,12 @@
 //! and the look over the window (the Mac app's Quick Look).
 
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::h_flex;
+use gpui_kit::component::{h_flex, FocusTrapElement};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::{label, Look, State};
-use crate::app::view::{card, icon, modal};
+use crate::app::view::{card, icon, modal, pressable};
 use crate::app::{Hush, Screen};
 use crate::style::Palette;
 
@@ -36,7 +36,7 @@ pub fn bubble(state: &Option<State>, this: &WeakEntity<Hush>, color: Hsla) -> Op
     };
     let this = this.clone();
     Some(match state.clone() {
-        State::Open(file) => button("view-once")
+        State::Open(file) => pressable(button("view-once"))
             .cursor_pointer()
             .on_click(move |_, window, cx| {
                 let _ = this.update(cx, |app, cx| app.view_once(&file, window, cx));
@@ -44,7 +44,7 @@ pub fn bubble(state: &Option<State>, this: &WeakEntity<Hush>, color: Hsla) -> Op
             .into_any_element(),
         // one look: a second click would read it again
         State::Viewing(_) => button("view-once").opacity(0.5).into_any_element(),
-        State::Download(file) => button("view-once")
+        State::Download(file) => pressable(button("view-once"))
             .cursor_pointer()
             .on_click(move |_, _, cx| {
                 let _ = this.update(cx, |app, cx| app.download(&file, cx));
@@ -57,7 +57,7 @@ pub fn bubble(state: &Option<State>, this: &WeakEntity<Hush>, color: Hsla) -> Op
 impl Hush {
     /// The look over the window: the photo as large as it fits, or the video's player said; Close
     /// or Esc ends it.
-    pub(in crate::app) fn render_view_once(&self, p: Palette, cx: &mut Context<Self>) -> Option<Div> {
+    pub(in crate::app) fn render_view_once(&self, p: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         let viewer = self
             .view_once
             .viewer
@@ -69,19 +69,19 @@ impl Hush {
                 this.close_view_once(window, cx);
             }
         });
+        // Tab stays in the look, Close included
         Some(match &viewer.look {
             Look::Photo(photo) => div()
+                .id("view-once-photo")
+                .role(Role::Dialog)
+                .aria_label("View-once photo")
+                .on_key_down(escape)
                 .absolute()
                 .inset_0()
                 .occlude()
                 .bg(black().opacity(0.92))
                 .child(
                     div()
-                        .id("view-once-photo")
-                        .role(Role::Dialog)
-                        .aria_label("View-once photo")
-                        .track_focus(&viewer.focus)
-                        .on_key_down(escape)
                         .size_full()
                         .p(px(48.))
                         .flex()
@@ -97,13 +97,14 @@ impl Hush {
                             .accessibility_label("Close")
                             .on_click(close),
                     ),
-                ),
+                )
+                .focus_trap("view-once", &viewer.focus)
+                .into_any_element(),
             Look::Video(_) => modal(
                 card(p)
                     .id("view-once-video")
                     .role(Role::Dialog)
                     .aria_label("View-once video")
-                    .track_focus(&viewer.focus)
                     .on_key_down(escape)
                     .w(px(360.))
                     .items_center()
@@ -126,8 +127,10 @@ impl Hush {
                             .primary()
                             .label("Close")
                             .on_click(close),
-                    ),
-            ),
+                    )
+                    .focus_trap("view-once", &viewer.focus),
+            )
+            .into_any_element(),
         })
     }
 }

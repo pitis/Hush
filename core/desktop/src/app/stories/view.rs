@@ -13,7 +13,7 @@ use super::{step, unseen_count, Group, Quote};
 use crate::app::actions::view::quote_box;
 use crate::app::files::{self, Look};
 use crate::app::previews::https;
-use crate::app::view::{avatar, icon, label, modal};
+use crate::app::view::{avatar, icon, label, modal, pressable};
 use crate::app::Hush;
 use crate::style::Palette;
 use crate::text;
@@ -286,8 +286,7 @@ impl Hush {
         // https only, as the Mac app opens
         let link = t.link.as_deref().and_then(https).map(|url| {
             let host = url.host_str().unwrap_or_default().to_owned();
-            div()
-                .id("story-link")
+            pressable(div().id("story-link"))
                 .role(Role::Link)
                 .aria_label(host.clone())
                 .cursor_pointer()
@@ -301,7 +300,7 @@ impl Hush {
                 .child(host)
                 .on_click(cx.listener(move |this, _, _, cx| this.open_link(url.as_str(), cx)))
         });
-        card().bg(background(t)).child(
+        card().overflow_hidden().bg(background(t)).child(
             v_flex()
                 .size_full()
                 .items_center()
@@ -341,8 +340,8 @@ impl Hush {
     /// once gpui-kit can.
     fn render_story_video(&self, a: &Attachment, chat: &str, cx: &mut Context<Self>) -> AnyElement {
         let (file, chat) = (a.clone(), chat.to_owned());
-        card()
-            .id("story-video")
+        // unclipped, as nothing in it spills: its focus ring shows round it
+        pressable(card().id("story-video"))
             .role(Role::Button)
             .aria_label("Play video")
             .cursor_pointer()
@@ -396,7 +395,6 @@ fn card() -> Div {
         .aspect_ratio(9. / 16.)
         .flex_none()
         .rounded(px(14.))
-        .overflow_hidden()
         .flex()
         .items_center()
         .justify_center()

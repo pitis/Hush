@@ -625,11 +625,15 @@ impl Hush {
                     _ => {}
                 }
             }
-            crate::Demo::Events | crate::Demo::ChatStyle | crate::Demo::ChatOptions | crate::Demo::SafetyNumber => {
+            crate::Demo::Events
+            | crate::Demo::ChatStyle
+            | crate::Demo::Focused
+            | crate::Demo::ChatOptions
+            | crate::Demo::SafetyNumber => {
                 app.screen = Screen::Chats;
                 app.chats = crate::demo::chats();
                 app.demo_events(cx);
-                if let crate::Demo::ChatStyle = screen {
+                if let crate::Demo::ChatStyle | crate::Demo::Focused = screen {
                     app.demo_style();
                 }
                 if let crate::Demo::SafetyNumber = screen {

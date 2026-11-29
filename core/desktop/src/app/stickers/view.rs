@@ -13,7 +13,7 @@ use gpui_kit::*;
 
 use super::{can_add, shown, Picker, PICKER_PIXELS};
 use crate::app::actions::view::Trigger;
-use crate::app::view::{field, label};
+use crate::app::view::{field, label, pressable};
 use crate::app::Hush;
 use crate::style::Palette;
 
@@ -74,8 +74,7 @@ impl Hush {
                 let tabs = packs.iter().zip(firsts).enumerate().map(|(i, (each, picture))| {
                     let chosen = each.id == pack.id;
                     let (id, title) = (each.id.clone(), each.title.clone());
-                    div()
-                        .id(("sticker-pack", i))
+                    pressable(div().id(("sticker-pack", i)))
                         .role(Role::Tab)
                         .aria_label(each.title.clone())
                         .when(!title.is_empty(), |tab| {
@@ -93,8 +92,7 @@ impl Hush {
                 let cells = pack.stickers.iter().zip(pictures).map(|(s, picture)| {
                     let name = s.emoji.as_ref().map_or("Sticker".into(), |e| format!("Sticker {e}"));
                     let (pack, id) = (pack.id.clone(), s.id);
-                    div()
-                        .id(("sticker", s.id as u64))
+                    pressable(div().id(("sticker", s.id as u64)))
                         .role(Role::Button)
                         .aria_label(name)
                         .when_some(s.emoji.clone(), |cell, emoji| {

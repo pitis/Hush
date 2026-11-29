@@ -453,6 +453,19 @@ mod window_tests {
     use super::{Look, State};
     use crate::Demo;
 
+    #[gpui::test]
+    fn tab_stays_in_the_look_close_included(cx: &mut TestAppContext) {
+        let (mut cx, hush) = super::super::view::window_tests::open(Demo::ViewOnce, cx);
+        for _ in 0..3 {
+            cx.simulate_keystrokes("tab");
+            let inside = cx.update(|window, cx| {
+                let viewer = hush.read(cx).view_once.viewer.as_ref().expect("it shows");
+                viewer.focus.contains_focused(window, cx)
+            });
+            assert!(inside, "Tab stays in the look");
+        }
+    }
+
     fn act(
         window: AnyWindowHandle,
         hush: &Entity<Hush>,
