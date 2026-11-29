@@ -1,5 +1,3 @@
-uniffi::setup_scaffolding!();
-
 mod actor;
 mod backup;
 mod calls;
@@ -32,19 +30,16 @@ pub use groups::{GroupChange, GroupInfo, GroupMember, GroupPreview, LinkAccess};
 pub use history::HistoryStage;
 
 /// Version of the Rust core, shown in the app's About panel.
-#[uniffi::export]
 pub fn core_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
 }
 
 /// Signal's bubble colour presets, for the chat colour picker.
-#[uniffi::export]
 pub fn chat_color_presets() -> Vec<projection::ChatColor> {
     projection::chat_colors::presets()
 }
 
 /// Signal's wallpaper presets, for the picker.
-#[uniffi::export]
 pub fn wallpaper_presets() -> Vec<projection::ChatColor> {
     projection::chat_colors::wallpapers()
 }

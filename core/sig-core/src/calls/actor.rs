@@ -81,13 +81,13 @@ pub(crate) enum CallOutput {
     },
 }
 
-#[derive(uniffi::Record, Clone, Debug)]
+#[derive(Clone, Debug)]
 pub struct AudioDevice {
     pub id: String,
     pub name: String,
 }
 
-#[derive(uniffi::Record, Clone, Debug)]
+#[derive(Clone, Debug)]
 pub struct AudioDevices {
     pub inputs: Vec<AudioDevice>,
     pub outputs: Vec<AudioDevice>,
