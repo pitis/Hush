@@ -10,31 +10,43 @@ now() { python3 -c 'import time; print(time.time())'; }
 
 echo "size: executable $(du -h "$EXE" | cut -f1)   (budget: < 40 MB)"
 
-# a running Hush holds the data folder: the GPUI app quits on SIGTERM as on Quit; a bundled Hush
-# (the one with this id) through its Quit
+# a running Hush may hold the data folder: the GPUI app quits on SIGTERM as on Quit (the core gets
+# up to 6 s to stop), an installed Hush.app (this bundle id) through its Quit
 pkill -x hush 2>/dev/null || true
 osascript -e 'quit app id "dev.pitis.hush"' 2>/dev/null || true
-sleep 2
-LOG="$(mktemp)"
+for _ in $(seq 1 50); do pgrep -ix hush >/dev/null || break; sleep 0.2; done
+! pgrep -ix hush >/dev/null || { echo "✗ a running Hush didn't quit within 10 s" >&2; exit 1; }
+LOG="$(mktemp)"; ERR="$(mktemp)"
 # the app logs "conversations: N" (counts only) once its core is open and the chat list is loaded
-/usr/bin/log stream --style compact --predicate 'subsystem == "dev.pitis.hush" AND eventMessage BEGINSWITH "conversations:"' >"$LOG" &
+log stream --style compact --predicate 'subsystem == "dev.pitis.hush" AND eventMessage BEGINSWITH "conversations:"' >"$LOG" &
 STREAM=$!
 PID=""
-trap 'kill $STREAM 2>/dev/null || true; [ -z "$PID" ] || kill $PID 2>/dev/null || true; rm -f "$LOG"' EXIT
+trap 'kill $STREAM 2>/dev/null || true; [ -z "$PID" ] || kill $PID 2>/dev/null || true; rm -f "$LOG" "$ERR"' EXIT
+gone() { echo "✗ hush exited: $1" >&2; cat "$ERR" >&2; exit 1; }
 sleep 1
 start=$(now)
-"$EXE" >/dev/null 2>&1 &
+"$EXE" >/dev/null 2>"$ERR" &
 PID=$!
 loaded=""
-for _ in $(seq 1 500); do grep -q "conversations:" "$LOG" && { loaded=1; break; }; sleep 0.02; done
+# this process's line only: the stream's header names the predicate, and tests log to the same
+# subsystem
+for _ in $(seq 1 500); do
+  grep -q "\[$PID:.*conversations: [0-9]" "$LOG" && { loaded=1; break; }
+  kill -0 "$PID" 2>/dev/null || gone "at launch"
+  sleep 0.02
+done
 end=$(now)
-[ -n "$loaded" ] || { echo "✗ the chat list didn't load within 10 s (linked? keychain prompt? see Window ▸ Core Log)" >&2; exit 1; }
+if [ -z "$loaded" ]; then
+  PID="" # left open, to show why
+  echo "✗ the chat list didn't load within 10 s; Hush is left open (linked? keychain prompt?)" >&2; exit 1
+fi
 python3 -c "print(f'cold launch: {($end - $start):.2f} s   (budget: < 1 s; until the chat list is shown)')"
 
 echo "idle: settling 30 s, then sampling for 60 s (leave the Mac alone)…"
 sleep 30
 mem=0; cpu=0; n=0
 for _ in $(seq 1 12); do
+  kill -0 "$PID" 2>/dev/null || gone "while idle"
   # top's second sample is the CPU of the last interval (ps %cpu is a slow-decaying average).
   # MEM is the physical footprint, Activity Monitor's Memory (the spec's measure); ps's RSS also
   # counts clean shared pages (code, mapped files), which the system drops at will.

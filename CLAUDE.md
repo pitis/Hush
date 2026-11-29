@@ -30,8 +30,8 @@ answer, never for mechanics.
    **`make update` before writing code**. `make card issue=<n> status="In progress"`.
 3. Implement test-first. A test proves a fix only if it failed before the fix.
 4. Verify: `make format && make check`. UI changes: run the app (`make run`) and look; its
-   snapshots (`cargo run -p hush-desktop --features snapshot -- --snapshot <dir>`) render the
-   demo screens to PNGs.
+   snapshots render the demo screens to PNGs in an absolute `<dir>`:
+   `cd core && cargo run -p hush-desktop --features snapshot -- --snapshot <dir>`.
 5. Keep the spec/plan current on this branch when the change contradicts them.
 6. Push and open the PR with `gh pr create`. Title: the effect in a plain sentence. Body: what
    changed, why, how it was tested, `Closes #<n>`. `make card issue=<n> status="In review"`.

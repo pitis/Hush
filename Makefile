@@ -18,7 +18,7 @@ desktop: ## Build the app (GPUI: Windows, Linux, macOS) into core/target/debug/h
 run: ## Build and launch the app
 	cd core && cargo run -p hush-desktop
 
-perf: ## Build the release app and measure it against the M1 budget (size, cold launch, idle RAM and CPU)
+perf: ## Build the release app and measure it against the M1 budget: size, launch, idle RAM and CPU (macOS, linked)
 	cd core && cargo build -p hush-desktop --release
 	scripts/perf.sh core/target/release/hush
 

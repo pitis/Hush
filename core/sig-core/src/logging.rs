@@ -20,7 +20,8 @@ pub fn init() {
         // Warnings only: they carry call ids and states, which is what debugging a failed call
         // needs; nothing finer, which could carry network addresses, reaches the log.
         // libsignal-service's warnings about messages it drops dump whole envelopes: `Scrub`
-        // blanks who wrote them. `hush` is the app (`core/desktop`'s binary).
+        // blanks who wrote them. `hush` is the app (`core/desktop`'s binary): its info lines,
+        // `make perf`'s `conversations:` among them.
         let filter = EnvFilter::new("warn,sig_core=info,hush=info,sqlx=off,ringrtc=warn");
         let subscriber = tracing_subscriber::registry().with(filter);
         #[cfg(target_vendor = "apple")]
