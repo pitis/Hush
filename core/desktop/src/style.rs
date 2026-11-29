@@ -1,5 +1,5 @@
-//! The Mac app's look (`DESIGN.md`): macOS's own neutrals for the chrome, colour only in the
-//! content. Sizes are the Mac app's points.
+//! Hush's colours (`DESIGN.md`, Colors): macOS's own neutrals for the chrome on every system,
+//! colour only in the content. Sizes are the Mac app's points.
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{rgb, rgba, App, Hsla};

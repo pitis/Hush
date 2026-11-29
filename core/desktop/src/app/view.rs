@@ -1,4 +1,4 @@
-//! What the window draws: the Mac app's components (`DESIGN.md`, its views' sizes), in GPUI.
+//! What the window draws: its components (`DESIGN.md`, Components), at the Mac app's views' sizes.
 
 use std::collections::HashSet;
 use std::rc::Rc;
