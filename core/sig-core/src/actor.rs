@@ -4,7 +4,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::fs::File;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -197,29 +197,47 @@ pub struct Handles {
     pub thread: JoinHandle<()>,
 }
 
+/// Makes `data_dir` if needed and takes its lock, before anything else in it changes: `AlreadyOpen`
+/// if another core has it. Two cores on one presage store would fight over the websocket and
+/// corrupt sessions. Hand the lock to `spawn`.
+pub fn lock(data_dir: &Path) -> Result<File, CoreError> {
+    std::fs::create_dir_all(data_dir).map_err(|e| CoreError::Storage { message: e.to_string() })?;
+    let lock = File::create(data_dir.join(".lock")).map_err(|e| CoreError::Storage { message: e.to_string() })?;
+    lock.try_lock().map_err(lock_failed)?;
+    // Ours alone, so other users can't reach the files inside, whatever their own modes (a home
+    // folder is often 0755 on Linux). On Windows the per-user app data folder's ACL already does.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Err(e) = std::fs::set_permissions(data_dir, std::fs::Permissions::from_mode(0o700)) {
+            // a file system without modes: refusing to open wouldn't make the folder private
+            tracing::warn!(error = %e, "the data folder couldn't be made private");
+        }
+    }
+    Ok(lock)
+}
+
+/// Only a lock another core holds is `AlreadyOpen` (std reports Windows' lock violation as
+/// `WouldBlock` too); a file system that can't lock says so.
+fn lock_failed(e: std::fs::TryLockError) -> CoreError {
+    match e {
+        std::fs::TryLockError::WouldBlock => CoreError::AlreadyOpen,
+        std::fs::TryLockError::Error(e) => CoreError::Storage {
+            message: format!("can't lock the data folder: {e}"),
+        },
+    }
+}
+
 /// Starts the core thread, opens both databases and waits until they are ready. `linked` is kept
-/// up to date by the thread. Fails if another core has `data_dir` open.
+/// up to date by the thread, which holds `lock` (from `lock(&data_dir)`) as long as it runs.
 pub fn spawn(
+    lock: File,
     data_dir: PathBuf,
     key: String,
     listener: Arc<dyn EventListener>,
     linked: Arc<AtomicBool>,
     own_aci: Arc<Mutex<Option<String>>>,
 ) -> Result<Handles, CoreError> {
-    std::fs::create_dir_all(&data_dir).map_err(|e| CoreError::Storage { message: e.to_string() })?;
-    // Ours alone, so other users can't reach the files inside, whatever their own modes (a home
-    // folder is often 0755 on Linux). On Windows the per-user app data folder's ACL already does.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if let Err(e) = std::fs::set_permissions(&data_dir, std::fs::Permissions::from_mode(0o700)) {
-            // a file system without modes: refusing to open wouldn't make the folder private
-            tracing::warn!(error = %e, "the data folder couldn't be made private");
-        }
-    }
-    // Two cores on one presage store would fight over the websocket and corrupt sessions.
-    let lock = File::create(data_dir.join(".lock")).map_err(|e| CoreError::Storage { message: e.to_string() })?;
-    lock.try_lock().map_err(|_| CoreError::AlreadyOpen)?;
     let (commands, rx) = mpsc::unbounded_channel();
     // The thread sends itself Start when a history import ends. Weak, or the thread would hold
     // its own channel open and never see it close (the Client's drop would join forever).
@@ -2980,6 +2998,23 @@ mod tests {
         fn on_event(&self, _: CoreEvent) {}
     }
 
+    /// Only a lock another core holds reads as "already running"; a file system that can't lock
+    /// says so.
+    #[test]
+    fn only_a_held_lock_is_already_open() {
+        use crate::error::CoreError;
+        use std::fs::TryLockError;
+        assert!(matches!(
+            super::lock_failed(TryLockError::WouldBlock),
+            CoreError::AlreadyOpen
+        ));
+        let unsupported = std::io::Error::from(std::io::ErrorKind::Unsupported);
+        assert!(matches!(
+            super::lock_failed(TryLockError::Error(unsupported)),
+            CoreError::Storage { message } if message.starts_with("can't lock the data folder: ")
+        ));
+    }
+
     #[tokio::test]
     async fn a_sticker_pack_is_read_from_presage_once() {
         use presage::model::identity::OnNewIdentity;
@@ -3230,6 +3265,7 @@ mod tests {
     fn stop_is_answered_and_ends_the_core_thread() {
         let dir = std::env::temp_dir().join(format!("sig-core-stop-{}", std::process::id()));
         let h = super::spawn(
+            super::lock(&dir).unwrap(),
             dir.clone(),
             "ab".repeat(32),
             std::sync::Arc::new(Sink(std::sync::Mutex::new(vec![]))),
