@@ -683,4 +683,22 @@ mod window_tests {
         assert!(!dir.exists(), "its copy is gone");
         let _ = std::fs::remove_dir_all(&data);
     }
+
+    #[gpui::test]
+    fn a_notification_for_its_chat_leaves_the_look_the_keys(cx: &mut TestAppContext) {
+        let (window, hush, data, file) = open("notified", cx);
+        act(window, &hush, cx, |app, window, cx| app.view_once(&file, window, cx));
+        until(&hush, cx, |app| app.view_once.viewer.is_some());
+        // the chat open: nothing changes, as in the Mac app, and the composer behind stays out
+        act(window, &hush, cx, |app, window, cx| {
+            app.select("g:01".into(), window, cx)
+        });
+        assert!(hush.read_with(cx, |app, _| app.view_once.viewer.is_some()));
+        cx.simulate_keystrokes(window, "escape");
+        assert!(
+            hush.read_with(cx, |app, _| app.view_once.viewer.is_none()),
+            "Esc closes it"
+        );
+        let _ = std::fs::remove_dir_all(&data);
+    }
 }

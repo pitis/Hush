@@ -90,7 +90,7 @@ impl Hush {
     }
 
     /// Done, Esc or Return. What had the keys may have gone meanwhile: Hush's root takes them then.
-    fn hide_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn hide_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(open) = self.sheets.0.take() {
             if let Some(back) = open.back {
                 back.focus(window, cx);
@@ -231,7 +231,19 @@ mod window_tests {
         cx.simulate_keystrokes(window, "enter");
         assert_eq!(sheet(cx), None);
 
-        // a notification's click opens a chat over it: the keys go to that chat
+        // a notification's click for the chat open changes nothing, as in the Mac app: it keeps
+        // the keys
+        cx.dispatch_action(window, OpenCoreLog);
+        window
+            .update(cx, |_, window, cx| {
+                hush.update(cx, |app, cx| app.select("g:01".into(), window, cx))
+            })
+            .unwrap();
+        assert_eq!(sheet(cx), Some(Sheet::CoreLog));
+        cx.simulate_keystrokes(window, "escape");
+        assert_eq!(sheet(cx), None);
+
+        // one for another chat: the sheet goes, and the keys go to that chat
         cx.dispatch_action(window, OpenCoreLog);
         let ana = format!("c:{}", crate::demo::ANA);
         window
