@@ -3,7 +3,7 @@
 # core/desktop/AppIcon.icon, the hardened runtime. Signed with the owner's Apple Development
 # identity (team 95KQ82C586) when it is in the keychain, which then trusts every rebuild; else
 # ad-hoc. Built in a .noindex folder, which Spotlight skips, and unregistered from LaunchServices:
-# the Dock and Spotlight open only the installed copy.
+# the Dock and Spotlight open only the installed copy (until this one is opened).
 # Usage: scripts/bundle.sh [--install]   (make bundle; make install also puts it in /Applications)
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -55,37 +55,44 @@ EOF
 # Assets.car (macOS 26's layered icon) and AppIcon.icns (earlier systems'), and the keys naming them
 partial=$(mktemp)
 trap 'rm -f "$partial"' EXIT
-xcrun actool "$ROOT/core/desktop/AppIcon.icon" --compile "$APP/Contents/Resources" --platform macosx \
+out=$(xcrun actool "$ROOT/core/desktop/AppIcon.icon" --compile "$APP/Contents/Resources" --platform macosx \
   --minimum-deployment-target "$MIN_MACOS" --app-icon AppIcon --output-partial-info-plist "$partial" \
-  --output-format human-readable-text --errors --warnings >/dev/null
-/usr/libexec/PlistBuddy -c "Merge $partial" "$APP/Contents/Info.plist" >/dev/null
-# actool reports a failure in its output but exits 0
+  --output-format human-readable-text --errors --warnings) || { echo "$out" >&2; exit 1; }
+if grep -q 'actool\.\(errors\|warnings\)' <<<"$out"; then echo "$out" >&2; fi
+# it can fail without a word and exit 0 (a malformed icon.json): what it made is the test
 for f in Assets.car AppIcon.icns; do
   [ -s "$APP/Contents/Resources/$f" ] || { echo "✗ actool made no $f from AppIcon.icon" >&2; exit 1; }
 done
+/usr/libexec/PlistBuddy -c "Merge $partial" "$APP/Contents/Info.plist" >/dev/null
 plutil -lint -s "$APP/Contents/Info.plist"
 
 # The team's Apple Development identity, by its certificate's OU (the name shows a member id)
 identity=- signer=ad-hoc
+identities=$(security find-identity -p codesigning -v)
 while read -r hash name; do
-  if security find-certificate -c "$name" -p | openssl x509 -noout -subject | grep -q "OU *= *$TEAM"; then
+  subject=$(security find-certificate -c "$name" -p | openssl x509 -noout -subject)
+  if grep -q "OU *= *$TEAM" <<<"$subject"; then
     identity=$hash signer=$name
     break
   fi
-done < <(security find-identity -p codesigning -v | sed -n 's/^ *[0-9]*) \([0-9A-F]\{40\}\) "\(Apple Development: .*\)"$/\1 \2/p')
+done < <(sed -n 's/^ *[0-9]*) \([0-9A-F]\{40\}\) "\(Apple Development: .*\)"$/\1 \2/p' <<<"$identities")
 if [ "$identity" = - ]; then
-  echo "⚠ no Apple Development identity of team $TEAM in the keychain: signed ad-hoc. The keychain" >&2
-  echo "  trusts this build only: Hush asks for its key again after every rebuild (Always Allow)." >&2
+  echo "⚠ no valid Apple Development identity of team $TEAM in the keychain (security find-identity" >&2
+  echo "  -p codesigning lists them): signed ad-hoc. The keychain trusts this build only: Hush asks" >&2
+  echo "  for its key again after every rebuild (Always Allow)." >&2
 fi
 codesign --force --sign "$identity" --options runtime --timestamp=none "$APP"
 codesign --verify --strict --deep -vv "$APP"
-# fails (-10814) for a copy that isn't registered, the usual case
-"$LSREGISTER" -u "$APP" 2>/dev/null || true
+# -10814: this copy isn't registered, the usual case
+out=$("$LSREGISTER" -u "$APP" 2>&1) || [[ $out == *-10814* ]] || echo "⚠ LaunchServices still lists $APP: $out" >&2
 echo "✓ $APP ($version, signed $signer)"
 
 if [ "${1:-}" = --install ]; then
+  # copied whole before the installed one goes (the disk has filled up before)
+  rm -rf /Applications/Hush.app.new
+  ditto "$APP" /Applications/Hush.app.new
   rm -rf /Applications/Hush.app
-  ditto "$APP" /Applications/Hush.app
+  mv /Applications/Hush.app.new /Applications/Hush.app
   "$LSREGISTER" -f /Applications/Hush.app
   echo "✓ installed /Applications/Hush.app"
 fi
