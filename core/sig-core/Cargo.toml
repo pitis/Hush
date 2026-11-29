@@ -4,9 +4,6 @@ version = "0.1.0"
 edition = "2021"
 license = "AGPL-3.0-only"
 
-[lib]
-crate-type = ["staticlib", "lib"]
-
 [dependencies]
 uniffi = { workspace = true, features = ["tokio"] }
 # pitis/presage's hush/group-fixes: whisperfish/presage#448 (group management) and #461

@@ -1,7 +1,7 @@
-//! The core's log (its info and up, presage's warnings and up) goes to the unified log on Apple
-//! platforms (Console.app, subsystem `dev.pitis.hush`), to stderr elsewhere. Never log message
-//! content, nor anyone's id: the core names chats by opaque id (`ProjectionDb::opaque_id`), and
-//! every line is scrubbed of what presage's and libsignal's messages and errors carry.
+//! The core's log (its info and up, the app's too, presage's warnings and up) goes to the unified
+//! log on Apple platforms (Console.app, subsystem `dev.pitis.hush`), to stderr elsewhere. Never log
+//! message content, nor anyone's id: the core names chats by opaque id (`ProjectionDb::opaque_id`),
+//! and every line is scrubbed of what presage's and libsignal's messages and errors carry.
 
 use std::sync::{LazyLock, Once};
 
@@ -20,8 +20,8 @@ pub fn init() {
         // Warnings only: they carry call ids and states, which is what debugging a failed call
         // needs; nothing finer, which could carry network addresses, reaches the log.
         // libsignal-service's warnings about messages it drops dump whole envelopes: `Scrub`
-        // blanks who wrote them.
-        let filter = EnvFilter::new("warn,sig_core=info,sqlx=off,ringrtc=warn");
+        // blanks who wrote them. `hush` is the app (`core/desktop`'s binary).
+        let filter = EnvFilter::new("warn,sig_core=info,hush=info,sqlx=off,ringrtc=warn");
         let subscriber = tracing_subscriber::registry().with(filter);
         #[cfg(target_vendor = "apple")]
         let subscriber = subscriber.with(Scrub(tracing_oslog::OsLogger::new("dev.pitis.hush", "core")));
