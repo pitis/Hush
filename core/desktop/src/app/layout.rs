@@ -458,8 +458,8 @@ mod window_tests {
         cx.update(|_, cx| {
             cx.set_global(Home {
                 folder: set,
-                key: || Err("no key in tests".into()),
-                forget_key: || Ok(()),
+                key: |_| Err("no key in tests".into()),
+                forget_key: |_| Ok(()),
             })
         });
         folder

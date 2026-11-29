@@ -11,6 +11,11 @@ make run     # build the app and launch it (or: cd core && cargo run -p hush-des
 make check   # lint + all tests
 ```
 
+The app keeps its data in "Hush" in the system's app data folder (on macOS the former Swift app's,
+opened as it is) and its key in the keychain. For development and testing only, `HUSH_DATA_DIR=<a
+throwaway folder>` makes it use that folder instead, with the key in a file next to the data
+(`dev-key`), and leave the keychain, the real folder and the login item alone.
+
 Linux (x86-64) needs `protobuf-compiler clang cmake pkg-config libxkbcommon-x11-dev libwayland-dev
 libx11-xcb-dev libfontconfig-dev libfreetype-dev libvulkan-dev libasound2-dev` and a Secret Service
 (GNOME Keyring or KWallet) for the database key. arm64 Linux doesn't build yet: the SQLCipher fork's

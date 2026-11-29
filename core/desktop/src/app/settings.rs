@@ -783,7 +783,7 @@ mod window_tests {
     /// A test's key is refused: the app doesn't open a core again (it would start linking).
     const REFUSED: &str = "not opened again in a test";
 
-    fn refused() -> Result<String, String> {
+    fn refused(_: &Path) -> Result<String, String> {
         Err(REFUSED.into())
     }
 
@@ -794,7 +794,7 @@ mod window_tests {
     }
 
     /// Forgets the key, which must outlive no data.
-    fn forget() -> Result<(), String> {
+    fn forget(_: &Path) -> Result<(), String> {
         KEY.with_borrow_mut(|(core, forgot)| {
             let core = core.as_ref().expect("the test's folder");
             assert!(!core.join("projection.db").exists(), "the key outlives its data");
@@ -807,7 +807,7 @@ mod window_tests {
         KEY.with_borrow(|(_, forgot)| *forgot)
     }
 
-    fn keep_key() -> Result<(), String> {
+    fn keep_key(_: &Path) -> Result<(), String> {
         panic!("the key is kept")
     }
 
@@ -831,7 +831,7 @@ mod window_tests {
     fn open_with_core(
         name: &str,
         screen: Demo,
-        forget_key: fn() -> Result<(), String>,
+        forget_key: fn(&Path) -> Result<(), String>,
         cx: &mut TestAppContext,
     ) -> (AnyWindowHandle, Entity<Hush>, PathBuf) {
         let data = std::env::temp_dir().join(format!("hush-desktop-settings-{name}-{}", std::process::id()));

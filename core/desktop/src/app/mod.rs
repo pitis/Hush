@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::hash::Hash;
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
@@ -20,7 +20,7 @@ use gpui_kit::*;
 use sig_core::projection::{Conversation, ConversationKind, Message, TextStyle};
 use sig_core::{Client, ConnectionState, CoreError, CoreEvent, EventListener, GroupPreview, HistoryStage};
 
-use crate::{key, text};
+use crate::text;
 
 mod actions;
 pub mod attach;
@@ -220,16 +220,17 @@ pub struct Hush {
     layout: layout::Layout,
 }
 
-/// This computer's data folder and keychain entry: set by `Hush::new` for the real window, and by
+/// This computer's data folder and its key: set by `Hush::new` for the real window (`home`), and by
 /// window tests over a folder of their own; made-up screens have none and never touch the owner's
 /// data.
 #[derive(Clone)]
 struct Home {
     folder: PathBuf,
-    /// The database key, made on first use.
-    key: fn() -> Result<String, String>,
+    /// The folder's database key, made on first use: the keychain's, or one in a file in it
+    /// (`HUSH_DATA_DIR`).
+    key: fn(&Path) -> Result<String, String>,
     /// Removes it, once the data it opened is gone (unlinking).
-    forget_key: fn() -> Result<(), String>,
+    forget_key: fn(&Path) -> Result<(), String>,
 }
 
 impl Global for Home {}
@@ -301,7 +302,7 @@ fn open(home: &Home, events: UnboundedSender<CoreEvent>) -> Result<Option<(Arc<C
         .to_str()
         .ok_or("the data folder's path isn't valid text")?
         .to_owned();
-    let key = (home.key)()?;
+    let key = (home.key)(&home.folder)?;
     let listener = Arc::new(Listener(events));
     // the data open already: another Hush has it, one this launch couldn't reach (`running`). It may
     // be quitting, or opening still (two launches at once) and about to answer.
@@ -326,13 +327,9 @@ fn open(home: &Home, events: UnboundedSender<CoreEvent>) -> Result<Option<(Arc<C
 
 impl Hush {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let folder = folder();
-        if let Ok(folder) = &folder {
-            cx.set_global(Home {
-                folder: folder.clone(),
-                key: key::db_key,
-                forget_key: key::forget,
-            });
+        let home = home::home();
+        if let Ok(home) = &home {
+            cx.set_global(home.clone());
         }
         settings::load(window, cx);
         // off the window's thread: on GNOME it asks another program
@@ -343,7 +340,7 @@ impl Hush {
         if let Some(home) = cx.try_global::<Home>() {
             app.layout.sidebar = layout::Sidebar::read(&home.folder);
         }
-        match folder {
+        match home {
             Ok(_) => app.boot(false, cx),
             // nothing opens: a new folder made now would leave the old one's data behind for good
             Err(e) => app.screen = Screen::Failed(e),
@@ -416,7 +413,7 @@ impl Hush {
         let opening = cx.background_spawn(async move {
             if forget_key {
                 // the old key opens nothing now: one left is used again, harmlessly
-                if let Err(e) = (home.forget_key)() {
+                if let Err(e) = (home.forget_key)(&home.folder) {
                     tracing::warn!(error = %e, "the old database key couldn't be removed");
                 }
             }

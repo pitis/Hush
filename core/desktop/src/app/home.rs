@@ -3,11 +3,19 @@
 //! (`key.rs`) and, once, the choices it kept in its user defaults (`settings::adopt_mac`). A folder
 //! left by this app's old name, "Hush Desktop", moves there with its key once, while there's no
 //! "Hush" folder (as the Mac app's `Legacy` moved Semaphore's); otherwise it's left alone.
+//! `HUSH_DATA_DIR` points it at a folder of its own instead, for development and tests.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
+use super::Home;
 use crate::key;
+
+/// Set, the data is in this folder and its key in a file there (`key::file_key`): for development
+/// and tests only, the key sitting next to the data. Nothing of this computer's Hush is touched: its
+/// folder, its key, its login item, the Mac app's settings.
+const DEV_FOLDER: &str = "HUSH_DATA_DIR";
 
 /// Inside the OS's local app data folder (not Windows' roaming one: this device's keys stay on this
 /// computer).
@@ -15,26 +23,58 @@ const FOLDER: &str = "Hush";
 /// Where this app kept its data as "Hush Desktop", apart from the Mac app's.
 const OLD_FOLDER: &str = "Hush Desktop";
 
-/// The data folder, settled at the first ask (a failure too, until the next launch): the real app's
-/// only (tests have folders of their own). The old name's login item gives way to Hush's
-/// (`login::replace_old`) then too. Moving "Hush Desktop" here may ask the keychain, before any
-/// window is up.
+/// The data folder (`home`).
 pub fn folder() -> Result<PathBuf, String> {
-    static SETTLED: LazyLock<Result<PathBuf, String>> = LazyLock::new(|| {
-        // shortcut: the warnings here come before the core's log is up (`Client::open` starts it)
-        // and are lost; start sig-core's log first if they need seeing
-        if let Err(e) = super::login::replace_old() {
-            tracing::warn!(error = %e, "the old name's login item couldn't be replaced");
-        }
-        let local = dirs::data_local_dir().ok_or("this system has no folder for app data")?;
-        // the Mac app's bundle id is Hush's: its user defaults are under it
-        #[cfg(target_os = "macos")]
-        let mac = super::settings::mac_defaults(super::notifications::APP_ID);
-        #[cfg(not(target_os = "macos"))]
-        let mac = |_: &str| None;
-        take_over(&local, key::copy_old, key::forget_old, mac)
+    home().map(|home| home.folder)
+}
+
+/// The data folder and its key, settled at the first ask (a failure too, until the next launch):
+/// the real app's only (tests have homes of their own). Without `HUSH_DATA_DIR`, the old name's
+/// login item gives way to Hush's (`login::replace_old`) then too, and moving "Hush Desktop" here
+/// may ask the keychain, before any window is up.
+pub(super) fn home() -> Result<Home, String> {
+    static SETTLED: LazyLock<Result<Home, String>> = LazyLock::new(|| {
+        let keychain = Home {
+            folder: PathBuf::new(),
+            key: |_| key::db_key(),
+            forget_key: |_| key::forget(),
+        };
+        settle(std::env::var_os(DEV_FOLDER), keychain, || {
+            // shortcut: the warnings here come before the core's log is up (`Client::open` starts
+            // it) and are lost; start sig-core's log first if they need seeing
+            if let Err(e) = super::login::replace_old() {
+                tracing::warn!(error = %e, "the old name's login item couldn't be replaced");
+            }
+            let local = dirs::data_local_dir().ok_or("this system has no folder for app data")?;
+            // the Mac app's bundle id is Hush's: its user defaults are under it
+            #[cfg(target_os = "macos")]
+            let mac = super::settings::mac_defaults(super::notifications::APP_ID);
+            #[cfg(not(target_os = "macos"))]
+            let mac = |_: &str| None;
+            take_over(&local, key::copy_old, key::forget_old, mac)
+        })
     });
     SETTLED.clone()
+}
+
+/// `dev`'s folder (`HUSH_DATA_DIR`, if set and not empty) with its key in a file there, or Hush's
+/// own (`hush`) with `keychain`'s key.
+fn settle(
+    dev: Option<OsString>,
+    keychain: Home,
+    hush: impl FnOnce() -> Result<PathBuf, String>,
+) -> Result<Home, String> {
+    match dev.filter(|dev| !dev.is_empty()) {
+        Some(folder) => Ok(Home {
+            folder: folder.into(),
+            key: key::file_key,
+            forget_key: key::forget_file,
+        }),
+        None => Ok(Home {
+            folder: hush()?,
+            ..keychain
+        }),
+    }
 }
 
 /// "Hush" in `local`, the old "Hush Desktop" moved there first if it has none: its key kept under
@@ -109,7 +149,55 @@ mod tests {
     use std::cell::Cell;
     use std::path::{Path, PathBuf};
 
-    use super::take_over;
+    use super::super::Home;
+    use super::{settle, take_over};
+
+    /// A keychain that mustn't be asked.
+    fn no_keychain() -> Home {
+        Home {
+            folder: PathBuf::new(),
+            key: |_| panic!("the keychain is never asked"),
+            forget_key: |_| panic!("the keychain is never asked"),
+        }
+    }
+
+    #[test]
+    fn hush_data_dir_has_the_data_and_its_key_and_nothing_else_is_touched() {
+        let dev = std::env::temp_dir().join(format!("hush-desktop-home-dev-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dev);
+        let home = settle(Some(dev.clone().into()), no_keychain(), || {
+            panic!("this computer's Hush folder, login item and Mac app settings are left alone")
+        })
+        .unwrap();
+        assert_eq!(home.folder, dev);
+        let key = (home.key)(&home.folder).unwrap();
+        assert_eq!(key.len(), 64);
+        assert_eq!(
+            std::fs::read_to_string(dev.join("dev-key")).unwrap(),
+            key,
+            "in a file in it"
+        );
+        assert_eq!((home.key)(&home.folder).unwrap(), key);
+        (home.forget_key)(&home.folder).unwrap();
+        assert!(!dev.join("dev-key").exists());
+        std::fs::remove_dir_all(&dev).unwrap();
+    }
+
+    #[test]
+    fn without_hush_data_dir_hush_has_its_own_folder_and_the_keychains_key() {
+        let keychain = Home {
+            folder: PathBuf::new(),
+            key: |_| Ok("the keychain's".into()),
+            forget_key: |_| Ok(()),
+        };
+        for dev in [None, Some("".into())] {
+            let home = settle(dev, keychain.clone(), || Ok("/local/Hush".into())).unwrap();
+            assert_eq!(home.folder, Path::new("/local/Hush"));
+            assert_eq!((home.key)(&home.folder).unwrap(), "the keychain's");
+        }
+        let failed = settle(None, keychain, || Err("couldn't move".into()));
+        assert!(failed.is_err_and(|e| e == "couldn't move"));
+    }
 
     /// A local app data folder of its own, with these files in it, each holding its own path.
     fn local(name: &str, files: &[&str]) -> PathBuf {

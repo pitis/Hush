@@ -256,8 +256,8 @@ mod tests {
     fn home(folder: &Path) -> Home {
         Home {
             folder: folder.to_owned(),
-            key: || Ok("ab".repeat(32)),
-            forget_key: || Ok(()),
+            key: |_| Ok("ab".repeat(32)),
+            forget_key: |_| Ok(()),
         }
     }
 
@@ -358,8 +358,8 @@ mod window_tests {
             gpui_kit::init(cx);
             cx.set_global(Home {
                 folder: dir.clone(),
-                key: || Err("not opened again in a test".into()),
-                forget_key: || Ok(()),
+                key: |_| Err("not opened again in a test".into()),
+                forget_key: |_| Ok(()),
             });
             let (window, hush) = gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
                 cx.new(|cx| Hush::demo(screen, window, cx))
