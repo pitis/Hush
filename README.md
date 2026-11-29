@@ -17,7 +17,9 @@ Windows in the same folder: Open at login starts that path); the data and the li
   choose Open Anyway in System Settings > Privacy & Security (on macOS 12, System Preferences >
   Security & Privacy), or run `xattr -dr com.apple.quarantine /Applications/Hush.app` before
   opening it. After an update macOS may ask to let Hush use its key in the keychain: enter your
-  login password and choose Always Allow.
+  login password and choose Always Allow. Its log (a panic in Hush too) is in the system's log:
+  `log show --predicate 'subsystem == "dev.pitis.hush"' --last 1h` in Terminal, or Console.app
+  searching for subsystem `dev.pitis.hush`.
 - **Windows** (x64, Windows 10 or 11): `Hush-<version>-windows-x64.zip`. Unzip it and run
   `hush.exe`. It isn't signed, so Windows may warn that it doesn't know the app: More info > Run
   anyway. Its data is in `%LOCALAPPDATA%\Hush`, and its log there in `hush.log` (with `hush.log.1`,
@@ -25,7 +27,9 @@ Windows in the same folder: Open at login starts that path); the data and the li
   Hush too), with errors and opaque ids only, never what messages say.
 - **Linux** (x64, glibc 2.39 or later: Ubuntu 24.04, Debian 13, Fedora 40 or newer):
   `Hush-<version>-linux-x64.tar.gz`. It needs a Vulkan driver and a Secret Service (GNOME Keyring
-  or KWallet) for its key. To install it with its launcher entry:
+  or KWallet) for its key. Its log (a panic in Hush too) goes to stderr: run `hush` in a terminal to
+  see it; started from the launcher, it is usually in the user journal (`journalctl --user -b`). To
+  install it with its launcher entry:
 
   ```sh
   tar -xzf Hush-*-linux-x64.tar.gz

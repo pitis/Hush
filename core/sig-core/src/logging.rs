@@ -1,7 +1,7 @@
 //! The core's log (its info and up, the app's too, presage's warnings and up) goes to the unified
-//! log on Apple platforms (Console.app, subsystem `dev.pitis.hush`), to stderr elsewhere. Windows
-//! has no console for it: there it goes to `hush.log` in the data folder too (`keep_in`), panics
-//! with it. Never log message content, nor anyone's id: the core names chats by opaque id
+//! log on Apple platforms (Console.app, subsystem `dev.pitis.hush`), to stderr elsewhere, panics
+//! with it. Windows has no console for it: there it goes to `hush.log` in the data folder too
+//! (`keep_in`). Never log message content, nor anyone's id: the core names chats by opaque id
 //! (`ProjectionDb::opaque_id`), and every line is scrubbed of what presage's and libsignal's
 //! messages and errors carry.
 
@@ -43,7 +43,6 @@ pub fn init() {
         ));
         let _ = tracing::subscriber::set_global_default(subscriber);
         let _ = tracing_log::LogTracer::init();
-        #[cfg(windows)]
         log_panics();
     });
 }
@@ -65,7 +64,6 @@ pub fn keep_in(folder: &Path) {
 /// Each panic into the log with its place, then to the hook before (std's: stderr). The message is
 /// whatever the code that panicked wrote (an `expect`'s text, an `unwrap`'s error, a dependency's
 /// own), scrubbed like every line.
-#[cfg(any(windows, test))]
 fn log_panics() {
     let before = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |panic| {
@@ -440,7 +438,8 @@ mod tests {
 
     #[test]
     fn a_panic_is_logged_with_its_place_and_scrubbed() {
-        log_panics();
+        // as the app starts the log, on every system
+        init();
         let lines = Arc::new(Mutex::new(vec![]));
         let subscriber = tracing_subscriber::registry().with(Scrub(Capture(lines.clone())));
         let aci = "4a6e1f3c-2b7d-4c5e-9f80-1a2b3c4d5e6f";
@@ -451,13 +450,10 @@ mod tests {
         assert!(panicked.is_err());
         let lines = lines.lock().unwrap();
         let place = format!("panicked at {}:{line}:", file!());
-        // (twice on Windows once a test has opened a core: `init` hooks it too)
-        assert!(
-            lines
-                .iter()
-                .any(|l| l.contains(&place) && l.contains(": no session with <redacted>")),
-            "{lines:?}"
-        );
+        let logged = lines
+            .iter()
+            .filter(|l| l.contains(&place) && l.contains(": no session with <redacted>"));
+        assert_eq!(logged.count(), 1, "{lines:?}");
         assert!(!lines.iter().any(|l| l.contains(aci)), "{lines:?}");
     }
 }
