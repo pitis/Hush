@@ -291,9 +291,10 @@ impl EventListener for Listener {
 const QUITTING_WITHIN: Duration = Duration::from_millis(if cfg!(test) { 1000 } else { 6000 });
 const TRY_AGAIN: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 250 });
 
-/// The core over this computer's data folder, and that folder. Waits up to `QUITTING_WITHIN`: run
+/// The core over this computer's data folder, and that folder; none once the Hush that has the data
+/// took this launch (brought its window up), and this one ends. Waits up to `QUITTING_WITHIN`: run
 /// it off the window's thread (`boot`), which shows the spinner meanwhile.
-fn open(home: &Home, events: UnboundedSender<CoreEvent>) -> Result<(Arc<Client>, PathBuf), String> {
+fn open(home: &Home, events: UnboundedSender<CoreEvent>) -> Result<Option<(Arc<Client>, PathBuf)>, String> {
     let data_dir = home.folder.clone();
     let dir = data_dir
         .to_str()
@@ -301,11 +302,12 @@ fn open(home: &Home, events: UnboundedSender<CoreEvent>) -> Result<(Arc<Client>,
         .to_owned();
     let key = (home.key)()?;
     let listener = Arc::new(Listener(events));
-    // the data open already: another Hush has it, one this launch couldn't reach (`running`), and
-    // it may be quitting
+    // the data open already: another Hush has it, one this launch couldn't reach (`running`). It may
+    // be quitting, or opening still (two launches at once) and about to answer.
     let waits = Instant::now() + QUITTING_WITHIN;
     let client = loop {
         match Client::open(dir.clone(), key.clone(), listener.clone()) {
+            Err(CoreError::AlreadyOpen) if running::show_running(&data_dir) => return Ok(None),
             Err(CoreError::AlreadyOpen) if Instant::now() < waits => std::thread::sleep(TRY_AGAIN),
             opened => break opened,
         }
@@ -317,7 +319,7 @@ fn open(home: &Home, events: UnboundedSender<CoreEvent>) -> Result<(Arc<Client>,
     // only now: a second copy of Hush, refused the folder, mustn't clear the running one's
     files::clear_open_copies(&data_dir);
     attach::clear_pasted(&data_dir);
-    Ok((client, data_dir))
+    Ok(Some((client, data_dir)))
 }
 
 /// This computer's data folder: the real app's only (tests have folders of their own).
@@ -680,12 +682,14 @@ impl Hush {
     }
 
     /// Starts receiving, or linking when this computer isn't linked yet.
-    fn opened(&mut self, opened: Result<(Arc<Client>, PathBuf), String>, cx: &mut Context<Self>) {
+    fn opened(&mut self, opened: Result<Option<(Arc<Client>, PathBuf)>, String>, cx: &mut Context<Self>) {
         let client = match opened {
-            Ok((client, data_dir)) => {
+            Ok(Some((client, data_dir))) => {
                 self.data_dir = data_dir;
                 client
             }
+            // the Hush that has the data brought its window up: one Hush runs
+            Ok(None) => return quit(cx),
             Err(e) => {
                 self.screen = Screen::Failed(e);
                 return cx.notify();
