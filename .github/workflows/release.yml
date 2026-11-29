@@ -54,25 +54,30 @@ jobs:
           export OPENSSL_DIR="$RUNNER_TEMP/no-openssl"
           mkdir -p "$OPENSSL_DIR/lib" "$OPENSSL_DIR/include"
           HUSH_VERSION=${TAG#v} cargo build --release --locked -p hush-desktop
+      - name: Package
+        run: (cd core/target/release && 7z a -tzip "$GITHUB_WORKSPACE/Hush-${TAG#v}-windows-x64.zip" hush.exe)
       - name: It starts
         shell: pwsh
         run: |
-          # its own data folder and key file; still running after 20 s, with its key made
+          # the zip's hush.exe, with its own data folder and key file: still running after 20 s, its
+          # key and both databases made (the core opened its store)
+          Expand-Archive "Hush-$($env:TAG -replace '^v')-windows-x64.zip" "$env:RUNNER_TEMP\app"
           $env:HUSH_DATA_DIR = "$env:RUNNER_TEMP\hush-data"
-          $p = Start-Process core\target\release\hush.exe -PassThru -RedirectStandardError "$env:RUNNER_TEMP\hush.log"
+          $p = Start-Process "$env:RUNNER_TEMP\app\hush.exe" -PassThru -RedirectStandardError "$env:RUNNER_TEMP\hush.log"
+          # held, the handle keeps the exit code readable after it quits
+          $null = $p.Handle
           Start-Sleep 20
           $up = -not $p.HasExited
           if ($up) { Stop-Process $p }
           Get-Content "$env:RUNNER_TEMP\hush.log"
           if (-not $up) { throw "hush.exe quit within 20 s (exit $($p.ExitCode))" }
-          if (-not (Test-Path "$env:HUSH_DATA_DIR\dev-key")) { throw "hush.exe made no key in its data folder" }
+          foreach ($f in 'dev-key', 'presage.db', 'projection.db') {
+            if (-not (Test-Path "$env:HUSH_DATA_DIR\$f")) { throw "hush.exe made no $f in its data folder" }
+          }
       - name: Upload
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          zip="$PWD/Hush-${TAG#v}-windows-x64.zip"
-          (cd core/target/release && 7z a -tzip "$zip" hush.exe)
-          gh release upload "$TAG" "$zip" --clobber --repo "$GITHUB_REPOSITORY"
+        run: gh release upload "$TAG" "Hush-${TAG#v}-windows-x64.zip" --clobber --repo "$GITHUB_REPOSITORY"
 
   linux:
     # its glibc (2.39) is the oldest the build runs on: Ubuntu 24.04, Debian 13, Fedora 40 and later
@@ -103,21 +108,26 @@ jobs:
       - name: Build
         working-directory: core
         run: HUSH_VERSION=${TAG#v} cargo build --release --locked -p hush-desktop
-      - name: It starts
-        run: |
-          # its own data folder and key file; still running after 20 s (timeout's 124), quits on
-          # SIGTERM, with its key made
-          export HUSH_DATA_DIR=$RUNNER_TEMP/hush-data
-          status=0
-          xvfb-run -a timeout -k 5 20 core/target/release/hush || status=$?
-          [ "$status" = 124 ] || { echo "✗ hush quit within 20 s, or not on SIGTERM (exit $status)"; exit 1; }
-          [ -f "$HUSH_DATA_DIR/dev-key" ] || { echo "✗ hush made no key in its data folder"; exit 1; }
-      - name: Upload
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Package
         run: |
           mkdir hush
           cp core/target/release/hush core/desktop/dev.pitis.hush.desktop hush/
           rsvg-convert -w 512 -h 512 core/desktop/AppIcon.icon/Assets/girl.svg -o hush/dev.pitis.hush.png
           tar -czf "Hush-${TAG#v}-linux-x64.tar.gz" hush
-          gh release upload "$TAG" "Hush-${TAG#v}-linux-x64.tar.gz" --clobber --repo "$GITHUB_REPOSITORY"
+      - name: It starts
+        run: |
+          # the tarball's hush, with its own data folder and key file: still running after 20 s
+          # (timeout's 124: it was then stopped), its key and both databases made (the core opened
+          # its store)
+          tar -xzf "Hush-${TAG#v}-linux-x64.tar.gz" -C "$RUNNER_TEMP"
+          export HUSH_DATA_DIR=$RUNNER_TEMP/hush-data
+          status=0
+          xvfb-run -a timeout -k 5 20 "$RUNNER_TEMP/hush/hush" || status=$?
+          [ "$status" = 124 ] || { echo "✗ hush quit within 20 s, or didn't stop when told (exit $status)"; exit 1; }
+          for f in dev-key presage.db projection.db; do
+            [ -f "$HUSH_DATA_DIR/$f" ] || { echo "✗ hush made no $f in its data folder"; exit 1; }
+          done
+      - name: Upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" "Hush-${TAG#v}-linux-x64.tar.gz" --clobber --repo "$GITHUB_REPOSITORY"

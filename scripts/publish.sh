@@ -36,6 +36,8 @@ elif [[ $last =~ ^[0-9]+\.[0-9]+$ ]]; then version=$last.1
 else version=${last%.*}.$((${last##*.} + 1)); fi
 
 dir=worktrees/publish
+# forgets it if its folder was deleted by hand, so it's made again below
+git worktree prune
 if [ -e "$dir/.git" ]; then
   changes=$(git -C "$dir" status --porcelain)
   [ -z "$changes" ] || { echo "✗ $dir has local changes (git -C $dir status); nothing published" >&2; exit 1; }
@@ -46,8 +48,9 @@ fi
 
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
-# the app's About and Info.plist show the release's version
-HUSH_VERSION=$version make -C "$dir" bundle
+# the release's version for the app's About and Info.plist; the lock's descriptor closed, so no build
+# helper that outlives the build holds the lock
+HUSH_VERSION=$version make -C "$dir" bundle 9>&-
 zip="$out/Hush-$version-macos-arm64.zip"
 ditto -c -k --keepParent "$dir/core/target/bundle.noindex/Hush.app" "$zip"
 gh release create "v$version" "$zip" --target "$sha" --title "Hush $version" \

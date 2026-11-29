@@ -9,26 +9,29 @@ Signal Desktop. Not affiliated with Signal. AGPL-3.0.
 
 Each [release](https://github.com/pitis/hush/releases) has Hush for macOS, Windows and Linux.
 Install it, open it, and link it from your phone: in Signal, Settings > Linked devices > Link a new
-device, then scan the code Hush shows. An update installs the same way; the data and the link stay.
+device, then scan the code Hush shows. An update installs the same way, over the old copy (on
+Windows in the same folder: Open at login starts that path); the data and the link stay.
 
 - **macOS** (Apple silicon, macOS 12 or later): `Hush-<version>-macos-arm64.zip`. Unzip it and move
   Hush.app to Applications. It isn't notarized, so macOS refuses to open it the first time: then
-  choose Open Anyway in System Settings > Privacy & Security (or run
-  `xattr -dr com.apple.quarantine /Applications/Hush.app` before opening it). After an update macOS
-  may ask to let Hush use its key in the keychain: enter your login password and choose Always
-  Allow.
+  choose Open Anyway in System Settings > Privacy & Security (on macOS 12, System Preferences >
+  Security & Privacy), or run `xattr -dr com.apple.quarantine /Applications/Hush.app` before
+  opening it. After an update macOS may ask to let Hush use its key in the keychain: enter your
+  login password and choose Always Allow.
 - **Windows** (x64, Windows 10 or 11): `Hush-<version>-windows-x64.zip`. Unzip it and run
   `hush.exe`. It isn't signed, so Windows may warn that it doesn't know the app: More info > Run
   anyway. Its data is in `%LOCALAPPDATA%\Hush`.
 - **Linux** (x64, glibc 2.39 or later: Ubuntu 24.04, Debian 13, Fedora 40 or newer):
   `Hush-<version>-linux-x64.tar.gz`. It needs a Vulkan driver and a Secret Service (GNOME Keyring
-  or KWallet) for its key. To install it with its launcher entry (`~/.local/bin` on your `PATH`):
+  or KWallet) for its key. To install it with its launcher entry:
 
   ```sh
   tar -xzf Hush-*-linux-x64.tar.gz
   install -Dm755 hush/hush ~/.local/bin/hush
-  install -Dm644 hush/dev.pitis.hush.desktop ~/.local/share/applications/dev.pitis.hush.desktop
   install -Dm644 hush/dev.pitis.hush.png ~/.local/share/icons/hicolor/512x512/apps/dev.pitis.hush.png
+  install -Dm644 hush/dev.pitis.hush.desktop ~/.local/share/applications/dev.pitis.hush.desktop
+  # the launcher finds it without ~/.local/bin on the session's PATH
+  sed -i "s|^Exec=hush|Exec=$HOME/.local/bin/hush|" ~/.local/share/applications/dev.pitis.hush.desktop
   ```
 
 ## Development
@@ -65,8 +68,15 @@ installed copy (until the build itself is opened).
 
 Linux (x86-64) needs `protobuf-compiler clang cmake pkg-config libxkbcommon-x11-dev libwayland-dev
 libx11-xcb-dev libfontconfig-dev libfreetype-dev libvulkan-dev libasound2-dev` and a Secret Service
-(GNOME Keyring or KWallet) for the database key. arm64 Linux doesn't build yet: the SQLCipher fork's
-Rust crypto assumes a signed C `char`. Windows is untested: expect it to need `protoc`, Git Bash
-(RingRTC's build runs its WebRTC download script with bash), and `OPENSSL_DIR` set to any folder
-with `lib` and `include` in it (the SQLite build script asks for it although SQLCipher doesn't use
-OpenSSL there).
+(GNOME Keyring or KWallet) for the database key; with `libpulse-dev` installed the link fails
+(cubeb then adds its PulseAudio backend, a Rust library with its own copy of `std`). arm64 Linux
+doesn't build yet: the SQLCipher fork's Rust crypto assumes a signed C `char`. Windows (x64) needs
+`protoc`, Git Bash (RingRTC's build runs its WebRTC download script with bash), `OPENSSL_DIR` set to
+any folder with `lib` and `include` in it (the SQLite build script asks for it although SQLCipher
+doesn't use OpenSSL there), and `RUSTFLAGS=-C target-feature=+crt-static` (RingRTC's prebuilt
+WebRTC uses the static C runtime). The release workflow (`.github/workflows/release.yml`) builds
+both that way. On Windows Hush opens no console, so its log goes nowhere unless what starts it
+takes it, as PowerShell does with `Start-Process hush.exe -RedirectStandardError hush.log`.
+
+Releases: `make publish` (macOS, the owner's Mac) builds origin/main's Hush.app and makes the next
+GitHub release with it; the release workflow then adds the Windows and Linux builds.

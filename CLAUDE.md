@@ -2,8 +2,8 @@
 
 Signal client for macOS, Windows and Linux: a Rust core (`core/sig-core`) on
 [presage](https://github.com/whisperfish/presage) + a Rust app on GPUI (`core/desktop`).
-Unofficial, for anyone on those systems: every merge is a public release. AGPL-3.0 (inherited
-from presage).
+Unofficial, for anyone on those systems: each merge is followed by a public release
+(`make publish`). AGPL-3.0 (inherited from presage).
 
 - Spec: `docs/superpowers/specs/2026-10-15-m1-daily-driver-design.md`
 - Plans: `docs/superpowers/plans/`
@@ -56,9 +56,9 @@ answer, never for mechanics.
 - `make update` merges `origin/main`, or the stacked base until its PR is merged, into the
   branch; on a conflict it makes no merge and prints the `git merge` to run.
 - Remove a worktree with `git worktree remove` once its PR is merged or closed (check
-  `git status` there first). `worktrees/publish` stays so `make publish` builds incrementally;
-  removing it is safe (the next publish recreates it, slowly). Don't edit or build there by hand:
-  `make publish` refuses local changes.
+  `git status` there first). `worktrees/publish` stays so `make publish` builds incrementally
+  (its release build takes disk like any worktree's); removing it is safe (the next publish
+  recreates it, slowly). Don't edit there: `make publish` refuses local changes.
 
 ## Git
 
