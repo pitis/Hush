@@ -544,9 +544,8 @@ pub fn responses(window: AnyWindowHandle, hush: WeakEntity<Hush>, cx: &mut App) 
 /// one, its Mark as Read or a reply typed into it would reach nothing (nothing relaunches Hush for
 /// it). macOS relaunches Hush with the click.
 /// shortcut: a crash leaves them (Windows' until the next quit), and Linux keeps earlier runs'
-/// (their ids aren't known) and a logout's (which ends Hush unasked, `running`); Windows' COM
-/// activator and Linux's portal notifications (which start the app for a click) would make them
-/// all answerable.
+/// (their ids aren't known); Windows' COM activator and Linux's portal notifications (which start
+/// the app for a click) would make them all answerable.
 pub(super) fn quitting() {
     #[cfg(not(any(test, target_os = "macos")))]
     system::clear();

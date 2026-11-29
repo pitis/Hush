@@ -36,8 +36,8 @@ pub fn start(window: AnyWindowHandle, hush: WeakEntity<Hush>, cx: &mut App) {
     let _ = window.update(cx, |_, window, cx| {
         window.on_window_should_close(cx, move |window, cx| closing(&hush, window, cx))
     });
-    // GPUI's own quit: only Windows' end of session gets here with the core still running
-    // (`quitting`)
+    // GPUI's own quit: Windows' end of session, among others, gets here with the core running
+    // (`quitting::ended`)
     cx.on_app_quit(|cx| {
         quitting::ended(cx);
         async {}
@@ -448,7 +448,7 @@ mod window_tests {
         let client = with_core(&dir, &hush, cx);
         assert!(dir.join(FILE).exists(), "later launches find it");
         cx.simulate_input(window, "half");
-        // its wait, in real time
+        // `ended`'s wait, in real time (`until` allowed parking), not a few test ticks
         cx.executor().set_block_on_ticks(usize::MAX..=usize::MAX);
         cx.quit();
         drop((hush, client));
@@ -467,7 +467,7 @@ mod window_tests {
         use objc2::{msg_send, sel};
         use objc2_app_kit::NSApplicationTerminateReply;
 
-        use super::super::quitting::{answer, install, ASKS};
+        use super::super::quitting::{answer, install, Stopping, ASKS};
 
         install();
         let class = AnyClass::get(c"GPUIApplicationDelegate").expect("GPUI's app delegate");
@@ -489,12 +489,22 @@ mod window_tests {
         let client = with_core(&dir, &hush, cx);
         cx.simulate_input(window, "half");
         let (asked, asks) = futures::channel::mpsc::unbounded();
+        // once a process: no other test may set it
         ASKS.set(asked).unwrap();
         let replied = Rc::new(Cell::new(false));
         let seen = replied.clone();
         cx.update(|cx| answer(asks, move || seen.set(true), cx));
         assert_eq!(ask(), NSApplicationTerminateReply::TerminateLater);
         until("AppKit told", cx, |_| replied.get());
+        assert!(
+            cx.update(|cx| cx.global::<Stopping>().0.peek().is_some()),
+            "only once stopped"
+        );
+        // ⌘Q's: `quit` stops first, then GPUI asks from inside a main-queue block, where no reply
+        // could run
+        cx.update(super::super::quit);
+        cx.run_until_parked();
+        assert_eq!(ask(), NSApplicationTerminateReply::TerminateNow);
         drop((hush, client));
         quit_keeping_the_draft(&dir);
     }
@@ -512,7 +522,8 @@ mod window_tests {
         cx.simulate_input(window, "half");
         // not SIGINT: Ctrl+C still ends the tests
         cx.update(|cx| on_signals(Signals::new([Signal::Term]).unwrap(), cx));
-        // SAFETY: caught from here on
+        // SAFETY: caught from here on (and ignored by the test binary once this test ends:
+        // signal-hook keeps its handler)
         assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
         until("stopped", cx, |cx| {
             cx.update(|cx| cx.try_global::<Stopping>().is_some_and(|s| s.0.peek().is_some()))
