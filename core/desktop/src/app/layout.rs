@@ -619,8 +619,7 @@ mod window_tests {
                 let _ = window.draw(cx);
             });
         }
-        let selected = cx.update(|window, cx| gpui_kit::base::TextSelection::has_selection(window, cx));
-        assert!(!selected);
+        assert!(!cx.update(gpui_kit::base::TextSelection::has_selection));
     }
 
     #[gpui::test]
