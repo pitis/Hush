@@ -189,14 +189,13 @@ pub enum Item {
 }
 
 /// The items a message's menu offers, in order (`MessageRow.menuItems`). Without a `composer` (a
-/// request, a blocked chat) no Reply or Edit: they'd go to a composer that isn't there.
+/// request, a blocked chat) only Copy and Delete for Everyone…: as Signal, nothing else goes to
+/// the other side before the chat is answered, and a reply or edit would go to a composer that
+/// isn't there.
 pub fn menu(m: &Message, me: Option<&str>, now_ms: i64, composer: bool) -> Vec<Item> {
     let mut items = vec![];
-    if !m.deleted {
-        items.push(Item::React);
-        if composer {
-            items.push(Item::Reply);
-        }
+    if composer && !m.deleted {
+        items.extend([Item::React, Item::Reply]);
     }
     if composer && can_edit(m, me, now_ms) {
         items.push(Item::Edit);
@@ -204,7 +203,7 @@ pub fn menu(m: &Message, me: Option<&str>, now_ms: i64, composer: bool) -> Vec<I
     if m.body.is_some() && !m.deleted {
         items.push(Item::Copy);
     }
-    if m.status == MessageStatus::Failed {
+    if composer && m.status == MessageStatus::Failed {
         items.push(Item::Retry);
     }
     if can_delete(m, me, now_ms) {
@@ -1019,8 +1018,12 @@ mod tests {
             items(&message("ana", MessageStatus::Read, 60_000)),
             [React, Reply, Copy]
         );
-        // no composer (a request): nowhere to reply or edit
-        assert_eq!(menu(&ours(60_000), Some(ME), NOW, false), [React, Copy, Delete]);
+        // no composer (a request): nothing goes to the other side but a delete
+        assert_eq!(menu(&ours(60_000), Some(ME), NOW, false), [Copy, Delete]);
+        assert_eq!(
+            menu(&message(ME, MessageStatus::Failed, 0), Some(ME), NOW, false),
+            [Copy]
+        );
     }
 
     #[test]
@@ -1557,7 +1560,7 @@ mod window_tests {
     }
 
     #[gpui::test]
-    fn a_chat_without_a_composer_offers_no_reply_or_edit(cx: &mut TestAppContext) {
+    fn a_chat_without_a_composer_offers_only_copy_and_delete(cx: &mut TestAppContext) {
         let (mut cx, hush) = chat(cx);
         let request = |cx: &mut VisualTestContext, on: bool| {
             hush.update(cx, |app, cx| {
@@ -1574,26 +1577,46 @@ mod window_tests {
             cx.run_until_parked();
         };
         let copied = |cx: &mut VisualTestContext| {
-            let text = cx.read_from_clipboard().and_then(|c| c.text());
+            let text = cx
+                .read_from_clipboard()
+                .and_then(|c| c.text())
+                .filter(|t| !t.is_empty());
             cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
             text
         };
         let bar = |cx: &VisualTestContext| hush.read_with(cx, |app, _| app.composer_bar().map(|(_, title, ..)| title));
+        // whether Tab reaches the failed message's Retry, beside its time
+        let retry = |cx: &mut VisualTestContext| {
+            (0..200).any(|_| {
+                cx.simulate_keystrokes("tab");
+                cx.debug_bounds("focused retry").is_some()
+            })
+        };
         let on_my_way = Some("On my way, 20 minutes".to_string());
 
-        // our "On my way", four up: with a composer React, Reply, Edit, Copy, Delete for Everyone…;
-        // in a request Copy is second, so neither Reply nor Edit is there
+        // in a request: our "On my way" (four up; with a composer React, Reply, Edit, Copy, Delete
+        // for Everyone…) has Copy first in both menus, and our failed "Running a bit late" (one
+        // up; with a composer React, Reply, Copy, Retry) has Copy last, and no Retry by its time
         request(&mut cx, true);
         tab_to(&mut cx, "messages");
-        cx.simulate_keystrokes("up up up up enter down down enter");
+        cx.simulate_keystrokes("up up up up enter down enter");
         assert_eq!(copied(&mut cx), on_my_way, "the keys' menu");
         right_click(&mut cx);
-        cx.simulate_keystrokes("down down enter");
+        cx.simulate_keystrokes("down enter");
         assert_eq!(copied(&mut cx), on_my_way, "the right-click menu");
+        cx.simulate_keystrokes("down down down enter up enter");
+        assert_eq!(copied(&mut cx).as_deref(), Some("Running a bit late"));
         assert_eq!(bar(&cx), None);
+        assert!(!retry(&mut cx), "no Retry by its time");
 
-        // with a composer, both offer them
+        // with a composer, all of them
         request(&mut cx, false);
+        tab_to(&mut cx, "messages");
+        cx.simulate_keystrokes("enter up enter");
+        assert_eq!(copied(&mut cx), None, "Retry last, not Copy");
+        assert!(retry(&mut cx), "Retry by its time");
+        tab_to(&mut cx, "messages");
+        cx.simulate_keystrokes("up up up");
         right_click(&mut cx);
         cx.simulate_keystrokes("down down enter");
         assert_eq!(

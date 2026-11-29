@@ -309,7 +309,7 @@ fn row_button(id: &'static str, name: &str, label: &'static str, p: Palette) -> 
         .rounded_full()
 }
 
-/// The bubble, with the menu, Reply (where its menu has it) and React beside it on hover (React
+/// The bubble, with the menu, Reply and React (where its menu has them) beside it on hover (React
 /// nearest the bubble), in the room the row keeps beside it, so they don't narrow it; and, opened
 /// from the keys, its menu under it.
 pub(in crate::app) fn beside(bubble: Div, row: &Rc<RowActions>, outgoing: bool, act: &ActionCx, p: Palette) -> Div {
@@ -322,7 +322,8 @@ pub(in crate::app) fn beside(bubble: Div, row: &Rc<RowActions>, outgoing: bool, 
     if row.deleted {
         return wrap;
     }
-    let react = {
+    // as the menu: none where there is no composer
+    let react = row.items.contains(&Item::React).then(|| {
         let (app, k, act) = (act.app.clone(), row.key.clone(), act.clone());
         let row = row.clone();
         // controlled: a picker whose row scrolled away and back shows again, as `picking` says
@@ -338,8 +339,7 @@ pub(in crate::app) fn beside(bubble: Div, row: &Rc<RowActions>, outgoing: bool, 
                 let _ = app.update(cx, |app, cx| app.set_picking(&k, *open, cx));
             })
             .content(move |_, _, cx| picker(&row, &act, cx.entity(), p))
-    };
-    // as the menu: none where there is no composer
+    });
     let reply = row
         .items
         .contains(&Item::Reply)
@@ -363,11 +363,11 @@ pub(in crate::app) fn beside(bubble: Div, row: &Rc<RowActions>, outgoing: bool, 
             .pr(px(2.))
             .child(more)
             .children(reply)
-            .child(react),
+            .children(react),
         false => buttons
             .left(relative(1.))
             .pl(px(2.))
-            .child(react)
+            .children(react)
             .children(reply)
             .child(more),
     };
@@ -645,7 +645,7 @@ pub(in crate::app) fn pill(row: &Rc<RowActions>, outgoing: bool, act: &ActionCx,
     )
 }
 
-/// Who reacted with what; ours can be taken back.
+/// Who reacted with what; ours can be taken back where the chat can be reacted in.
 fn reactors(row: &Rc<RowActions>, act: &ActionCx, popover: Entity<PopoverState>) -> Div {
     v_flex()
         // where a window test finds it (recorded only in debug builds with `snapshot`)
@@ -657,7 +657,7 @@ fn reactors(row: &Rc<RowActions>, act: &ActionCx, popover: Entity<PopoverState>)
                 .gap(px(8.))
                 .child(emoji.clone())
                 .child(div().flex_1().child(name.clone()));
-            if !ours {
+            if !ours || !row.items.contains(&Item::React) {
                 return line;
             }
             let (popover, emoji) = (popover.clone(), emoji.clone());

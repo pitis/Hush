@@ -230,7 +230,7 @@ pub enum Demo {
     ChatMenu,
     /// A message request open: its answers in place of the composer.
     Request,
-    /// That request, its message's menu opened from the keys: no Reply.
+    /// That request, its message's menu opened from the keys: only Copy.
     RequestMenu,
     /// The archived chats listed.
     Archive,

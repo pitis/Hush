@@ -1043,7 +1043,9 @@ fn render_row(row: &Row, out_fill: &Background, act: &ActionCx, this: &WeakEntit
         .when(row.disappears, |this| this.child(icon("hourglass", 10., meta_color)))
         .child(row.time.clone())
         .children(row.status.map(|s| match s {
-            MessageStatus::Failed => actions::view::retry(&row.actions, act, p),
+            MessageStatus::Failed if row.actions.items.contains(&actions::Item::Retry) => {
+                actions::view::retry(&row.actions, act, p)
+            }
             s => tick(s, 10., meta_color, behind, p),
         }));
     let line = h_flex()
