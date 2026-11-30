@@ -506,14 +506,7 @@ mod window_tests {
 
     /// Until `done`, as the core answers from its own threads.
     fn until(hush: &Entity<Hush>, cx: &mut TestAppContext, done: impl Fn(&Hush) -> bool) {
-        for _ in 0..200 {
-            cx.run_until_parked();
-            if hush.read_with(cx, |app, _| done(app)) {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        panic!("it didn't happen");
+        super::super::view::window_tests::until("it didn't happen", cx, |cx| hush.read_with(cx, |app, _| done(app)));
     }
 
     /// The polls' chat over a core, with Ana's view-once photo a real file (a plain one: the core

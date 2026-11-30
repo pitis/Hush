@@ -2083,6 +2083,12 @@ mod window_tests {
         };
         cx.update(|window, cx| hush.read(cx).composer.focus_handle(cx).focus(window, cx));
         assert!(composer(&mut cx));
+        // its message (the third) brought to the top: after midnight a day line between the newer
+        // ones lifts it under the chat's header
+        hush.update(&mut cx, |app, cx| {
+            app.timeline.update(cx, |t, cx| t.scroll_to_item(2, cx))
+        });
+        cx.run_until_parked();
         let photo = cx.debug_bounds("file-3").expect("drawn").center();
         cx.simulate_click(photo, Modifiers::none());
         assert!(said(&hush, &mut cx).starts_with("Couldn't download the file: "));

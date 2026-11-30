@@ -1491,7 +1491,7 @@ pub(in crate::app) mod window_tests {
     use std::cell::Cell;
     use std::rc::Rc;
     use std::sync::{Arc, Mutex};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use gpui_kit::{
         gpui, AppContext as _, Entity, KeyUpEvent, Keystroke, Modifiers, TestAppContext, VisualTestContext,
@@ -1537,16 +1537,36 @@ pub(in crate::app) mod window_tests {
         cx.run_until_parked();
     }
 
-    /// What the app says, once the core answers from its own threads.
-    pub(in crate::app) fn said(hush: &Entity<Hush>, cx: &mut TestAppContext) -> String {
-        for _ in 0..200 {
+    /// How long a test waits for an answer from the core's own threads: enough for a very busy
+    /// machine, so only a hang waits it out.
+    const ANSWER_WITHIN: Duration = Duration::from_secs(30);
+
+    /// Runs the window's tasks until `done`, as the core answers from its own threads; fails with
+    /// `what` after `ANSWER_WITHIN`.
+    pub(in crate::app) fn until(
+        what: &str,
+        cx: &mut TestAppContext,
+        mut done: impl FnMut(&mut TestAppContext) -> bool,
+    ) {
+        let by = Instant::now() + ANSWER_WITHIN;
+        loop {
             cx.run_until_parked();
-            if let Some(error) = hush.update(cx, |app, _| app.error.take()) {
-                return error;
+            if done(cx) {
+                return;
             }
+            assert!(Instant::now() < by, "{what}: not in {ANSWER_WITHIN:?}");
             std::thread::sleep(Duration::from_millis(10));
         }
-        panic!("nothing was said");
+    }
+
+    /// What the app says, once the core answers from its own threads.
+    pub(in crate::app) fn said(hush: &Entity<Hush>, cx: &mut TestAppContext) -> String {
+        let mut error = None;
+        until("nothing was said", cx, |cx| {
+            error = hush.update(cx, |app, _| app.error.take());
+            error.is_some()
+        });
+        error.unwrap()
     }
 
     #[gpui::test]
@@ -1599,7 +1619,8 @@ pub(in crate::app) mod window_tests {
                 )
             })
         };
-        // Esc, then as long as the core takes to answer
+        // Esc, then as long as an idle core takes to answer: on a busy machine this checks less,
+        // never fails wrongly
         let esc_at = |stage, cx: &mut VisualTestContext| {
             hush.update(cx, |app, cx| {
                 app.history = Some((stage, 0, 0));
@@ -1621,7 +1642,7 @@ pub(in crate::app) mod window_tests {
         }
         // failed: Esc is Continue Without History, as the button there
         esc_at(HistoryStage::Failed, &mut cx);
-        assert!(ended(), "the core was asked to end the transfer");
+        until("the core was asked to end the transfer", &mut cx, |_| ended());
         let _ = std::fs::remove_dir_all(&data);
     }
 

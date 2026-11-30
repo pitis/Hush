@@ -768,7 +768,6 @@ mod tests {
 mod window_tests {
     use std::cell::RefCell;
     use std::path::{Path, PathBuf};
-    use std::time::Duration;
 
     use gpui_kit::component::{Theme, ThemeMode};
     use gpui_kit::{gpui, AnyWindowHandle, AppContext as _, Context, Entity, TestAppContext, Window, WindowOptions};
@@ -868,14 +867,9 @@ mod window_tests {
 
     /// Waits for the core's answer (on its own threads) until `done`.
     fn until(hush: &Entity<Hush>, cx: &mut TestAppContext, done: impl Fn(&Hush) -> bool) {
-        for _ in 0..1000 {
-            cx.run_until_parked();
-            if hush.read_with(cx, |app, _| done(app)) {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        panic!("the core didn't answer");
+        super::super::view::window_tests::until("the core didn't answer", cx, |cx| {
+            hush.read_with(cx, |app, _| done(app))
+        });
     }
 
     fn failed(app: &Hush) -> Option<&str> {

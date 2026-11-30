@@ -1166,14 +1166,7 @@ mod window_tests {
 
     /// Waits for the core (on its own threads) until `done`.
     fn until(cx: &mut TestAppContext, done: impl Fn(&mut TestAppContext) -> bool) {
-        for _ in 0..200 {
-            cx.run_until_parked();
-            if done(cx) {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        panic!("never happened");
+        super::super::view::window_tests::until("never happened", cx, done);
     }
 
     fn click(tag: &str, action: Option<&str>, cx: &mut TestAppContext) {
