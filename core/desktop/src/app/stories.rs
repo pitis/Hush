@@ -750,8 +750,7 @@ mod window_tests {
             app.set_messages(fewer, cx);
         });
         assert!(hush.read_with(cx, |app, _| decoded(app)));
-        // both of Ana's seen: nothing is left asking the core as the test ends (one closing as the
-        // test binary exits crashes it)
+        // both of Ana's seen: nothing is left asking the core as the test ends
         until(&hush, cx, |app| {
             app.stories.list.iter().filter(|s| s.author == ANA).all(|s| s.viewed)
         });

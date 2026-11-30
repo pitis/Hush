@@ -785,9 +785,6 @@ pub(in crate::app) mod window_tests {
         let dir = data.join("core");
         std::fs::create_dir_all(&dir).unwrap();
         let client = sig_core::Client::open(dir.to_str().unwrap().into(), "ab".repeat(32), Arc::new(Quiet)).unwrap();
-        // never dropped: a database still closing as the test binary exits crashes it (SQLCipher's
-        // exit handler frees what the close uses; the core's own tests wait for theirs)
-        std::mem::forget(client.clone());
         hush.update(cx, |app, _| app.client = Some(client));
     }
 

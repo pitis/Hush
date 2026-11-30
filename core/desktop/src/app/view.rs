@@ -1607,8 +1607,6 @@ pub(in crate::app) mod window_tests {
             Arc::new(Kept(events.clone())),
         )
         .unwrap();
-        // never dropped: see `with_core`
-        std::mem::forget(client.clone());
         hush.update(&mut cx, |app, _| app.client = Some(client));
         cx.executor().allow_parking();
         let ended = || {

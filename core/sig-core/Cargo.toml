@@ -77,5 +77,11 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["f
 # first write. Apple platforms keep CommonCrypto. The version is `[patch.crates-io]`'s.
 libsqlite3-sys = { version = "0.36.0", features = ["bundled-sqlcipher-custom-crypto"] }
 
+[features]
+# for the test builds of crates on the core, through their [dev-dependencies] only (never the app):
+# at exit, ends the cores still running and waits for databases still closing, as the core's own
+# tests do (`test_exit`)
+test-exit = []
+
 [dev-dependencies]
 tokio = { version = "1.48", features = ["rt", "rt-multi-thread", "macros", "test-util"] }

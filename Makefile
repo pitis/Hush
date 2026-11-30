@@ -41,6 +41,8 @@ lint: ## rustfmt check, clippy -D warnings
 	cd core && cargo clippy --all-targets -q -- -D warnings
 	@# the app's window tests build only with this feature
 	cd core && cargo clippy --all-targets --features hush-desktop/snapshot -q -- -D warnings
+	@# the app as it ships: the two above build the core with its tests' `test-exit` feature
+	cd core && cargo clippy -p hush-desktop -q -- -D warnings
 
 test: ## The Rust tests, the app's window tests too
 	@# the window tests build only with this feature (workspace-wide, so the core's dependencies

@@ -61,14 +61,26 @@ pub struct Client {
 impl Drop for Client {
     /// Stops the core thread and waits for it, so the data directory is free when this returns.
     fn drop(&mut self) {
+        self.end_core();
+    }
+}
+
+impl Client {
+    fn end_core(&self) {
         drop(self.commands.lock().ok().and_then(|mut c| c.take()));
         if let Some(t) = self.thread.lock().ok().and_then(|mut t| t.take()) {
             let _ = t.join();
         }
     }
-}
 
-impl Client {
+    /// Ends the core as `drop` does, for one still open as a test binary exits (`test_exit`).
+    /// Returns how many connections its database keeps open, idle for good.
+    #[cfg(any(test, feature = "test-exit"))]
+    pub(crate) fn end_at_exit(&self) -> usize {
+        self.end_core();
+        self.db.pool().size() as usize
+    }
+
     /// Files (or a sticker: its image is the one file) as a pending message; see `send_attachments`.
     async fn queue_files(
         &self,
@@ -667,7 +679,7 @@ impl Client {
             linked.clone(),
             own_aci.clone(),
         )?;
-        Ok(Arc::new(Self {
+        let client = Arc::new(Self {
             commands: Mutex::new(Some(h.commands)),
             thread: Mutex::new(Some(h.thread)),
             db: h.projection,
@@ -684,7 +696,10 @@ impl Client {
             sent_jobs: Default::default(),
             #[cfg(test)]
             folder_hook: Default::default(),
-        }))
+        });
+        #[cfg(any(test, feature = "test-exit"))]
+        crate::test_exit::opened(&client);
+        Ok(client)
     }
 
     /// Our own ACI once linked; own messages carry it as their author.

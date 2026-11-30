@@ -317,6 +317,47 @@ mod tests {
         drop::<Arc<_>>(first);
         std::fs::remove_dir_all(&folder).unwrap();
     }
+
+    /// The folder `left_open` leaves a core open over, when this binary runs it alone.
+    #[cfg(unix)]
+    const LEFT_OPEN: &str = "HUSH_TEST_LEFT_OPEN";
+
+    /// A core a test leaves open (a GPUI task can keep one) still runs, and queries, as the test
+    /// binary exits: sig-core's exit handler ends it before SQLCipher's handler runs.
+    #[cfg(unix)]
+    #[test]
+    fn a_core_left_open_is_ended_as_the_test_binary_exits() {
+        let folder = folder("left-open");
+        let ran = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "app::running::tests::left_open", "-q"])
+            .env(LEFT_OPEN, &folder)
+            .output()
+            .unwrap();
+        assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// Leaves a core open, and fails at the very end of the exit if it still holds its folder:
+    /// registered before any database opens, this exit handler runs after every other.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "run alone by a_core_left_open_is_ended_as_the_test_binary_exits"]
+    fn left_open() {
+        static FOLDER: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        extern "C" fn last() {
+            let lock = std::fs::File::open(FOLDER.get().unwrap().join(".lock"));
+            if !lock.is_ok_and(|l| l.try_lock().is_ok()) {
+                unsafe { libc::_exit(1) };
+            }
+        }
+        let Some(folder) = std::env::var_os(LEFT_OPEN) else {
+            return;
+        };
+        let folder = FOLDER.get_or_init(|| folder.into());
+        unsafe { libc::atexit(last) };
+        let (events, _) = unbounded();
+        std::mem::forget(open(&home(folder), events).unwrap());
+    }
 }
 
 /// In a real (headless) window over the made-up chats.
@@ -382,8 +423,6 @@ mod window_tests {
     /// The app's core over `dir`, with Ana's draft from the last launch, once its drafts are read.
     fn with_core(dir: &Path, hush: &Entity<Hush>, cx: &mut TestAppContext) -> Arc<Client> {
         let client = reopen(dir);
-        // never dropped: a database still closing as the test binary exits crashes it
-        std::mem::forget(client.clone());
         let set = client.set_draft(format!("c:{ANA}"), "for ana".into());
         futures::executor::block_on(Compat::new(set)).unwrap();
         let writer = hush.update(cx, |app, cx| app.load_drafts(client.clone(), cx));
