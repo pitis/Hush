@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Builds the release app into a signed Hush.app (macOS): Info.plist, the icon compiled from
-# core/desktop/AppIcon.icon, the hardened runtime. Signed with the owner's Apple Development
-# identity (team 95KQ82C586) when it is in the keychain, which then trusts every rebuild; else
-# ad-hoc. Built in a .noindex folder, which Spotlight skips, and unregistered from LaunchServices:
-# the Dock and Spotlight open only the installed copy (until this one is opened).
+# core/desktop/AppIcon.icon, the hardened runtime with the microphone allowed (calls). Signed with
+# the owner's Apple Development identity (team 95KQ82C586) when it is in the keychain, which then
+# trusts every rebuild; else ad-hoc. Built in a .noindex folder, which Spotlight skips, and
+# unregistered from LaunchServices: the Dock and Spotlight open only the installed copy (until this
+# one is opened).
 # Usage: scripts/bundle.sh [--install]   (make bundle; make install also puts it in /Applications)
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -49,13 +50,15 @@ cat >"$APP/Contents/Info.plist" <<EOF
 	<string>$MIN_MACOS</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Hush uses the microphone for voice calls.</string>
 </dict>
 </plist>
 EOF
 
 # Assets.car (macOS 26's layered icon) and AppIcon.icns (earlier systems'), and the keys naming them
-partial=$(mktemp)
-trap 'rm -f "$partial"' EXIT
+partial=$(mktemp) entitlements=$(mktemp)
+trap 'rm -f "$partial" "$entitlements"' EXIT
 out=$(xcrun actool "$ROOT/core/desktop/AppIcon.icon" --compile "$APP/Contents/Resources" --platform macosx \
   --minimum-deployment-target "$MIN_MACOS" --app-icon AppIcon --output-partial-info-plist "$partial" \
   --output-format human-readable-text --errors --warnings) || { echo "$out" >&2; exit 1; }
@@ -82,7 +85,19 @@ if [ "$identity" = - ]; then
   echo "  -p codesigning lists them): signed ad-hoc. The keychain trusts this build only: Hush asks" >&2
   echo "  for its key again after every rebuild (Always Allow)." >&2
 fi
-codesign --force --sign "$identity" --options runtime --timestamp=none "$APP"
+# only what the hardened runtime would otherwise deny: the microphone, for voice calls (no camera:
+# calls are voice only; RingRTC needs no JIT, unsigned memory or outside libraries)
+cat >"$entitlements" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>com.apple.security.device.audio-input</key>
+	<true/>
+</dict>
+</plist>
+EOF
+codesign --force --sign "$identity" --options runtime --entitlements "$entitlements" --timestamp=none "$APP"
 codesign --verify --strict --deep -vv "$APP"
 # -10814: this copy isn't registered, the usual case
 out=$("$LSREGISTER" -u "$APP" 2>&1) || [[ $out == *-10814* ]] || echo "⚠ LaunchServices still lists $APP: $out" >&2

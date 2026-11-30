@@ -26,6 +26,7 @@ use crate::text;
 mod actions;
 pub mod attach;
 pub mod backup;
+mod calls;
 mod chats;
 pub mod compose;
 pub mod core_log;
@@ -197,6 +198,8 @@ pub struct Hush {
     previews: previews::Previews,
     /// The open chat's events among its messages.
     events: events::Events,
+    /// The voice call, and its panel over the chats.
+    calls: calls::Calls,
     options: options::Options,
     settings: settings::Settings,
     /// The open core's events, handled; dropped with this state when it starts over, so an old
@@ -548,6 +551,7 @@ impl Hush {
             compose: Default::default(),
             previews: Default::default(),
             events: Default::default(),
+            calls: Default::default(),
             options: Default::default(),
             settings: Default::default(),
             listening: Task::ready(()),
@@ -651,6 +655,12 @@ impl Hush {
                     crate::Demo::AddMembers => app.demo_group(Some(false), window, cx),
                     _ => {}
                 }
+            }
+            crate::Demo::Call(phase) => {
+                app.screen = Screen::Chats;
+                app.chats = crate::demo::chats();
+                app.demo_events(cx);
+                app.demo_call(phase, cx);
             }
             crate::Demo::Events
             | crate::Demo::ChatStyle
@@ -877,8 +887,13 @@ impl Hush {
             } => self.typing_event(conversation_id, who, started, cx),
             // their message is in: they stopped (not every app says so); it notified above
             CoreEvent::NewMessage { conversation_id, key } => self.typing_event(conversation_id, key.author, false, cx),
-            // not in this version: calls (a reaction shows with its message's
-            // `MessageChanged`; `NewReaction` notifies in the match above)
+            CoreEvent::CallChanged {
+                conversation_id,
+                phase,
+                reason,
+            } => self.call_changed(conversation_id, phase, reason, cx),
+            // a reaction shows with its message's `MessageChanged`; `NewReaction` notifies in the
+            // match above
             _ => return,
         }
         // a dialog belongs to the chats it was over: linking again doesn't bring it back

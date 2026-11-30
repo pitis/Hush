@@ -198,6 +198,20 @@ pub fn timed_chat() -> (Vec<Message>, Vec<ChatEvent>) {
     (messages, events)
 }
 
+/// A call's microphones and speakers, the built-in ones in use.
+pub fn audio_devices() -> sig_core::AudioDevices {
+    let device = |id: &str, name: &str| sig_core::AudioDevice {
+        id: id.into(),
+        name: name.into(),
+    };
+    sig_core::AudioDevices {
+        inputs: vec![device("mic", "Built-in Microphone"), device("headset-mic", "Headset")],
+        outputs: vec![device("speakers", "Built-in Speakers"), device("headset", "Headset")],
+        current_input: Some("mic".into()),
+        current_output: Some("speakers".into()),
+    }
+}
+
 /// A made-up safety number with Ana: its digits, and bytes for its code, as many as a real one's.
 pub fn safety_number() -> (String, Vec<u8>) {
     let digits = "053168194274630518092736415280937164052839174605283917460528391746";

@@ -32,8 +32,8 @@ The feasibility spike (2026-10-16) retired the ticket's "largest risk":
 ## Decisions (owner, 2026-10-16)
 1. **Voice only for now.** M3 ships 1:1 voice calls; video is deferred to its own later stage
    (M3b), group calls later still (M3c, its own spec). The owner's words: "lets do JUST voice
-   for now. we can put video for later." This spec's build scope is therefore M3a; the M3b
-   notes stay as the agreed direction for later.
+   for now. we can put video for later." This spec's build scope is therefore M3a. M3b is
+   dropped (owner, 2026-11-30: "calls yes, video calls, no"); its notes stay as history.
 2. **Use the `ringrtc` crate with Signal's prebuilt WebRTC**, pinned by tag (v2.72.1), like
    presage is pinned by rev. The prebuilt is fetched at build time from Signal's artifact
    bucket and checksum-verified by ringrtc's own build script. Bumps happen in their own PR.
@@ -61,8 +61,8 @@ The feasibility spike (2026-10-16) retired the ticket's "largest risk":
 - TURN/STUN relay fetch from the chat server.
 - Mic permission flow (`NSMicrophoneUsageDescription`, TCC prompt on first call).
 
-**Out for now — M3b (later, agreed direction):** 1:1 video — camera capture, incoming
-rendering, camera toggle, camera permission.
+**Out — M3b, dropped 2026-11-30:** 1:1 video — camera capture, incoming rendering, camera
+toggle, camera permission.
 
 **Out (M3c and later):** group calls, call links, screen share, call history sync
 (`SyncMessage::CallEvent` beyond timeline events), stories. Also out: ringing multiple linked
@@ -100,7 +100,12 @@ New core code lives in `core/sig-core/src/calls/`.
   - Incoming: ringing notification with Accept/Decline actions (and in-app banner when active);
     ring sound respects the notification settings.
   - Chat header gains a phone button in direct chats; the timeline shows call events.
-  - `Info.plist`: `NSMicrophoneUsageDescription` (M3b: `NSCameraUsageDescription`).
+  - `Info.plist`: `NSMicrophoneUsageDescription` (no camera: M3b is dropped).
+  - The desktop app (`core/desktop`, GPUI, #149): voice only. Its one window holds the call as
+    a panel over the chats (`app/calls`), which hides mid-call and comes back from the chat's
+    button; the ring and the missed-call notification go through its notifications, without
+    Accept/Decline on the ring itself. `scripts/bundle.sh` gives Hush.app the microphone text
+    and the `com.apple.security.device.audio-input` entitlement.
 
 ## Data flow (1:1 voice)
 1. **Outgoing:** app `start_call` → manager `call()` → RingRTC asks `SignalingSender` for an
@@ -160,5 +165,5 @@ CoreAudio, AudioToolbox, CoreGraphics and libc++ (WebRTC and cubeb are C++).
 ## Estimate
 - M3a voice: dependency + bridge + relays ~2–3 days; actor/client wiring ~2 days; app UI +
   notifications ~2–3 days; phone testing throughout. Roughly 1.5 weeks.
-- M3b video: frame paths + capture + rendering ~1 week.
+- M3b video (dropped): frame paths + capture + rendering ~1 week.
 - M3c group calls: separate spec; order of 1–2 weeks.

@@ -1,7 +1,8 @@
-//! Notifications of new messages and of reactions to ours, and the unread count on the Dock or the
-//! launcher (the Mac app's `Notifications.swift`, `AppStore.notify` and `ChatList.badge`). With its
-//! content shown, a message's notification has Reply (typed into it) and Mark as Read; it asks for
-//! the system's sound and groups by chat, as far as each platform lets it. Windows' toasts do all
+//! Notifications of new messages, of reactions to ours and of calls (ringing, missed), and the
+//! unread count on the Dock or the launcher (the Mac app's `Notifications.swift`, `AppStore.notify`
+//! and `ChatList.badge`). With its content shown, a message's notification has Reply (typed into
+//! it) and Mark as Read; it asks for the system's sound and groups by chat, as far as each platform
+//! lets it. Windows' toasts do all
 //! three, a chat's under its name (`toast`), and so does macOS's Notification Center, a chat's in its
 //! thread, shown only from the app bundle (`center`). Linux's freedesktop notifications ask for the
 //! message sound (played where the server plays sounds) and have Reply where the server takes a
@@ -29,6 +30,8 @@ pub const APP_ID: &str = "dev.pitis.hush";
 const MARK_READ: &str = "mark-read";
 /// The action of a reply typed into a notification (on Windows also its box's id).
 const REPLY: &str = "reply";
+/// The ring of a chat's incoming call, after its chat's opaque id in the tag: one per chat.
+const RING: &str = "call";
 /// What to do after a reply that wasn't sent (`AppStore.replyFailed`).
 const SEND_AGAIN: &str = "Open the chat to send it again.";
 /// How long a click on a notification waits for the core and the chats (one that launched Hush),
@@ -54,10 +57,10 @@ use toast as system;
 struct Shown {
     tag: String,
     chat: String,
-    /// The message it is about (ours, for a reaction); none for a reply not sent.
+    /// The message it is about (ours, for a reaction); none for a reply not sent or a call.
     key: Option<MessageKey>,
     /// A message's: its chat is unread for it, so reading the chat takes it back with the chat's
-    /// others (`of_read`). A reaction, or a reply not sent, doesn't make its chat unread.
+    /// others (`of_read`). A reaction, a reply not sent or a call doesn't make its chat unread.
     unread: bool,
 }
 
@@ -558,6 +561,69 @@ impl Hush {
             unread: false,
         };
         self.post(shown, "Reply not sent".into(), then.into(), false, None, cx);
+    }
+
+    /// A call from `chat` (named `name`) rings, while the window isn't in front; a click opens Hush
+    /// on the caller's chat, under the call's panel unless it was hidden
+    /// (`Notifications.incomingCall`).
+    /// shortcut: no Accept or Decline on the notification itself, as the Mac app's had; add them
+    /// to each system's notifications (`center`, `toast`, `freedesktop`) if answering from it
+    /// matters.
+    pub(super) fn ring(&mut self, chat: &str, name: &str, cx: &mut Context<Self>) {
+        self.call_notification(chat, RING.into(), name, "Incoming voice call", false, cx);
+    }
+
+    /// The ring of `chat`'s call stops: it was answered, declined or is over.
+    pub(super) fn unring(&mut self, chat: &str, cx: &mut Context<Self>) {
+        let Some(client) = &self.client else { return };
+        let tag = format!("{}|{RING}", client.opaque_id(chat.to_owned()));
+        self.notifications.take(|s| s.tag == tag);
+        dismiss(&tag, cx);
+    }
+
+    /// We never answered `chat`'s call and the caller gave up: said whether or not the window is in
+    /// front (`Notifications.missedCall`).
+    pub(super) fn missed_call(&mut self, chat: &str, name: &str, cx: &mut Context<Self>) {
+        let what = format!("call-missed|{}", chrono::Utc::now().timestamp_millis());
+        self.call_notification(chat, what, name, "Missed voice call", true, cx);
+    }
+
+    /// A call's notification, tagged `<chat>|<what>`: none when they're off, and "Hush" for its
+    /// title where names aren't shown (`Notifications.callTitle`); `always`: also in front.
+    fn call_notification(
+        &mut self,
+        chat: &str,
+        what: String,
+        name: &str,
+        body: &str,
+        always: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(client) = &self.client else { return };
+        let setting = settings::chosen::<NotificationContent>(cx);
+        let title = match setting {
+            NotificationContent::Off => return,
+            NotificationContent::NoNameOrMessage => "Hush".to_owned(),
+            NotificationContent::NameOnly | NotificationContent::NameAndMessage => name.to_owned(),
+        };
+        if !always && self.in_front() {
+            return;
+        }
+        let tag = format!("{}|{what}", client.opaque_id(chat.to_owned()));
+        let posted = Posted {
+            tag: tag.clone(),
+            title,
+            body: body.into(),
+            actions: false,
+            chat_name: chat_name(setting, name, None),
+        };
+        show(posted, cx);
+        self.notifications.add(Shown {
+            tag,
+            chat: chat.to_owned(),
+            key: None,
+            unread: false,
+        });
     }
 }
 
