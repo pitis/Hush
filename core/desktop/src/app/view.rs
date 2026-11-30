@@ -1537,12 +1537,14 @@ pub(in crate::app) mod window_tests {
         cx.run_until_parked();
     }
 
-    /// How long a test waits for an answer from the core's own threads: enough for a very busy
-    /// machine, so only a hang waits it out.
-    const ANSWER_WITHIN: Duration = Duration::from_secs(30);
+    /// How long a test waits for an answer from the core's own threads: enough for the slowest, a
+    /// backup's key derivation (Argon2, seconds in a debug build), on a very busy machine, so only
+    /// a hang waits it out.
+    const ANSWER_WITHIN: Duration = Duration::from_secs(60);
 
     /// Runs the window's tasks until `done`, as the core answers from its own threads; fails with
-    /// `what` after `ANSWER_WITHIN`.
+    /// `what` after `ANSWER_WITHIN`, at the line that waited.
+    #[track_caller]
     pub(in crate::app) fn until(
         what: &str,
         cx: &mut TestAppContext,
@@ -1559,7 +1561,9 @@ pub(in crate::app) mod window_tests {
         }
     }
 
-    /// What the app says, once the core answers from its own threads.
+    /// What the app says, once the core answers from its own threads; taken, so the next `said`
+    /// waits for a new one.
+    #[track_caller]
     pub(in crate::app) fn said(hush: &Entity<Hush>, cx: &mut TestAppContext) -> String {
         let mut error = None;
         until("nothing was said", cx, |cx| {
@@ -1619,8 +1623,8 @@ pub(in crate::app) mod window_tests {
                 )
             })
         };
-        // Esc, then as long as an idle core takes to answer: on a busy machine this checks less,
-        // never fails wrongly
+        // Esc, then 2 s, ample for an idle core: on a busy machine the checks that it keeps the
+        // transfer catch less, and the last one waits with `until`, so none fails wrongly
         let esc_at = |stage, cx: &mut VisualTestContext| {
             hush.update(cx, |app, cx| {
                 app.history = Some((stage, 0, 0));

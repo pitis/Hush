@@ -661,6 +661,7 @@ mod window_tests {
     }
 
     /// Until `done`, as the core answers from its own threads.
+    #[track_caller]
     fn until(hush: &Entity<Hush>, cx: &mut TestAppContext, done: impl Fn(&Hush) -> bool) {
         super::super::view::window_tests::until("it didn't happen", cx, |cx| hush.read_with(cx, |app, _| done(app)));
     }

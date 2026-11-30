@@ -2083,10 +2083,10 @@ mod window_tests {
         };
         cx.update(|window, cx| hush.read(cx).composer.focus_handle(cx).focus(window, cx));
         assert!(composer(&mut cx));
-        // its message (the third) brought to the top: after midnight a day line between the newer
-        // ones lifts it under the chat's header
+        // its message (the third) brought to the top: just after midnight a day line between the
+        // newer ones lifts the photo's centre past the timeline's top, onto the chat's header
         hush.update(&mut cx, |app, cx| {
-            app.timeline.update(cx, |t, cx| t.scroll_to_item(2, cx))
+            app.timeline.update(cx, |t, cx| assert!(t.scroll_to_item(2, cx)))
         });
         cx.run_until_parked();
         let photo = cx.debug_bounds("file-3").expect("drawn").center();
@@ -2094,7 +2094,9 @@ mod window_tests {
         assert!(said(&hush, &mut cx).starts_with("Couldn't download the file: "));
         assert!(composer(&mut cx), "the click left the keys where they were");
         assert_eq!(cx.debug_bounds("focused file-3"), None);
-        // a right-click's menu, closed, hands them back to the composer too
+        // a right-click's menu, closed, hands them back to the composer too; ours is the newest
+        hush.update(&mut cx, |app, cx| app.timeline.update(cx, |t, cx| t.scroll_to_end(cx)));
+        cx.run_until_parked();
         let ours = cx.debug_bounds("file-7").expect("drawn").center();
         cx.simulate_mouse_down(ours, MouseButton::Right, Modifiers::none());
         cx.simulate_mouse_up(ours, MouseButton::Right, Modifiers::none());

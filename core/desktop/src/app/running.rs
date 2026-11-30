@@ -396,6 +396,7 @@ mod window_tests {
 
     /// Runs the window's tasks until `done`, letting the core and later launches answer from
     /// their own threads.
+    #[track_caller]
     fn until(what: &str, cx: &mut TestAppContext, done: impl FnMut(&mut TestAppContext) -> bool) {
         cx.executor().allow_parking();
         super::super::view::window_tests::until(what, cx, done);

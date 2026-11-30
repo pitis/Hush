@@ -1165,6 +1165,7 @@ mod window_tests {
     }
 
     /// Waits for the core (on its own threads) until `done`.
+    #[track_caller]
     fn until(cx: &mut TestAppContext, done: impl Fn(&mut TestAppContext) -> bool) {
         super::super::view::window_tests::until("never happened", cx, done);
     }

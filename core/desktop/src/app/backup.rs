@@ -476,8 +476,8 @@ mod window_tests {
         });
     }
 
-    /// Waits for the core's answer (on its own threads) until `done`: in a debug build, a backup's
-    /// key derivation (Argon2) alone takes seconds.
+    /// Waits for the core's answer (on its own threads) until `done`.
+    #[track_caller]
     fn until(hush: &Entity<Hush>, cx: &mut TestAppContext, done: impl Fn(&Hush) -> bool) {
         super::super::view::window_tests::until("the core didn't answer", cx, |cx| {
             hush.read_with(cx, |app, _| done(app))
