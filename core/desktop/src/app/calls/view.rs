@@ -130,7 +130,15 @@ impl Hush {
                     false,
                     cx,
                 ))
-                .child(devices("call-microphone", "mic", "Microphone", inputs, input, true, cx))
+                .child(devices(
+                    "call-microphone",
+                    "mic-vocal",
+                    "Microphone",
+                    inputs,
+                    input,
+                    true,
+                    cx,
+                ))
                 .child(
                     Button::new("call-hang-up")
                         .debug_selector(|| "call-hang-up".into())
