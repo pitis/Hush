@@ -73,8 +73,8 @@ impl Client {
         }
     }
 
-    /// As `drop` does, for a core still open as a test binary exits (`test_exit`): the connections
-    /// left open, idle for good.
+    /// Ends the core as `drop` does, for one still open as a test binary exits (`test_exit`).
+    /// Returns how many connections its database keeps open, idle for good.
     #[cfg(any(test, feature = "test-exit"))]
     pub(crate) fn end_at_exit(&self) -> usize {
         self.end_core();

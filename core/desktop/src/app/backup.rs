@@ -659,6 +659,7 @@ mod window_tests {
         let reopened = sig_core::Client::open(dir, "ab".repeat(32), Arc::new(Quiet)).unwrap();
         let drafts = futures::executor::block_on(Compat::new(reopened.drafts())).unwrap();
         assert_eq!(drafts.into_iter().collect::<Vec<_>>(), [marker()]);
+        drop(reopened);
         std::fs::remove_dir_all(&from).unwrap();
         std::fs::remove_dir_all(&to).unwrap();
     }

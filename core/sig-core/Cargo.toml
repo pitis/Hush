@@ -78,8 +78,9 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["f
 libsqlite3-sys = { version = "0.36.0", features = ["bundled-sqlcipher-custom-crypto"] }
 
 [features]
-# test binaries of the crates on the core (the desktop app's) end its cores still running and wait
-# for its databases still closing at exit, as the core's own do (`test_exit`)
+# for the test builds of crates on the core, through their [dev-dependencies] only (never the app):
+# at exit, ends the cores still running and waits for databases still closing, as the core's own
+# tests do (`test_exit`)
 test-exit = []
 
 [dev-dependencies]

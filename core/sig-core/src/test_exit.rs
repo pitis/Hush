@@ -1,10 +1,12 @@
-//! Test binaries only: the core's, and with `test-exit` the desktop app's. sqlx closes a dropped
-//! connection on its own worker thread, after the drop returns, so the last tests' databases can
-//! still be closing as the test binary exits. SQLCipher's exit handler then frees what an encrypted
-//! database's close still uses: SIGSEGV after `test result: ok`. A core still running then (a test's
-//! task, never to run again, holds its `Client`) queries by itself: it is ended first.
+//! Test binaries only: the core's, and those of crates that turn on `test-exit`. sqlx closes a
+//! dropped connection on its own worker thread, after the drop returns, so the last tests'
+//! databases can still be closing as the test binary exits. SQLCipher's exit handler then frees what
+//! an encrypted database's close still uses: SIGSEGV after `test result: ok`. A core still running
+//! then (a test's task, never to run again, holds its `Client`) queries by itself, its expiry sweep
+//! every 5 s: it is ended first.
 
-use std::sync::{Arc, Mutex, Weak};
+use std::io::Write as _;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use crate::Client;
@@ -16,8 +18,8 @@ extern "C" {
 }
 
 /// Called before an encrypted database opens. SQLCipher registers its exit handler in its init;
-/// this one, registered after it, runs before it: ends the cores still open and waits for sqlx's
-/// workers to end.
+/// this one, registered after it, runs before it: ends the cores still open and waits for the
+/// connections still closing.
 pub(crate) fn wait_at_exit_for_closing_databases() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| unsafe {
@@ -35,19 +37,20 @@ pub(crate) fn wait_at_exit_for_closing_databases() {
 static OPENED: Mutex<Vec<Weak<Client>>> = Mutex::new(Vec::new());
 
 pub(crate) fn opened(client: &Arc<Client>) {
-    if let Ok(mut opened) = OPENED.lock() {
-        opened.retain(|c| c.strong_count() > 0);
-        opened.push(Arc::downgrade(client));
-    }
+    let mut opened = OPENED.lock().unwrap_or_else(PoisonError::into_inner);
+    opened.retain(|c| c.strong_count() > 0);
+    opened.push(Arc::downgrade(client));
 }
 
-/// Ends the cores still open, as dropping them would: the connections they leave open, idle for
-/// good (a test's task holds them, never to run again).
+/// Ends the cores still open, as dropping them would. Returns the connections they keep open: idle
+/// for good, as a test's task that never runs again holds each core.
 fn end_open_cores() -> usize {
     let open: Vec<_> = OPENED
         .lock()
-        .map(|o| o.iter().filter_map(Weak::upgrade).collect())
-        .unwrap_or_default();
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .filter_map(Weak::upgrade)
+        .collect();
     let idle = open.iter().map(|c| c.end_at_exit()).sum();
     // kept: dropping the last handle on one would start closing its connections
     std::mem::forget(open);
@@ -58,7 +61,15 @@ extern "C" fn wait() {
     let idle = end_open_cores();
     // a pool never dropped keeps its workers: not forever
     let deadline = Instant::now() + Duration::from_secs(5);
-    while workers() > idle && Instant::now() < deadline {
+    while workers() > idle {
+        if Instant::now() >= deadline {
+            // not eprintln: a panic here aborts
+            let _ = writeln!(
+                std::io::stderr(),
+                "sqlx's workers still run after 5 s: SQLCipher's exit may crash"
+            );
+            return;
+        }
         std::thread::sleep(Duration::from_millis(2));
     }
 }
