@@ -173,7 +173,7 @@ impl ProjectionDb {
             .create_if_missing(true)
             .disable_statement_logging();
         if let Some(k) = key {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-exit"))]
             crate::test_exit::wait_at_exit_for_closing_databases();
             if k.len() != 64 || !k.bytes().all(|b| b.is_ascii_hexdigit()) {
                 return Err(sqlx::Error::Configuration(
@@ -244,8 +244,8 @@ impl ProjectionDb {
         kept.read().unwrap()
     }
 
-    /// For tests that set up rows no public call makes.
-    #[cfg(test)]
+    /// For tests that set up rows no public call makes, and for a test binary's exit (`test_exit`).
+    #[cfg(any(test, feature = "test-exit"))]
     pub(crate) fn pool(&self) -> &sqlx::SqlitePool {
         &self.pool
     }

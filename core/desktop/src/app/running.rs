@@ -382,8 +382,6 @@ mod window_tests {
     /// The app's core over `dir`, with Ana's draft from the last launch, once its drafts are read.
     fn with_core(dir: &Path, hush: &Entity<Hush>, cx: &mut TestAppContext) -> Arc<Client> {
         let client = reopen(dir);
-        // never dropped: a database still closing as the test binary exits crashes it
-        std::mem::forget(client.clone());
         let set = client.set_draft(format!("c:{ANA}"), "for ana".into());
         futures::executor::block_on(Compat::new(set)).unwrap();
         let writer = hush.update(cx, |app, cx| app.load_drafts(client.clone(), cx));

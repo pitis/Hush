@@ -18,7 +18,7 @@ mod safety;
 mod send;
 mod stickers;
 mod storage;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-exit"))]
 mod test_exit;
 mod typing;
 
