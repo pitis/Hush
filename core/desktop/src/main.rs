@@ -272,6 +272,8 @@ pub enum Demo {
     SidebarWidest,
     /// The chat under the title bar Hush draws on GNOME (Wayland).
     TitleBar,
+    /// A call with Ana over her chat: ringing here, ringing there, two minutes in, or over.
+    Call(sig_core::CallPhase),
 }
 
 /// `hush --snapshot <folder>`: renders made-up screens, light and dark, to PNGs there and quits,
@@ -332,6 +334,10 @@ fn snapshot(dir: std::path::PathBuf) {
                 ("sidebar-hidden", Demo::SidebarHidden),
                 ("sidebar-widest", Demo::SidebarWidest),
                 ("title-bar", Demo::TitleBar),
+                ("call-incoming", Demo::Call(sig_core::CallPhase::Incoming)),
+                ("call-ringing", Demo::Call(sig_core::CallPhase::Ringing)),
+                ("call-connected", Demo::Call(sig_core::CallPhase::Connected)),
+                ("call-ended", Demo::Call(sig_core::CallPhase::Ended)),
             ];
             cx.spawn(async move |cx| {
                 for (mode, theme) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {

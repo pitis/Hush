@@ -854,6 +854,7 @@ impl Hush {
                                 )
                             }),
                     )
+                    .children(self.render_call_button(c, p, cx))
                     .child(self.render_options(c, p, cx)),
             )
             .child(
@@ -1469,6 +1470,8 @@ impl Render for Hush {
         let root = self
             .menu_actions(root, cx)
             .child(screen)
+            // on the chats, under every dialog and window
+            .children(self.render_call(p, cx))
             .children(gear)
             .children(history)
             .children(dialog)

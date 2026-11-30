@@ -101,6 +101,12 @@ New core code lives in `core/sig-core/src/calls/`.
     ring sound respects the notification settings.
   - Chat header gains a phone button in direct chats; the timeline shows call events.
   - `Info.plist`: `NSMicrophoneUsageDescription` (M3b: `NSCameraUsageDescription`).
+  - The desktop app (`core/desktop`, GPUI, #149): voice only, video dropped for good (the
+    owner, 2026-11-30: "calls yes, video calls, no"). Its one window holds the call as a panel
+    over the chats (`app/calls`), which hides mid-call and comes back from the chat's button;
+    the ring and the missed-call notification go through its notifications, without
+    Accept/Decline on the ring itself. `scripts/bundle.sh` gives Hush.app the microphone text
+    and the `com.apple.security.device.audio-input` entitlement.
 
 ## Data flow (1:1 voice)
 1. **Outgoing:** app `start_call` → manager `call()` → RingRTC asks `SignalingSender` for an

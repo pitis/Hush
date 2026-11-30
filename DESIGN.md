@@ -230,7 +230,8 @@ separator and the radius:
    sidebar fill and a separator border (macOS 26's floating sidebar, drawn the same everywhere).
 3. Menus, popovers and tooltips: gpui-component's, with its own border and shadow.
 4. Dialogs: `modal()` lays black at 35% over the window, which takes no clicks while it shows, and
-   a `card()` on it. A view-once photo lays black at 92%.
+   a `card()` on it. A view-once photo lays black at 92%. A call's panel is a `card()` on the chats,
+   under the dialogs, with nothing laid over the window.
 5. Confirmations: the system's alert, or GPUI's on Linux.
 
 **The Flat Layers Rule.** A layer is told apart by its fill, a hairline and its corners. Never
@@ -372,6 +373,16 @@ have one, and the window's frame where Hush draws the title bar.
   Outgoing Blue while one isn't seen; on the right, under its author, time, ‹ › and ✕, the
   story: a text or video story in a 9:16 card with 14 corners, a photo fitted to the space. A text
   story sits on its colour or gradient; a video plays in the system's player.
+
+### Calls
+- Voice calls only. Voice Call (`phone`) in a person's chat's toolbar, before ⓘ; while a call is up,
+  Show the Call (`phone-call`) in every chat's.
+- The call's panel: a `card()` 320 wide at the window's top right (60 from the top, 12 from the
+  right), on the chats and under every dialog, with no black over the chats, which stay usable. A
+  64 avatar, the name (17 semibold), the state or duration (secondary), then large buttons: Decline
+  (danger) and Accept (success) while it rings; mute (warning while muted), the speaker's and the
+  microphone's menus (the one in use ticked) and Hang Up (danger) in a call; Close once it's over,
+  which shows how for 3 s. Its `minimize-2` hides it mid-call; the chat's button brings it back.
 
 ### Empty and first screens
 - An empty state: a 44 secondary icon, a bold 17 title, a secondary line at most 360 wide ("Select a
