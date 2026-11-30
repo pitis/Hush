@@ -24,6 +24,9 @@ const ENDED_LINGER: Duration = Duration::from_secs(3);
 /// The one call (`AppStore.ActiveCall`).
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Call {
+    /// Which call this is (`Calls.count`): a timer of an earlier one with the same person doesn't
+    /// act on it.
+    n: u64,
     conversation_id: String,
     title: String,
     phase: CallPhase,
@@ -39,6 +42,7 @@ pub(super) struct Call {
 impl Call {
     fn new(conversation_id: String, title: String, phase: CallPhase) -> Self {
         Self {
+            n: 0,
             conversation_id,
             title,
             phase,
@@ -100,8 +104,8 @@ fn missed(reason: CallEnd) -> bool {
     }
 }
 
-/// A person one can call: not a phone number's chat, Note to Self, a blocked chat or a request
-/// (`ConversationView.canCall`); the core refuses groups.
+/// A person one can call: a direct chat (the core refuses groups), not a phone number's, Note to
+/// Self, a blocked chat or a request (`ConversationView.canCall`).
 fn can_call(c: &Conversation, own_aci: Option<&str>) -> bool {
     let aci = c.id.strip_prefix("c:");
     c.kind == ConversationKind::Direct
@@ -114,6 +118,8 @@ fn can_call(c: &Conversation, own_aci: Option<&str>) -> bool {
 #[derive(Default)]
 pub(super) struct Calls {
     call: Option<Call>,
+    /// The calls so far, which numbers them.
+    count: u64,
     /// Its panel shows over the chats; hidden, the chat's call button brings it back.
     shown: bool,
     /// The microphones and speakers, read as the call starts.
@@ -135,12 +141,27 @@ struct Changed {
     fresh: bool,
     /// It's over: it stays on show `ENDED_LINGER`, then goes.
     ended: bool,
+    /// The core goes on with a call none is up for here (one ended here, the core not having
+    /// confirmed): it's hung up.
+    orphan: bool,
 }
 
 impl Calls {
     /// A call is up (not over).
     pub(super) fn up(&self) -> bool {
         self.call.as_ref().is_some_and(Call::up)
+    }
+
+    /// A new call: it never takes an earlier one's state, and its panel shows.
+    fn begin(&mut self, chat: &str, title: String, phase: CallPhase) {
+        self.count += 1;
+        let n = self.count;
+        self.call = Some(Call {
+            n,
+            ..Call::new(chat.to_owned(), title, phase)
+        });
+        self.devices = None;
+        self.shown = true;
     }
 
     /// `chat`'s call went to `phase` (`AppStore.callChanged`); `title` names a new one.
@@ -153,6 +174,7 @@ impl Calls {
         now: Instant,
     ) -> Changed {
         let mut changed = Changed::default();
+        let none_up = !self.up();
         // a state of a call that is over, or of another, isn't this one's
         let current = self.call.as_mut().filter(|c| c.conversation_id == chat && c.up());
         match phase {
@@ -169,10 +191,8 @@ impl Calls {
             CallPhase::Incoming | CallPhase::Outgoing => {
                 match current {
                     Some(call) => call.phase = phase,
-                    // a new call never takes an ended one's state
                     None => {
-                        self.call = Some(Call::new(chat.to_owned(), title, phase));
-                        self.devices = None;
+                        self.begin(chat, title, phase);
                         changed.fresh = true;
                     }
                 }
@@ -180,6 +200,7 @@ impl Calls {
                 changed.ring = phase == CallPhase::Incoming;
             }
             CallPhase::Ringing | CallPhase::Connecting | CallPhase::Connected => {
+                changed.orphan = none_up;
                 let Some(call) = current else { return changed };
                 call.phase = phase;
                 if phase == CallPhase::Connected {
@@ -220,6 +241,10 @@ impl Hush {
         if changed.ended {
             self.linger_ended_call(cx);
         }
+        if changed.orphan {
+            tracing::warn!(?phase, "the core went on with a call ended here: hung up");
+            self.hang_up_in_core();
+        }
         self.keep_call_ticking(cx);
         cx.notify();
     }
@@ -247,16 +272,23 @@ impl Hush {
             return self.call_failed(format!("Couldn't start the call: {}", describe(&e)), cx);
         }
         let title = self.call_title(&chat);
-        self.calls.call = Some(Call::new(chat, title, CallPhase::Outgoing));
-        self.calls.shown = true;
-        self.calls.devices = None;
+        self.calls.begin(&chat, title, CallPhase::Outgoing);
         self.read_call_devices(cx);
         cx.notify();
     }
 
     fn call_failed(&mut self, why: String, cx: &mut Context<Self>) {
+        tracing::warn!(error = %why, "a call action failed");
         self.error = Some(why);
         cx.notify();
+    }
+
+    /// Asks the core to hang up whatever call it has, for one ended here.
+    fn hang_up_in_core(&self) {
+        let hung_up = self.client.as_ref().map(|c| c.hangup_call());
+        if let Some(Err(e)) = hung_up {
+            tracing::warn!(error = %e, "a call ended here couldn't be hung up in the core");
+        }
     }
 
     pub(super) fn accept_call(&mut self, cx: &mut Context<Self>) {
@@ -274,43 +306,41 @@ impl Hush {
     /// Hangs up, or declines while it rings (`AppStore.hangupCall`). If the core doesn't say it
     /// ended within `HANGUP_GRACE`, it ends here anyway.
     pub(super) fn hangup_call(&mut self, cx: &mut Context<Self>) {
-        let Some(chat) = self
+        let Some((n, chat)) = self
             .calls
             .call
             .as_ref()
             .filter(|c| c.up())
-            .map(|c| c.conversation_id.clone())
+            .map(|c| (c.n, c.conversation_id.clone()))
         else {
             return;
         };
         self.unring(&chat, cx);
         let Some(client) = self.client.clone() else {
-            return self.end_call_here(&chat, cx);
+            return self.end_call_here(cx);
         };
         if let Err(e) = client.hangup_call() {
             self.call_failed(format!("Couldn't hang up: {}", describe(&e)), cx);
-            return self.end_call_here(&chat, cx);
+            return self.end_call_here(cx);
         }
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(HANGUP_GRACE).await;
             let _ = this.update(cx, |app, cx| {
-                let still = app
-                    .calls
-                    .call
-                    .as_ref()
-                    .is_some_and(|c| c.conversation_id == chat && c.up());
-                if still {
+                // this call, not a next one
+                if app.calls.call.as_ref().is_some_and(|c| c.n == n && c.up()) {
                     app.call_failed("The call didn't end; the call engine may have stopped.".into(), cx);
-                    app.end_call_here(&chat, cx);
+                    // one hung up as it started may only now be the core's
+                    app.hang_up_in_core();
+                    app.end_call_here(cx);
                 }
             });
         })
         .detach();
     }
 
-    /// Ends `chat`'s call without the core, as failed.
-    fn end_call_here(&mut self, chat: &str, cx: &mut Context<Self>) {
-        let Some(call) = self.calls.call.as_mut().filter(|c| c.conversation_id == chat) else {
+    /// Ends the call that is up without the core, as failed.
+    fn end_call_here(&mut self, cx: &mut Context<Self>) {
+        let Some(call) = self.calls.call.as_mut().filter(|c| c.up()) else {
             return;
         };
         call.phase = CallPhase::Ended;
@@ -337,7 +367,8 @@ impl Hush {
     /// Close, or the ended call shown long enough: its panel goes.
     pub(super) fn dismiss_call(&mut self, cx: &mut Context<Self>) {
         if self.calls.call.as_ref().is_some_and(|c| !c.up()) {
-            self.calls = Calls::default();
+            self.calls.call = None;
+            self.calls.devices = None;
             cx.notify();
         }
     }
@@ -362,6 +393,8 @@ impl Hush {
     }
 
     /// Switches the call's microphone (`input`) or speaker to the device `id`.
+    /// shortcut: ticked once asked; a switch the core then fails is said in the banner only, the
+    /// tick staying on the device not in use. Have the core answer the switch if that matters.
     pub(super) fn set_call_device(&mut self, input: bool, id: String, cx: &mut Context<Self>) {
         let Some(client) = self.client.clone() else {
             return self.call_failed("Hush isn't running.".into(), cx);
@@ -381,11 +414,14 @@ impl Hush {
                 }
                 cx.notify();
             }
-            Err(e) => self.call_failed(describe(&e), cx),
+            Err(e) => {
+                let device = if input { "microphone" } else { "speaker" };
+                self.call_failed(format!("Couldn't switch the {device}: {}", describe(&e)), cx)
+            }
         }
     }
 
-    /// Hidden mid-call, its panel is brought back by the chat's call button.
+    /// Shows or hides the call's panel; hidden mid-call, the chat's call button brings it back.
     pub(super) fn show_call(&mut self, shown: bool, cx: &mut Context<Self>) {
         self.calls.shown = shown && self.calls.call.is_some();
         cx.notify();
@@ -592,11 +628,16 @@ mod tests {
     }
 
     #[test]
-    fn a_state_of_no_call_up_or_of_another_changes_nothing() {
+    fn a_state_of_no_call_up_is_hung_up_and_one_of_another_changes_nothing() {
         let (mut calls, now) = (Calls::default(), Instant::now());
+        let orphan = Changed {
+            orphan: true,
+            ..Default::default()
+        };
         assert_eq!(
             changed(&mut calls, ANA, CallPhase::Connected, None, now),
-            Changed::default()
+            orphan,
+            "the core's call none is up for here is hung up"
         );
         assert!(calls.call.is_none(), "a connect without a ring or a start");
         let stale = changed(&mut calls, ANA, CallPhase::Ended, Some(CallEnd::RemoteHungUp), now);
@@ -605,7 +646,8 @@ mod tests {
         changed(&mut calls, ANA, CallPhase::Incoming, None, now);
         let other = changed(&mut calls, "c:bob", CallPhase::Ended, Some(CallEnd::RemoteHungUp), now);
         assert!(!other.missed && !other.ended);
-        changed(&mut calls, "c:bob", CallPhase::Connected, None, now);
+        let bobs = changed(&mut calls, "c:bob", CallPhase::Connected, None, now);
+        assert_eq!(bobs, Changed::default(), "not with Ana's call up");
         assert_eq!(
             (call(&calls).conversation_id.as_str(), call(&calls).phase),
             (ANA, CallPhase::Incoming)
@@ -614,6 +656,9 @@ mod tests {
         changed(&mut calls, ANA, CallPhase::Ended, Some(CallEnd::RemoteHungUp), now);
         let again = changed(&mut calls, ANA, CallPhase::Ended, Some(CallEnd::RemoteHungUp), now);
         assert!(!again.missed && !again.ended);
+        // ended here while the core went on with it
+        assert_eq!(changed(&mut calls, ANA, CallPhase::Connected, None, now), orphan);
+        assert_eq!(call(&calls).phase, CallPhase::Ended);
     }
 
     #[test]
@@ -626,6 +671,7 @@ mod tests {
         };
         assert_eq!(said(CallPhase::Outgoing, &mut ours), "Calling…");
         assert_eq!(said(CallPhase::Ringing, &mut ours), "Ringing…");
+        assert!(!ours.answerable(), "ours never offers Accept");
         assert_eq!(said(CallPhase::Connecting, &mut ours), "Connecting…");
         assert_eq!(said(CallPhase::Connected, &mut ours), "Connected");
         ours.connected_at = now.checked_sub(Duration::from_secs(125));
@@ -809,10 +855,13 @@ mod window_tests {
             let redrawn = redrawn.clone();
             cx.observe(&hush, move |_, _| redrawn.set(true))
         });
-        cx.executor().advance_clock(Duration::from_secs(1));
-        cx.run_until_parked();
-        assert!(redrawn.get(), "drawn again a second on");
-        cx.executor().advance_clock(Duration::from_secs(64));
+        for _ in 0..2 {
+            redrawn.set(false);
+            cx.executor().advance_clock(Duration::from_secs(1));
+            cx.run_until_parked();
+            assert!(redrawn.get(), "drawn again each second");
+        }
+        cx.executor().advance_clock(Duration::from_secs(63));
         cx.run_until_parked();
         assert_eq!(state(&hush, &mut cx).as_deref(), Some("1:05"));
         event(&hush, CallPhase::Ended, Some(CallEnd::HungUp), &mut cx);
@@ -866,7 +915,33 @@ mod window_tests {
     }
 
     #[gpui::test]
-    fn mute_and_the_devices_reach_the_core(cx: &mut TestAppContext) {
+    fn the_hang_up_check_leaves_the_next_call_alone(cx: &mut TestAppContext) {
+        let (mut cx, hush, data) = with_unlinked_core("next-call", cx);
+        event(&hush, CallPhase::Incoming, None, &mut cx);
+        click("call-decline", &mut cx);
+        event(&hush, CallPhase::Ended, Some(CallEnd::HungUp), &mut cx);
+        // she calls again at once
+        event(&hush, CallPhase::Incoming, None, &mut cx);
+        cx.executor().advance_clock(HANGUP_GRACE);
+        cx.run_until_parked();
+        assert!(hush.read_with(&cx, |app, _| app.calls.up()), "the new call rings on");
+        assert_eq!(error(&hush, &mut cx), None);
+        std::fs::remove_dir_all(&data).unwrap();
+    }
+
+    #[gpui::test]
+    fn a_mute_the_core_didnt_take_isnt_shown(cx: &mut TestAppContext) {
+        let (mut cx, hush) = open(Demo::Events, cx);
+        event(&hush, CallPhase::Incoming, None, &mut cx);
+        event(&hush, CallPhase::Connected, None, &mut cx);
+        click("call-mute", &mut cx);
+        assert!(!hush.read_with(&cx, |app, _| app.calls.call.as_ref().unwrap().muted));
+        assert_eq!(error(&hush, &mut cx).as_deref(), Some("Hush isn't running."));
+    }
+
+    /// What the app shows once the core took each: an unlinked core takes them and drops them.
+    #[gpui::test]
+    fn mute_and_a_device_choice_show_once_the_core_took_them(cx: &mut TestAppContext) {
         let (mut cx, hush, data) = with_unlinked_core("mute", cx);
         event(&hush, CallPhase::Incoming, None, &mut cx);
         hush.update(&mut cx, |app, cx| app.accept_call(cx));
@@ -932,6 +1007,11 @@ mod window_tests {
         cx.update(|_, cx| cx.set_global(NotificationContent::NoNameOrMessage));
         event(&hush, CallPhase::Incoming, None, &mut cx);
         event(&hush, CallPhase::Ended, Some(CallEnd::NoAnswer), &mut cx);
+        let ringing = |cx: &VisualTestContext| {
+            let shown = cx.delivered_system_notifications();
+            shown.iter().any(|n| n.tag.ends_with("|call"))
+        };
+        assert!(!ringing(&cx), "the caller gave up: the ring went");
         let named: Vec<_> = said(&cx)[3..].iter().map(|(title, _)| title.clone()).collect();
         assert_eq!(named, ["Hush", "Hush"], "no name");
         cx.update(|_, cx| cx.set_global(NotificationContent::Off));

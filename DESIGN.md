@@ -187,7 +187,8 @@ system's accent), with colour reserved for messages. Two sources:
   on it outside a bubble (day lines, notices, names) gets a pill of the window colour at 80%.
 - **Fixed, outside the palette:** the found message's 3px #FFCC00 outline; file errors in #FF9500;
   black at 18% (quotes, link cards) or 25% (pictures loading) over a bubble; the dialogs' black 35%
-  scrim; #334566 behind a text story that names no colour.
+  scrim; #334566 behind a text story that names no colour; the call panel's tinted red, green and
+  yellow buttons (gpui-component's danger, success and warning).
 
 **The Content Carries Colour Rule.** A fill behind chrome (the sidebar, the toolbar, a banner, a
 dialog) is a neutral of the palette, or it is wrong.
@@ -275,9 +276,10 @@ have one, and the window's frame where Hush draws the title bar.
 ### Conversation toolbar
 - 52 tall. The chat's name (bold 15) and under it one line (11, secondary): typing…, Offline,
   Connecting…, "Disappearing messages: 1 week", or the contact's @username.
-- Trailing: ⓘ, one Chat Options menu: Disappearing Messages ▸ (a direct chat that can be written
-  to), Chat Colour and Wallpaper…, Search in Chat, View Safety Number… (a contact's chat), Group
-  Info… (a group's), and the note written about a contact, greyed.
+- Trailing: Voice Call or Show the Call (Calls), then ⓘ, one Chat Options menu: Disappearing
+  Messages ▸ (a direct chat that can be written to), Chat Colour and Wallpaper…, Search in Chat,
+  View Safety Number… (a contact's chat), Group Info… (a group's), and the note written about a
+  contact, greyed.
 - Chat Colour and Wallpaper opens under ⓘ: presets six to a row (30 swatches, the chosen ringed in
   the text colour), Use Default for each, and "For this chat, on this computer."
 - With no chat open: an empty state ("Select a chat"; with no chats yet, "Connecting…" or
@@ -379,10 +381,12 @@ have one, and the window's frame where Hush draws the title bar.
   Show the Call (`phone-call`) in every chat's.
 - The call's panel: a `card()` 320 wide at the window's top right (60 from the top, 12 from the
   right), on the chats and under every dialog, with no black over the chats, which stay usable. A
-  64 avatar, the name (17 semibold), the state or duration (secondary), then large buttons: Decline
-  (danger) and Accept (success) while it rings; mute (warning while muted), the speaker's and the
-  microphone's menus (the one in use ticked) and Hang Up (danger) in a call; Close once it's over,
-  which shows how for 3 s. Its `minimize-2` hides it mid-call; the chat's button brings it back.
+  64 avatar, the name (17 semibold), the state or duration (secondary), then large buttons:
+  Decline and Accept while it rings; mute, the speaker's and the microphone's menus (the one in use
+  ticked) and Hang Up in a call. Once it's over, a Close button, and the panel says how it ended
+  for 3 s, then goes. Its `minimize-2` hides it mid-call; the chat's button brings it back.
+- Decline and Hang Up are gpui-component's danger buttons, Accept its success one and mute, while
+  muted, its warning one: its tinted red, green and yellow, not the palette's.
 
 ### Empty and first screens
 - An empty state: a 44 secondary icon, a bold 17 title, a secondary line at most 360 wide ("Select a

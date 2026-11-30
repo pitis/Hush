@@ -57,10 +57,10 @@ use toast as system;
 struct Shown {
     tag: String,
     chat: String,
-    /// The message it is about (ours, for a reaction); none for a reply not sent.
+    /// The message it is about (ours, for a reaction); none for a reply not sent or a call.
     key: Option<MessageKey>,
     /// A message's: its chat is unread for it, so reading the chat takes it back with the chat's
-    /// others (`of_read`). A reaction, or a reply not sent, doesn't make its chat unread.
+    /// others (`of_read`). A reaction, a reply not sent or a call doesn't make its chat unread.
     unread: bool,
 }
 
@@ -563,8 +563,9 @@ impl Hush {
         self.post(shown, "Reply not sent".into(), then.into(), false, None, cx);
     }
 
-    /// A call from `chat` (named `name`) rings, while the window isn't in front; a click brings up
-    /// Hush and its panel (`Notifications.incomingCall`).
+    /// A call from `chat` (named `name`) rings, while the window isn't in front; a click opens Hush
+    /// on the caller's chat, under the call's panel unless it was hidden
+    /// (`Notifications.incomingCall`).
     /// shortcut: no Accept or Decline on the notification itself, as the Mac app's had; add them
     /// to each system's notifications (`center`, `toast`, `freedesktop`) if answering from it
     /// matters.

@@ -17,6 +17,7 @@ use ringrtc::webrtc::peer_connection_observer::NetworkRoute;
 
 use crate::calls::state::{map_state, ActiveCall};
 use crate::calls::wire;
+use crate::calls::{CallEnd, CallPhase};
 use crate::events::{CoreEvent, EventListener};
 use crate::projection::ChatEventKind;
 
@@ -106,6 +107,8 @@ struct Shared {
     ringing: bool,
     /// The user accepted before that: taken as soon as it rings.
     accept_pending: bool,
+    /// The user muted this call: the relays coming in later mustn't unmute it.
+    muted: bool,
     /// When each offer handed to RingRTC was sent, by call id, until RingRTC's first state for it.
     /// Kept across calls: a batch of offers can outlast the call one of them starts.
     offers: std::collections::HashMap<u64, i64>,
@@ -163,9 +166,11 @@ fn run(
             match init_engine(&shared, &listener, &out_tx, &commands) {
                 Ok(e) => engine = Some(e),
                 Err(e) => {
-                    listener.on_event(CoreEvent::Error {
-                        message: format!("the call engine couldn't start: {e}"),
-                    });
+                    let message = format!("the call engine couldn't start: {e}");
+                    match &cmd {
+                        CallCommand::Start { peer_aci } => refused(&*listener, peer_aci, message),
+                        _ => listener.on_event(CoreEvent::Error { message }),
+                    }
                     continue;
                 }
             }
@@ -176,12 +181,12 @@ fn run(
                 {
                     let mut shared = lock(&shared);
                     if shared.active.is_some() || shared.starting {
-                        listener.on_event(CoreEvent::Error {
-                            message: "already in a call".into(),
-                        });
+                        drop(shared);
+                        refused(&*listener, &peer_aci, "already in a call".into());
                         continue;
                     }
                     shared.starting = true;
+                    shared.muted = false;
                 }
                 // a call never starts muted, whatever the last one ended as
                 engine.audio_track.set_enabled(true);
@@ -204,6 +209,7 @@ fn run(
                 }
             }
             CallCommand::SetMuted(muted) => {
+                lock(&shared).muted = muted;
                 engine.audio_track.set_enabled(!muted);
             }
             CallCommand::Incoming {
@@ -273,7 +279,7 @@ fn run(
                 // No relays (fetch failed or timed out) is not fatal: with hide_ip=false, Signal's
                 // default, a call tries a direct connection anyway, relays or not. When "Always
                 // relay calls" lands (M4), an empty relay list must fail the call instead.
-                engine.audio_track.set_enabled(true);
+                engine.audio_track.set_enabled(!lock(&shared).muted);
                 let context = NativeCallContext::new(
                     // hide_ip=false is Signal's own default: a 1:1 call may connect peer-to-peer,
                     // which shows your IP to your contact. The "Always relay calls" privacy
@@ -359,6 +365,16 @@ fn init_engine(
     })
 }
 
+/// A call to `peer_aci` didn't start: why, and its end, so the app's "Calling…" doesn't stay.
+fn refused(listener: &dyn EventListener, peer_aci: &str, message: String) {
+    listener.on_event(CoreEvent::Error { message });
+    listener.on_event(CoreEvent::CallChanged {
+        conversation_id: format!("c:{peer_aci}"),
+        phase: CallPhase::Ended,
+        reason: Some(CallEnd::Failed),
+    });
+}
+
 fn list_devices(pcf: &mut PeerConnectionFactory) -> AudioDevices {
     let map = |devices: Vec<ringrtc::webrtc::peer_connection_factory::AudioDevice>| {
         devices
@@ -437,6 +453,8 @@ impl Bridge {
                 starting: false,
                 ringing: false,
                 accept_pending: false,
+                // muted while it was starting
+                muted: shared.muted,
                 offers: std::mem::take(&mut shared.offers),
             };
         }
@@ -446,9 +464,8 @@ impl Bridge {
             if let CallState::Ended(reason, _) = &state {
                 shared.starting = false;
                 drop(shared);
-                self.listener.on_event(CoreEvent::Error {
-                    message: format!("the call couldn't start: {reason:?}"),
-                });
+                let message = format!("the call couldn't start: {reason:?}");
+                refused(&*self.listener, remote_peer_id, message);
             }
             return;
         };
@@ -625,7 +642,6 @@ mod tests {
     use ringrtc::native::RejectReason;
 
     use super::*;
-    use crate::calls::{CallEnd, CallPhase};
 
     struct Quiet;
     impl EventListener for Quiet {
@@ -887,6 +903,11 @@ mod tests {
             .any(|e| matches!(e, CoreEvent::Error { message } if message.contains("couldn't start")));
         assert!(said);
         assert!(!h.bridge.shared.lock().unwrap().starting, "a new Start may follow");
+        assert_eq!(
+            phases(&h),
+            [(CallPhase::Ended, Some(CallEnd::Failed))],
+            "the app's Calling… ends"
+        );
     }
 
     #[test]
