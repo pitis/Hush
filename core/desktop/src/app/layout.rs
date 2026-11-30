@@ -328,7 +328,12 @@ impl Hush {
                     window.zoom_window()
                 }
             })
-            .on_mouse_down(MouseButton::Left, move |_, _, cx| down(cx))
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                // the press is the window's: no text selection starts from it, so none follows the
+                // pointer once the compositor has kept its release
+                gpui_kit::base::GlobalState::suppress_text_selection(cx);
+                down(cx)
+            })
             .on_mouse_up(MouseButton::Left, move |_, _, cx| up(cx))
             .on_mouse_down_out(move |_, _, cx| out(cx))
             .on_mouse_move(move |e, window, cx| {
@@ -436,6 +441,7 @@ mod tests {
 mod window_tests {
     use std::time::Duration;
 
+    use gpui_kit::base::TextSelection;
     use gpui_kit::prelude::*;
     use gpui_kit::{
         div, gpui, point, px, size, Action, Bounds, Context, Modifiers, MouseButton, OwnedMenuItem, TestAppContext,
@@ -652,16 +658,24 @@ mod window_tests {
         // a press whose release the compositor keeps, as it moves the window: no text selection
         // follows the pointer over the messages afterwards
         cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
-        let window = cx.update(|window, _| window.viewport_size());
-        for over in [0.5, 0.9].map(|f| point(window.width * f, window.height * f)) {
+        // down the timeline where the others' messages start, over their text whatever the hour
+        // moves them by (a day line among the demo's)
+        let x = cx.debug_bounds("sidebar").expect("drawn").right() + px(92.);
+        let height = cx.update(|window, _| window.viewport_size().height);
+        let (mut y, mut over_text) = (bar.bottom(), false);
+        while y < height {
+            let over = point(x, y);
+            y += px(10.);
             cx.simulate_mouse_move(over, None, Modifiers::none());
             // a frame between, as the screen gives the selection
             cx.update(|window, cx| {
                 window.refresh();
                 let _ = window.draw(cx);
             });
+            over_text |= cx.update(|window, cx| TextSelection::is_selectable_at(over, window, cx));
         }
-        assert!(!cx.update(gpui_kit::base::TextSelection::has_selection));
+        assert!(over_text, "the pointer went over the messages' text");
+        assert!(!cx.update(TextSelection::has_selection));
     }
 
     #[gpui::test]

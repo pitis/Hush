@@ -648,11 +648,11 @@ mod tests {
 #[cfg(all(test, feature = "snapshot"))]
 mod window_tests {
     use std::path::PathBuf;
-    use std::time::Duration;
 
     use gpui_kit::{gpui, AnyWindowHandle, AppContext as _, Context, Entity, TestAppContext, Window, WindowOptions};
 
     use super::super::attach::window_tests::with_core;
+    use super::super::view::window_tests::{said, until};
     use super::super::Hush;
     use super::{Answer, Item};
     use crate::demo::{ANA, STRANGER};
@@ -702,19 +702,6 @@ mod window_tests {
 
     fn open_chat(hush: &Entity<Hush>, cx: &mut TestAppContext) -> Option<String> {
         hush.read_with(cx, |app, _| app.selected.clone())
-    }
-
-    /// The error said once the core has answered (on its own threads), and cleared.
-    fn said(hush: &Entity<Hush>, cx: &mut TestAppContext) -> String {
-        for _ in 0..200 {
-            cx.run_until_parked();
-            let error = hush.update(cx, |app, _| app.error.take());
-            if let Some(error) = error {
-                return error;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        panic!("nothing was said");
     }
 
     #[gpui::test]
@@ -849,13 +836,9 @@ mod window_tests {
             app.load_pictures(cx);
         });
         // read by the core on its own threads, then drawn in the list
-        for _ in 0..200 {
-            cx.run_until_parked();
-            if hush.read_with(cx, |app, _| app.picture(&path).is_some()) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        until("the picture read", cx, |cx| {
+            hush.read_with(cx, |app, _| app.picture(&path).is_some())
+        });
         let held = hush.read_with(cx, |app, _| app.picture(&path)).expect("read");
         assert_eq!(
             held.size(0),
@@ -890,13 +873,9 @@ mod window_tests {
             app.chats[1].avatar = Some(second);
             app.load_pictures(cx);
         });
-        for _ in 0..200 {
-            cx.run_until_parked();
-            if !hush.read_with(cx, |app, _| app.pictures.contains_key(&missing)) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        until("the missing picture let go", cx, |cx| {
+            !hush.read_with(cx, |app, _| app.pictures.contains_key(&missing))
+        });
         hush.read_with(cx, |app, _| {
             assert!(!app.pictures.contains_key(&missing), "didn't read: let go");
             assert!(

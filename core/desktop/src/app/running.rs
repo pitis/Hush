@@ -394,16 +394,10 @@ mod window_tests {
 
     /// Runs the window's tasks until `done`, letting the core and later launches answer from
     /// their own threads.
-    fn until(what: &str, cx: &mut TestAppContext, mut done: impl FnMut(&mut TestAppContext) -> bool) {
+    #[track_caller]
+    fn until(what: &str, cx: &mut TestAppContext, done: impl FnMut(&mut TestAppContext) -> bool) {
         cx.executor().allow_parking();
-        for _ in 0..500 {
-            cx.run_until_parked();
-            if done(cx) {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        panic!("{what}: not in 5 s");
+        super::super::view::window_tests::until(what, cx, done);
     }
 
     /// Stops the core and lets it go, so the test's end has none to stop.
