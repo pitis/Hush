@@ -240,7 +240,6 @@ mod window_tests {
     use std::collections::HashMap;
     use std::path::PathBuf;
     use std::sync::Arc;
-    use std::time::Duration;
 
     use async_compat::Compat;
     use futures::channel::mpsc::{unbounded, UnboundedReceiver};
@@ -336,16 +335,10 @@ mod window_tests {
     }
 
     /// Runs the window's tasks until `done`, letting the core answer from its own threads.
-    fn wait(what: &str, cx: &mut TestAppContext, mut done: impl FnMut(&mut TestAppContext) -> bool) {
+    #[track_caller]
+    fn wait(what: &str, cx: &mut TestAppContext, done: impl FnMut(&mut TestAppContext) -> bool) {
         cx.executor().allow_parking();
-        for _ in 0..500 {
-            cx.run_until_parked();
-            if done(cx) {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        panic!("{what}: the core didn't answer in 5 s");
+        super::super::view::window_tests::until(what, cx, done);
     }
 
     #[gpui::test]

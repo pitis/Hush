@@ -1314,7 +1314,7 @@ mod window_tests {
 
     use super::super::attach::window_tests::with_core;
     use super::super::compose::Typed;
-    use super::super::view::window_tests::{open, press, tab_to};
+    use super::super::view::window_tests::{open, press, tab_to, until};
     use super::super::Hush;
     use crate::Demo;
 
@@ -1791,13 +1791,7 @@ mod window_tests {
         };
         // sent as a quick one is (the core refuses it), the picker closed, the field emptied
         let reacted = |cx: &mut TestAppContext| {
-            for _ in 0..200 {
-                if error(cx).is_some() {
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(10));
-                cx.run_until_parked();
-            }
+            until("the reaction's answer", cx, |cx| error(cx).is_some());
             assert!(
                 error(cx).is_some_and(|e| e.starts_with("Couldn't react")),
                 "{:?}",
