@@ -34,14 +34,29 @@ their profile key (`retrieve_profile_avatar_by_uuid`) and a group's avatar with 
   at again, and every storage record is read once more for its profile key.
 - App: `AvatarPictures.shared` (paths by chat id, filled with the chat list, none for blocked
   chats and requests); `Avatar` draws the picture (downsampled, a circle) when there is one.
+- macOS (#328): a chat without a picture of its own shows its person's photo from the Mac's
+  Contacts, matched by phone number; its own picture always wins. The core keeps a contact's number
+  in E.164 (migration 0033: their `ContactRecord.e164`, else the phone's contact sync's; every
+  storage record is read once more) and lists it (`Conversation.phone`). The app asks for Contacts
+  at launch, from Hush.app only (its `NSContactsUsageDescription` and the hardened runtime's
+  addressbook entitlement), then reads the thumbnails for the numbers of chats without a picture,
+  Contacts' numbers read in E.164 in the region Contacts uses (`CNContactsUserDefaults.countryCode`),
+  and keeps them in memory only, decoded small. Declined: initials, as before. A failed read is
+  tried again at the next refresh; access taken back, Contacts isn't read again. Blocked chats and
+  requests show initials, as for their own pictures. Windows, Linux: none.
 
 ## Limits
 presage never re-checks its cached profiles and avatars: a contact's new picture shows once
 their profile key changes (clearing presage's cache would also drop the profile keys it sends
 with), and a group's changed or removed picture once presage fetches the group again (a newer
-revision). A group member who isn't a listed chat keeps initials.
+revision). A group member who isn't a listed chat keeps initials. A number is looked for in
+Contacts once per launch: a photo added, changed or removed there shows at the next.
 
 ## Testing
 - db: listed chats are asked for once a day, newest first, as many as asked; a picture is kept
   as a file, unchanged ones don't announce, one taken away goes with its file.
 - App: chats' pictures reach `AvatarPictures`. Avatars checked from a snapshot.
+- Numbers: a contact's is their record's, else the contact sync's (db, storage pull, contact sync,
+  migration 0033). App (macOS): Contacts' numbers read in E.164 in Contacts' region; a chat's own
+  picture wins over Contacts'; Contacts isn't read before it's allowed. The demo's Ana has a
+  Contacts photo.

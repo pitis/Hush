@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Builds the release app into a signed Hush.app (macOS): Info.plist, the icon compiled from
-# core/desktop/AppIcon.icon, the hardened runtime with the microphone allowed (calls). Signed with
-# the owner's Apple Development identity (team 95KQ82C586) when it is in the keychain, which then
-# trusts every rebuild; else ad-hoc. Built in a .noindex folder, which Spotlight skips, and
-# unregistered from LaunchServices: the Dock and Spotlight open only the installed copy (until this
-# one is opened).
+# core/desktop/AppIcon.icon, the hardened runtime with the microphone (calls) and Contacts (photos)
+# allowed. Signed with the owner's Apple Development identity (team 95KQ82C586) when it is in the
+# keychain, which then trusts every rebuild; else ad-hoc. Built in a .noindex folder, which
+# Spotlight skips, and unregistered from LaunchServices: the Dock and Spotlight open only the
+# installed copy (until this one is opened).
 # Usage: scripts/bundle.sh [--install]   (make bundle; make install also puts it in /Applications)
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -52,6 +52,8 @@ cat >"$APP/Contents/Info.plist" <<EOF
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Hush uses the microphone for voice calls.</string>
+	<key>NSContactsUsageDescription</key>
+	<string>Hush shows your contacts' photos in chats that have no picture of their own.</string>
 </dict>
 </plist>
 EOF
@@ -86,13 +88,16 @@ if [ "$identity" = - ]; then
   echo "  for its key again after every rebuild (Always Allow)." >&2
 fi
 # only what the hardened runtime would otherwise deny: the microphone, for voice calls (no camera:
-# calls are voice only; RingRTC needs no JIT, unsigned memory or outside libraries)
+# calls are voice only; RingRTC needs no JIT, unsigned memory or outside libraries), and Contacts,
+# for the photos of chats without a picture
 cat >"$entitlements" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
 	<key>com.apple.security.device.audio-input</key>
+	<true/>
+	<key>com.apple.security.personal-information.addressbook</key>
 	<true/>
 </dict>
 </plist>

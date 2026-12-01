@@ -69,6 +69,9 @@ pub struct Conversation {
     pub username: Option<String>,
     /// The note written about a contact on the phone.
     pub note: Option<String>,
+    /// A contact's phone number in E.164 ("+14155550123"), when the phone knows it: their storage
+    /// record's, else the phone's contact sync's.
+    pub phone: Option<String>,
     /// Our bubbles' colour in this chat (its own, else the default set on the phone); None: the
     /// app's.
     pub chat_color: Option<ChatColor>,

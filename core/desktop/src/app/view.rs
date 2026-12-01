@@ -648,11 +648,9 @@ impl Hush {
             shown = shown.with_highlights([(0..text::DRAFT.len(), marked)]);
         }
         // a blocked chat's or a request's picture isn't shown (a stranger chose it)
-        let picture = c
-            .avatar
-            .as_deref()
-            .filter(|_| !c.blocked && !c.message_request)
-            .and_then(|p| self.picture(p));
+        let picture = (!c.blocked && !c.message_request)
+            .then(|| self.chat_picture(c))
+            .flatten();
         let id = c.id.clone();
         div()
             .id(("chat", ix))

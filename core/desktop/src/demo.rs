@@ -11,6 +11,8 @@ pub const ANA: &str = "11111111-1111-4111-8111-111111111111";
 pub const BOGDAN: &str = "22222222-2222-4222-8222-222222222222";
 /// Asks to message us: a message request.
 pub const STRANGER: &str = "33333333-3333-4333-8333-333333333333";
+/// Ana's number (a fictional one, 555-01xx), which the made-up Contacts has a photo for.
+pub const ANA_PHONE: &str = "+12025550142";
 const HOUR: i64 = 3_600_000;
 
 pub fn names() -> Vec<(String, String)> {
@@ -72,6 +74,7 @@ fn chat(id: &str, kind: ConversationKind, title: &str, ago_hours: i64, preview: 
         avatar: None,
         username: None,
         note: None,
+        phone: None,
         chat_color: None,
         wallpaper: None,
     }
@@ -95,6 +98,7 @@ pub fn chats() -> Vec<Conversation> {
         "See you tomorrow!",
     );
     ana.note = Some("Met at the climbing gym. Allergic to peanuts: no satay when she comes over".into());
+    ana.phone = Some(ANA_PHONE.into());
     let mut bogdan = chat(
         &format!("c:{BOGDAN}"),
         ConversationKind::Direct,

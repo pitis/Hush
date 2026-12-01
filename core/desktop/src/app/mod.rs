@@ -29,6 +29,7 @@ pub mod backup;
 mod calls;
 mod chats;
 pub mod compose;
+pub mod contact_photos;
 pub mod core_log;
 mod drafts;
 mod drawables;
@@ -151,6 +152,8 @@ pub struct Hush {
     /// decoded small (`files::avatar`); None while asked for, or one that doesn't decode as a
     /// picture. One that didn't read is asked for again.
     pictures: HashMap<String, Option<Arc<RenderImage>>>,
+    /// Photos from the Mac's Contacts, for chats without a picture of their own.
+    contact_photos: contact_photos::ContactPhotos,
     /// Unsent text, kept by the core: a chat that isn't open shows "Draft: …".
     drafts: drafts::Drafts,
     /// The chat whose `mark_read` is running, so a refresh in between doesn't start another.
@@ -525,6 +528,7 @@ impl Hush {
             names: HashMap::new(),
             asked: HashSet::new(),
             pictures: HashMap::new(),
+            contact_photos: Default::default(),
             drafts: Default::default(),
             marking_read: None,
             window_active: window.is_window_active(),
@@ -577,6 +581,7 @@ impl Hush {
         let mut app = Self::window(window, cx);
         app.own_aci = Some(crate::demo::ME.into());
         app.names.extend(crate::demo::names());
+        app.demo_contact_photos();
         app.connection = ConnectionState::Online;
         match screen {
             crate::Demo::Link | crate::Demo::Restored => {
@@ -979,6 +984,8 @@ impl Hush {
         wanted.extend(self.chats.iter().flat_map(|c| mentioned(&c.last_message_ranges)));
         self.load_names(wanted, cx);
         self.load_pictures(cx);
+        #[cfg(target_os = "macos")]
+        self.load_contact_photos(cx);
         self.mark_read(false, cx);
         // any change stored reloads the chats: the open group may have changed, read it again
         self.read_group(cx);
@@ -1049,8 +1056,7 @@ impl Hush {
         self.chats
             .iter()
             .find(|c| c.id == chat && !c.blocked && !c.message_request)
-            .and_then(|c| c.avatar.as_deref())
-            .and_then(|path| self.picture(path))
+            .and_then(|c| self.chat_picture(c))
     }
 
     /// Opens chat `id`, or the one open again (a notification's or the tray's click, its row), into
@@ -1750,6 +1756,7 @@ mod tests {
             avatar: None,
             username: None,
             note: None,
+            phone: None,
             chat_color: None,
             wallpaper: None,
         }

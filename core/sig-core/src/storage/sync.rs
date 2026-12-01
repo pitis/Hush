@@ -89,6 +89,7 @@ pub(crate) async fn pull(
                 username,
                 name,
                 note,
+                phone,
                 profile_key,
             }) => {
                 if let Some(pk) = profile_key {
@@ -102,7 +103,7 @@ pub(crate) async fn pull(
                 changed |= db.set_phone_contact(conversation_id, *phone_contact).await?;
                 changed |= db.set_username(conversation_id, username.as_deref()).await?;
                 changed |= db
-                    .set_contact_details(conversation_id, name.as_deref(), note.as_deref())
+                    .set_contact_details(conversation_id, name.as_deref(), note.as_deref(), phone.as_deref())
                     .await?;
                 Some(conversation_id.clone())
             }
@@ -804,6 +805,7 @@ mod tests {
             username: "alice.42".into(),
             note: "from work".into(),
             profile_key: vec![9; 32],
+            e164: "+14155550123".into(),
             ..Default::default()
         };
         named.nickname = Some(presage::libsignal_service::proto::contact_record::Name {
@@ -846,6 +848,7 @@ mod tests {
             (alice.title.as_str(), alice.note.as_deref(), alice.username.as_deref()),
             ("Ali", Some("from work"), Some("alice.42"))
         );
+        assert_eq!(alice.phone.as_deref(), Some("+14155550123"));
         assert_eq!(
             db.dirty_chats().await.unwrap()[0].1.mute_until,
             5,

@@ -63,6 +63,7 @@ pub(crate) fn decode(plaintext: &[u8]) -> Result<Remote, String> {
                 username: Some(c.username.clone()).filter(|u| !u.is_empty()),
                 name: contact_name(&c),
                 note: Some(c.note.clone()).filter(|n| !n.trim().is_empty()),
+                phone: Some(c.e164.clone()).filter(|p| !p.is_empty()),
                 profile_key: <[u8; 32]>::try_from(c.profile_key.as_slice()).ok(),
             },
             None => Remote::Other,
@@ -80,6 +81,7 @@ pub(crate) fn decode(plaintext: &[u8]) -> Result<Remote, String> {
             username: None,
             name: None,
             note: None,
+            phone: None,
             profile_key: None,
         },
         Some(Record::Account(a)) => Remote::Account {
@@ -396,6 +398,23 @@ mod tests {
             decode(&contact(ALICE)).unwrap(),
             Remote::Chat { username: None, .. }
         ));
+    }
+
+    #[test]
+    fn a_contacts_number_comes_along_and_none_is_none() {
+        let numbered = |e164: &str| {
+            wrap(Record::Contact(ContactRecord {
+                aci: ALICE.into(),
+                e164: e164.into(),
+                ..Default::default()
+            }))
+        };
+        let phone_of = |bytes: Vec<u8>| match decode(&bytes).unwrap() {
+            Remote::Chat { phone, .. } => phone,
+            _ => panic!(),
+        };
+        assert_eq!(phone_of(numbered("+14155550123")), Some("+14155550123".into()));
+        assert_eq!(phone_of(numbered("")), None, "the contact sync's then shows");
     }
 
     #[test]
