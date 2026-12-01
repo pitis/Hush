@@ -668,7 +668,6 @@ fn run(
     tracing::info!("the call thread ended");
 }
 
-#[allow(clippy::too_many_arguments)]
 fn init_engine(
     shared: &Arc<Mutex<Shared>>,
     group: &Group,
