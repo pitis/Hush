@@ -292,7 +292,8 @@ mod tests {
             let server = Server(Box::new(move |request| {
                 assert_eq!(request.method, http::Method::Get);
                 assert_eq!(request.url, "https://sfu.voip.signal.org/v2/conference/participants");
-                assert!(request.headers["Authorization"].starts_with("Basic "));
+                // RingRTC's form: the token's first part, then the whole token
+                assert_eq!(request.headers["Authorization"], "Basic Ym86Ym86dG9rZW4=");
                 answer.clone().map(|(status, body)| http::Response {
                     status: status.into(),
                     body: body.into_bytes(),
