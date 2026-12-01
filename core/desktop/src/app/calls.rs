@@ -138,6 +138,8 @@ pub(super) struct Calls {
     group: Option<group::GroupCallView>,
     /// The last look into a group chat's call (`look_into_call`), for its Join banner.
     looked: Option<(String, sig_core::GroupCallPeek)>,
+    /// Looks asked for: only the latest one's answer shows (looks run side by side).
+    looks: u64,
     /// A group's call ringing us.
     group_ring: Option<group::GroupRingView>,
 }
@@ -1175,6 +1177,25 @@ mod window_tests {
         let before = shown(&cx);
         ring(4, GroupRingState::Missed, &mut cx);
         assert_eq!(shown(&cx), before, "nothing said of a ring answered");
+        // only the ring missed shows in the chat, not those declined or answered: the core records
+        // in order, so once a later record shows, any of theirs would have
+        let client = hush.read_with(&cx, |app, _| app.client.clone()).expect("a core");
+        let events = |chat: &str| {
+            let read = futures::executor::block_on(async_compat::Compat::new(client.chat_events(chat.into(), 0)));
+            read.unwrap()
+                .into_iter()
+                .map(|e| (e.kind, e.author))
+                .collect::<Vec<_>>()
+        };
+        client.missed_group_ring("g:02".into(), BOGDAN.into()).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while events("g:02").is_empty() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(
+            events("g:01"),
+            [(sig_core::projection::ChatEventKind::MissedGroupCall, ANA.to_owned())]
+        );
         std::fs::remove_dir_all(&data).unwrap();
     }
 

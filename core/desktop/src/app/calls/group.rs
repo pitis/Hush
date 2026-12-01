@@ -263,6 +263,11 @@ impl Hush {
                     self.unring(&chat, cx);
                     if state == GroupRingState::Missed {
                         self.missed_call(&chat, &title, cx);
+                        // and in its chat
+                        let recorded = self.client.as_ref().map(|c| c.missed_group_ring(chat, sender_aci));
+                        if let Some(Err(e)) = recorded {
+                            tracing::warn!(error = %e, "a missed group call couldn't be recorded");
+                        }
                     }
                 }
             }
@@ -305,11 +310,13 @@ impl Hush {
         let Some(client) = self.client.clone().filter(|c| c.is_linked()) else {
             return;
         };
+        self.calls.looks += 1;
+        let look = self.calls.looks;
         cx.spawn(async move |this, cx| {
             let peek = Compat::new(client.peek_group_call(chat.clone())).await;
             let _ = this.update(cx, |app, cx| {
-                // a late answer for a chat left isn't the open chat's
-                if app.selected.as_ref() != Some(&chat) {
+                // a late answer for a chat left isn't the open chat's, nor one a later look overtook
+                if app.selected.as_ref() != Some(&chat) || app.calls.looks != look {
                     return;
                 }
                 match peek {
@@ -342,7 +349,7 @@ impl Hush {
     }
 
     /// `--snapshot`'s group call in the Family chat: in it with Ana (muted) and Bogdan, he and we
-    /// speaking, or (not `joined`) going without us, its Join banner showing.
+    /// speaking, or (not `joined`) going without us, its Join banner and its events showing.
     pub(in crate::app) fn demo_group_call(&mut self, joined: bool, cx: &mut Context<Self>) {
         use sig_core::{GroupCallMember, GroupCallPeek};
         let family = "g:01".to_owned();
@@ -367,6 +374,7 @@ impl Hush {
                 era_id: Some("era".into()),
             };
             self.calls.looked = Some((family, peek));
+            self.demo_group_call_events(cx);
         }
     }
 }
