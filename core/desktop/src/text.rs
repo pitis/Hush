@@ -310,8 +310,8 @@ pub fn duration(seconds: u32) -> String {
     format!("{n} {name}{}", if n == 1 { "" } else { "s" })
 }
 
-/// A number stored in E.164 as the phone shows it, grouped: "+1 202-555-0142"; as stored if it
-/// doesn't parse.
+/// A number stored in E.164, grouped in the international format: "+1 202-555-0142"; as stored
+/// if it doesn't parse.
 pub fn phone(e164: &str) -> String {
     match phonenumber::parse(None, e164) {
         Ok(number) => number.format().mode(phonenumber::Mode::International).to_string(),

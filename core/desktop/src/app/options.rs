@@ -1,7 +1,8 @@
 //! The open chat's options (the Mac app's Chat Options menu, `ConversationChrome`): a direct
 //! chat's disappearing-message timer (a group's is in Group Info), its colour and wallpaper
 //! (`ChatStylePicker`, this computer's only), Search in Chat, a group's info, a contact's safety
-//! number, and a contact's number, username and the note written about them on the phone.
+//! number, and what's known of them: their phone number and username (not the Mac app's) and the
+//! note written about them on the phone.
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
@@ -39,17 +40,8 @@ impl Hush {
         let this = cx.entity().downgrade();
         let (id, current, timer) = (c.id.clone(), c.expire_timer, can_set_timer(c));
         let group = c.kind == ConversationKind::Group;
-        // what's known of a contact: their number, their username and the note written about them
-        // on the phone (a group has none of these)
-        let about: Vec<(&'static str, SharedString)> = [
-            ("phone", c.phone.as_deref().map(text::phone)),
-            ("username", c.username.as_ref().map(|u| format!("@{u}"))),
-            ("note", c.note.as_ref().map(|n| format!("Note: {n}"))),
-        ]
-        .into_iter()
-        .filter_map(|(id, label)| Some((id, label?.into())))
-        .collect();
         let me = self.own_aci.as_deref();
+        let known = about(c, me);
         let safety = contact_aci(c, me).map(|aci| (aci.to_owned(), text::title(c, me)));
         let menu = {
             let this = this.clone();
@@ -107,15 +99,17 @@ impl Hush {
                     // greyed and skipped by the arrows (disabled), as the Mac app's note; each an
                     // element of its own to wrap, as a menu's label stays on one line, past the
                     // menu's edge
-                    .when(!about.is_empty(), |menu| {
-                        about.iter().fold(menu.separator(), |menu, (id, label)| {
-                            let (id, label) = (*id, label.clone());
+                    .when(!known.is_empty(), |menu| {
+                        known.iter().fold(menu.separator(), |menu, (id, said, label)| {
+                            let id = *id;
+                            let said = SharedString::from(format!("{said}{label}"));
+                            let label = SharedString::from(label.clone());
                             let shown = move |_: &mut Window, _: &mut App| {
                                 div()
                                     .id(id)
                                     .debug_selector(move || id.into())
                                     .role(Role::Label)
-                                    .aria_label(label.clone())
+                                    .aria_label(said.clone())
                                     .max_w(px(320.))
                                     .child(label.clone())
                             };
@@ -307,6 +301,29 @@ fn can_set_timer(c: &Conversation) -> bool {
     c.kind == ConversationKind::Direct && !c.blocked && !c.message_request && !c.id.starts_with("c:PNI:")
 }
 
+/// What's known of a contact, for the menu's foot: their number and username (not Note to Self's,
+/// which are ours) and the note written about them on the phone; a group has none. Each as its
+/// selector, what a screen reader says before it, and what shows.
+fn about(c: &Conversation, own_aci: Option<&str>) -> Vec<(&'static str, &'static str, String)> {
+    let theirs = own_aci.is_none_or(|me| c.id.strip_prefix("c:") != Some(me));
+    [
+        (
+            "phone",
+            "Phone number: ",
+            c.phone.as_deref().filter(|_| theirs).map(text::phone),
+        ),
+        (
+            "username",
+            "Username: ",
+            c.username.as_ref().filter(|_| theirs).map(|u| format!("@{u}")),
+        ),
+        ("note", "", c.note.as_ref().map(|n| format!("Note: {n}"))),
+    ]
+    .into_iter()
+    .filter_map(|(id, said, shown)| Some((id, said, shown?)))
+    .collect()
+}
+
 /// A contact's ACI, for their safety number: not a phone number's chat, nor Note to Self
 /// (`contactAci`).
 fn contact_aci<'a>(c: &'a Conversation, own_aci: Option<&str>) -> Option<&'a str> {
@@ -319,7 +336,37 @@ mod tests {
     use sig_core::projection::Conversation;
 
     use super::super::tests::chat;
-    use super::{can_set_timer, contact_aci, timer_choice, timer_choices};
+    use super::{about, can_set_timer, contact_aci, timer_choice, timer_choices};
+
+    #[test]
+    fn a_contact_is_told_by_number_username_and_note_in_that_order() {
+        let ana = Conversation {
+            phone: Some("+12025550142".into()),
+            username: Some("ana.42".into()),
+            note: Some("Climbs".into()),
+            ..chat("c:ana", "Ana")
+        };
+        assert_eq!(
+            about(&ana, Some("me")),
+            [
+                ("phone", "Phone number: ", "+1 202-555-0142".to_string()),
+                ("username", "Username: ", "@ana.42".to_string()),
+                ("note", "", "Note: Climbs".to_string()),
+            ]
+        );
+        let number_only = Conversation {
+            phone: ana.phone.clone(),
+            ..chat("c:bo", "Bo")
+        };
+        assert_eq!(about(&number_only, Some("me")).len(), 1);
+        // Note to Self: the number and username are ours, not a contact's
+        let ours = Conversation {
+            id: "c:me".into(),
+            ..ana.clone()
+        };
+        assert_eq!(about(&ours, Some("me")), [("note", "", "Note: Climbs".to_string())]);
+        assert!(about(&chat("g:01", "Family"), Some("me")).is_empty());
+    }
 
     #[test]
     fn a_contacts_chat_offers_their_safety_number() {
