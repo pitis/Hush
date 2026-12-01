@@ -1754,6 +1754,22 @@ fn spawn_call_router(
                     tracing::warn!("a call message from a non-ACI sender was ignored");
                     continue;
                 };
+                // a group call's (rings, their answers, media keys): RingRTC reads it, no fingerprint
+                if let Some(data) = envelope.message.opaque.as_ref().and_then(|o| o.data.clone()) {
+                    let Some(engine) = ensure_engine() else {
+                        tracing::warn!("a group call message arrived while unlinked");
+                        continue;
+                    };
+                    let now = chrono::Utc::now().timestamp_millis();
+                    let age_secs = ((now - envelope.server_timestamp_ms).max(0) / 1000) as u64;
+                    let _ = engine.send(CallCommand::Opaque {
+                        sender_aci,
+                        sender_device_id: envelope.sender_device,
+                        age_secs,
+                        data,
+                    });
+                    continue;
+                }
                 let our_device_id = registration.borrow().as_ref().and_then(|d| d.device_id).unwrap_or(1);
                 let calls = crate::calls::wire::from_proto(&envelope.message, our_device_id);
                 if calls.is_empty() {
@@ -1886,6 +1902,52 @@ fn spawn_call_router(
                                 let _ = tx.send(CallCommand::HttpAnswer { request_id, response });
                             }
                         });
+                    }
+                    CallOutput::SendOpaque { to, data, urgent } => {
+                        use crate::calls::actor::OpaqueTo;
+                        let chats = match to {
+                            OpaqueTo::Members(acis) => acis.iter().map(|aci| format!("c:{aci}")).collect(),
+                            OpaqueTo::Group(identifier) => match db.group_by_identifier(&identifier).await {
+                                Ok(Some(chat)) => vec![chat],
+                                Ok(None) => {
+                                    tracing::warn!("a group call message for a group not here was dropped");
+                                    vec![]
+                                }
+                                Err(e) => {
+                                    tracing::warn!(error = %e, "a group call message's group didn't read");
+                                    vec![]
+                                }
+                            },
+                        };
+                        let message = crate::calls::wire::opaque(data, urgent);
+                        for conversation_id in chats {
+                            // RingRTC wants no ack for these: a failed send is said by the sender
+                            let (done, _) = tokio::sync::oneshot::channel();
+                            let _ = send_tx.send(Job::Call {
+                                conversation_id,
+                                body: Box::new(presage::libsignal_service::content::ContentBody::CallMessage(
+                                    message.clone(),
+                                )),
+                                at: chrono::Utc::now().timestamp_millis() as u64,
+                                done,
+                            });
+                        }
+                    }
+                    // shortcut: a group call's ring is only logged; #323 shows it and its notification
+                    CallOutput::GroupRing {
+                        group_id,
+                        ring_id,
+                        sender_aci,
+                        update,
+                    } => {
+                        let group = db.group_by_identifier(&group_id).await.ok().flatten();
+                        tracing::info!(
+                            group = ?group.map(|g| db.opaque_id(&g)),
+                            ring = i64::from(ring_id),
+                            sender = %db.opaque_id(&format!("c:{sender_aci}")),
+                            ?update,
+                            "a group call rang"
+                        );
                     }
                     CallOutput::ChatEvent {
                         peer_aci,
@@ -3982,6 +4044,77 @@ mod tests {
             .map(|c| (c.id, c.last_message_at))
             .collect();
         assert_eq!(listed, [(bob.to_owned(), now - 3_600_000), (chat, offered)]);
+    }
+
+    /// RingRTC's group-call messages become call jobs: to the group's own chat (found by its
+    /// identifier), or to each member named; none for a group not here.
+    #[tokio::test]
+    async fn group_call_messages_are_sent_to_the_group_or_its_members() {
+        use crate::calls::actor::{CallOutput, OpaqueTo};
+        use presage::model::identity::OnNewIdentity;
+        use presage_store_sqlite::SqliteStore;
+        use std::{cell::RefCell, rc::Rc, sync::Arc};
+        const BOB: &str = "33333333-3333-3333-3333-333333333333";
+        let dir = std::env::temp_dir().join(format!("sig-core-call-opaque-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = SqliteStore::open_with_options(
+            super::sqlite_options(&dir.join("presage.db"), &"00".repeat(32)).unwrap(),
+            OnNewIdentity::Trust,
+        )
+        .await
+        .unwrap();
+        let db = ProjectionDb::open("sqlite::memory:", None).await.unwrap();
+        let family = format!("g:{}", "07".repeat(32));
+        db.upsert_conversation_title(&family, "Family").await.unwrap();
+        let identifier = crate::projection::ids::group_identifier(&family).unwrap();
+        let (send_tx, mut send_rx) = mpsc::unbounded_channel();
+        let (call_out_tx, call_out_rx) = mpsc::unbounded_channel();
+        let (_incoming_tx, incoming_rx) = mpsc::unbounded_channel();
+        let sent = tokio::task::LocalSet::new()
+            .run_until(async {
+                let _commands = super::spawn_call_router(
+                    Rc::new(RefCell::new(None)),
+                    store,
+                    db.clone(),
+                    Arc::new(Sink(Default::default())),
+                    send_tx,
+                    call_out_tx.clone(),
+                    call_out_rx,
+                    incoming_rx,
+                );
+                for to in [
+                    OpaqueTo::Group(identifier),
+                    OpaqueTo::Group(vec![1; 32]),
+                    OpaqueTo::Members(vec![BOB.into()]),
+                ] {
+                    let data = vec![7];
+                    call_out_tx
+                        .send(CallOutput::SendOpaque { to, data, urgent: true })
+                        .unwrap();
+                }
+                let mut sent = vec![];
+                while sent.len() < 2 {
+                    let job = tokio::time::timeout(std::time::Duration::from_secs(5), send_rx.recv());
+                    match job.await.expect("a call job in 5s") {
+                        Some(crate::send::Job::Call {
+                            conversation_id, body, ..
+                        }) => sent.push((conversation_id, body)),
+                        _ => panic!("not a call job"),
+                    }
+                }
+                sent
+            })
+            .await;
+        let chats: Vec<_> = sent.iter().map(|(chat, _)| chat.clone()).collect();
+        assert_eq!(chats, [family, format!("c:{BOB}")], "the group not here sent nothing");
+        match &*sent[0].1 {
+            presage::libsignal_service::content::ContentBody::CallMessage(m) => {
+                assert_eq!(m.opaque.as_ref().and_then(|o| o.data.clone()), Some(vec![7]))
+            }
+            other => panic!("not a call message: {other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The call router records a held-back offer, and the engine's call events, at the times they
