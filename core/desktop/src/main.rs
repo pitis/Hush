@@ -274,6 +274,8 @@ pub enum Demo {
     TitleBar,
     /// A call with Ana over her chat: ringing here, ringing there, two minutes in, or over.
     Call(sig_core::CallPhase),
+    /// The Family group's call: in it (`true`), or going without us, its Join banner showing.
+    GroupCall(bool),
 }
 
 /// `hush --snapshot <folder>`: renders made-up screens, light and dark, to PNGs there and quits,
@@ -338,6 +340,8 @@ fn snapshot(dir: std::path::PathBuf) {
                 ("call-ringing", Demo::Call(sig_core::CallPhase::Ringing)),
                 ("call-connected", Demo::Call(sig_core::CallPhase::Connected)),
                 ("call-ended", Demo::Call(sig_core::CallPhase::Ended)),
+                ("group-call", Demo::GroupCall(true)),
+                ("group-call-banner", Demo::GroupCall(false)),
             ];
             cx.spawn(async move |cx| {
                 for (mode, theme) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {

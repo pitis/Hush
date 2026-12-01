@@ -1,0 +1,286 @@
+//! Group voice calls (epic #19, "like a normal chat app"): a group chat's Voice Call joins its
+//! call, starting it and ringing a small group's phones if none is going; the call's panel (who's
+//! in it and who's muted, mute, the devices, Leave: `view::render_group_call`); and a Join banner in
+//! a group chat whose call is going (`view::render_group_call_banner`). The core runs the call
+//! (`Client::join_group_call`, `CoreEvent::GroupCallChanged`) and looks into one
+//! (`Client::peek_group_call`). Voice only.
+
+use async_compat::Compat;
+use gpui_kit::*;
+use sig_core::projection::{Conversation, ConversationKind};
+use sig_core::{GroupCall, GroupCallConnection, GroupCallEnd, GroupCallJoin};
+
+use super::ENDED_LINGER;
+use crate::app::{describe, Hush};
+
+/// Signal's apps ring a group's phones only in a group this small.
+const RING_UNDER: usize = 16;
+
+/// The group call joined, or just over, as its panel shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::app) struct GroupCallView {
+    pub(super) conversation_id: String,
+    pub(super) title: String,
+    pub(super) call: GroupCall,
+    pub(super) muted: bool,
+    /// Which one (`Calls.count`): an earlier one's linger doesn't clear a later.
+    n: u64,
+}
+
+impl GroupCallView {
+    pub(super) fn up(&self) -> bool {
+        self.call.ended.is_none()
+    }
+}
+
+/// A group one can call: not blocked, nor an invitation or a request to join. One we left fails
+/// to join (no call token for it), saying so.
+pub(super) fn can_call_group(c: &Conversation) -> bool {
+    c.kind == ConversationKind::Group
+        && !c.blocked
+        && !c.message_request
+        && !c.group_invitation
+        && !c.group_join_requested
+}
+
+/// What the panel says of the call: where the join is, or why it ended.
+pub(super) fn group_state(call: &GroupCall) -> String {
+    if let Some(end) = call.ended {
+        let said = match end {
+            GroupCallEnd::Left => "You left the call",
+            GroupCallEnd::Removed => "You're not in the call",
+            GroupCallEnd::Busy => "You're in another call",
+            GroupCallEnd::Full => "The call is full",
+            GroupCallEnd::Failed => "Couldn't join the call",
+        };
+        return said.into();
+    }
+    match (call.join, call.connection) {
+        (_, GroupCallConnection::Reconnecting) => "Reconnecting…".into(),
+        (GroupCallJoin::Pending, _) => "Waiting to be let in…".into(),
+        (GroupCallJoin::Joined, _) => match call.others.len() {
+            0 => "Waiting for others…".into(),
+            1 => "1 other in the call".into(),
+            n => format!("{n} others in the call"),
+        },
+        _ => "Joining…".into(),
+    }
+}
+
+impl Hush {
+    /// A group call is up (joining or in it).
+    pub(super) fn group_call_up(&self) -> bool {
+        self.calls.group.as_ref().is_some_and(GroupCallView::up)
+    }
+
+    /// Voice Call in a group chat: joins its call, starting it if none is going, and rings the
+    /// group's phones if it's small (as Signal's apps do).
+    pub(super) fn start_group_call(&mut self, chat: String, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            return self.call_failed("Hush isn't running.".into(), cx);
+        };
+        // the open group's members but us, and us
+        let ring = self.compose.members.len() + 1 < RING_UNDER;
+        if let Err(e) = client.join_group_call(chat, ring) {
+            self.call_failed(format!("Couldn't join the call: {}", describe(&e)), cx);
+        }
+    }
+
+    /// The core's word on the group call: a new one's panel shows; one over stays on show
+    /// `ENDED_LINGER`, and its chat is looked into again (the call may go on without us).
+    pub(in crate::app) fn group_call_changed(&mut self, chat: String, call: GroupCall, cx: &mut Context<Self>) {
+        let ongoing = self
+            .calls
+            .group
+            .as_mut()
+            .filter(|g| g.conversation_id == chat && g.up());
+        match ongoing {
+            Some(g) => g.call = call.clone(),
+            None => {
+                self.calls.count += 1;
+                self.calls.group = Some(GroupCallView {
+                    conversation_id: chat.clone(),
+                    title: self.call_title(&chat),
+                    call: call.clone(),
+                    muted: false,
+                    n: self.calls.count,
+                });
+                self.calls.shown = true;
+                if call.ended.is_none() {
+                    self.read_call_devices(cx);
+                }
+            }
+        }
+        if call.ended.is_some() {
+            self.linger_group_call(cx);
+            self.look_into_call(chat, cx);
+        }
+        self.check_mic(cx);
+        self.keep_call_ticking(cx);
+        cx.notify();
+    }
+
+    fn linger_group_call(&mut self, cx: &mut Context<Self>) {
+        let n = self.calls.group.as_ref().map(|g| g.n);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(ENDED_LINGER).await;
+            let _ = this.update(cx, |app, cx| {
+                if app.calls.group.as_ref().map(|g| g.n) == n {
+                    app.dismiss_group_call(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Close, or the call over shown long enough: its panel goes.
+    pub(super) fn dismiss_group_call(&mut self, cx: &mut Context<Self>) {
+        if self.calls.group.as_ref().is_some_and(|g| !g.up()) {
+            self.calls.group = None;
+            self.calls.devices = None;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn leave_group_call(&mut self, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            return self.call_failed("Hush isn't running.".into(), cx);
+        };
+        if let Err(e) = client.leave_group_call() {
+            self.call_failed(format!("Couldn't leave the call: {}", describe(&e)), cx);
+        }
+    }
+
+    /// Mutes or unmutes our microphone in the group call; the button shows it once the core took
+    /// it.
+    pub(super) fn toggle_group_muted(&mut self, cx: &mut Context<Self>) {
+        let Some(muted) = self.calls.group.as_ref().filter(|g| g.up()).map(|g| !g.muted) else {
+            return;
+        };
+        let Some(client) = self.client.clone() else {
+            return self.call_failed("Hush isn't running.".into(), cx);
+        };
+        match client.set_call_muted(muted) {
+            Ok(()) => {
+                if let Some(g) = &mut self.calls.group {
+                    g.muted = muted;
+                }
+                cx.notify();
+            }
+            Err(e) => self.call_failed(format!("Couldn't change the microphone: {}", describe(&e)), cx),
+        }
+    }
+
+    /// Looks into a group chat's call, for its Join banner: as the chat opens, and once a call in
+    /// it is over for us. A look costs one request to Signal's call server (no call engine).
+    pub(in crate::app) fn look_into_call(&mut self, chat: String, cx: &mut Context<Self>) {
+        if !chat.starts_with("g:") {
+            return;
+        }
+        let Some(client) = self.client.clone().filter(|c| c.is_linked()) else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let peek = Compat::new(client.peek_group_call(chat.clone())).await;
+            let _ = this.update(cx, |app, cx| match peek {
+                Ok(peek) => {
+                    app.calls.looked = Some((chat, peek));
+                    cx.notify();
+                }
+                // the banner just isn't shown
+                Err(e) => tracing::warn!(error = %e, "a group's call couldn't be looked into"),
+            });
+        })
+        .detach();
+    }
+}
+
+#[cfg(feature = "snapshot")]
+impl Hush {
+    /// `--snapshot`'s group call in the Family chat: in it with Ana (muted) and Bogdan, or (not
+    /// `joined`) going without us, its Join banner showing.
+    pub(in crate::app) fn demo_group_call(&mut self, joined: bool, cx: &mut Context<Self>) {
+        use sig_core::{GroupCallMember, GroupCallPeek};
+        let family = "g:01".to_owned();
+        self.selected = Some(family.clone());
+        self.compose.members = vec![crate::demo::ANA.into(), crate::demo::BOGDAN.into()];
+        let member = |aci: &str, muted| GroupCallMember { aci: aci.into(), muted };
+        if joined {
+            let call = GroupCall {
+                join: GroupCallJoin::Joined,
+                connection: GroupCallConnection::Connected,
+                others: vec![member(crate::demo::ANA, true), member(crate::demo::BOGDAN, false)],
+                ended: None,
+            };
+            self.group_call_changed(family, call, cx);
+            self.calls.devices = Some(crate::demo::audio_devices());
+        } else {
+            let peek = GroupCallPeek {
+                joined: vec![crate::demo::ANA.into(), crate::demo::BOGDAN.into()],
+                devices: 2,
+                creator: Some(crate::demo::ANA.into()),
+                era_id: Some("era".into()),
+            };
+            self.calls.looked = Some((family, peek));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use sig_core::projection::ConversationKind;
+    use sig_core::{GroupCall, GroupCallConnection, GroupCallEnd, GroupCallJoin, GroupCallMember};
+
+    use super::super::super::tests::chat;
+    use super::{can_call_group, group_state};
+
+    #[test]
+    fn a_group_can_be_called_unless_blocked_or_only_invited() {
+        let mut family = chat("g:01", "Family");
+        family.kind = ConversationKind::Group;
+        assert!(can_call_group(&family));
+        let mut invited = family.clone();
+        invited.group_invitation = true;
+        assert!(!can_call_group(&invited));
+        let mut asked = family.clone();
+        asked.group_join_requested = true;
+        assert!(!can_call_group(&asked));
+        let mut blocked = family.clone();
+        blocked.blocked = true;
+        assert!(!can_call_group(&blocked));
+        assert!(!can_call_group(&chat("c:ana", "Ana")), "a person's chat");
+    }
+
+    #[test]
+    fn the_panel_says_where_the_call_is() {
+        let call = |join, others: usize, ended| GroupCall {
+            join,
+            connection: GroupCallConnection::Connected,
+            others: (0..others)
+                .map(|i| GroupCallMember {
+                    aci: i.to_string(),
+                    muted: false,
+                })
+                .collect(),
+            ended,
+        };
+        assert_eq!(group_state(&call(GroupCallJoin::Joining, 0, None)), "Joining…");
+        assert_eq!(
+            group_state(&call(GroupCallJoin::Pending, 0, None)),
+            "Waiting to be let in…"
+        );
+        assert_eq!(
+            group_state(&call(GroupCallJoin::Joined, 0, None)),
+            "Waiting for others…"
+        );
+        assert_eq!(
+            group_state(&call(GroupCallJoin::Joined, 2, None)),
+            "2 others in the call"
+        );
+        let full = call(GroupCallJoin::NotJoined, 0, Some(GroupCallEnd::Full));
+        assert_eq!(group_state(&full), "The call is full");
+        let mut reconnecting = call(GroupCallJoin::Joined, 1, None);
+        reconnecting.connection = GroupCallConnection::Reconnecting;
+        assert_eq!(group_state(&reconnecting), "Reconnecting…");
+    }
+}

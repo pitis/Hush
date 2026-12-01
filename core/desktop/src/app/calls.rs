@@ -13,6 +13,7 @@ use sig_core::{AudioDevices, CallEnd, CallPhase};
 use super::{describe, Hush};
 use crate::text;
 
+mod group;
 mod mic;
 mod view;
 
@@ -133,6 +134,10 @@ pub(super) struct Calls {
     mic_off: bool,
     /// Each second while the call is up: its duration drawn again, the microphone's access read.
     ticking: Option<Task<()>>,
+    /// The group call joined, or just over (one call at a time, 1:1 or group).
+    group: Option<group::GroupCallView>,
+    /// The last look into a group chat's call (`look_into_call`), for its Join banner.
+    looked: Option<(String, sig_core::GroupCallPeek)>,
 }
 
 /// What a `CallChanged` asks of the window besides the call's state.
@@ -456,14 +461,14 @@ impl Hush {
 
     /// Shows or hides the call's panel; hidden mid-call, the chat's call button brings it back.
     pub(super) fn show_call(&mut self, shown: bool, cx: &mut Context<Self>) {
-        self.calls.shown = shown && self.calls.call.is_some();
+        self.calls.shown = shown && (self.calls.call.is_some() || self.calls.group.is_some());
         cx.notify();
     }
 
     /// Why the other side can't hear us, while the call is up: the microphone turned off for Hush,
     /// or none at all.
     pub(super) fn mic_problem(&self) -> Option<&'static str> {
-        if !self.calls.up() {
+        if !self.any_call_up() {
             return None;
         }
         if self.calls.mic_off {
@@ -482,7 +487,7 @@ impl Hush {
     /// Reads again whether the system lets Hush use the microphone: it can change mid-call (macOS
     /// asks as the call opens it, and the setting can be changed any time).
     fn check_mic(&mut self, cx: &mut Context<Self>) {
-        if !self.calls.up() {
+        if !self.any_call_up() {
             self.calls.mic_off = false;
             return;
         }
@@ -490,13 +495,18 @@ impl Hush {
         cx.spawn(async move |this, cx| {
             let off = !read.await;
             let _ = this.update(cx, |app, cx| {
-                if app.calls.up() && off != app.calls.mic_off {
+                if app.any_call_up() && off != app.calls.mic_off {
                     app.calls.mic_off = off;
                     cx.notify();
                 }
             });
         })
         .detach();
+    }
+
+    /// A call is up, 1:1 or group.
+    pub(super) fn any_call_up(&self) -> bool {
+        self.calls.up() || self.group_call_up()
     }
 
     /// The microphones and speakers the call can use, read from the core.
@@ -506,7 +516,7 @@ impl Hush {
             let devices = Compat::new(client.call_audio_devices()).await;
             let _ = this.update(cx, |app, cx| match devices {
                 // the call may have ended meanwhile
-                Ok(mut devices) if app.calls.up() => {
+                Ok(mut devices) if app.any_call_up() => {
                     // read again (no microphone listed yet): the speaker chosen stays
                     let chosen = app.calls.devices.take().and_then(|d| d.current_output);
                     devices.current_output = chosen.or(devices.current_output);
@@ -524,7 +534,7 @@ impl Hush {
     /// Each second while the call is up: the duration is drawn again, and the microphone's access
     /// read again.
     fn keep_call_ticking(&mut self, cx: &mut Context<Self>) {
-        let up = self.calls.up();
+        let up = self.any_call_up();
         if up == self.calls.ticking.is_some() {
             return;
         }
@@ -1010,6 +1020,100 @@ mod window_tests {
         std::fs::remove_dir_all(&data).unwrap();
     }
 
+    /// The Family group's call goes to `call`, as the core would say.
+    fn group_event(hush: &Entity<Hush>, call: sig_core::GroupCall, cx: &mut VisualTestContext) {
+        let event = CoreEvent::GroupCallChanged {
+            conversation_id: "g:01".into(),
+            call,
+        };
+        hush.update(cx, |app, cx| app.handle(event, cx));
+        cx.run_until_parked();
+    }
+
+    fn group_state(hush: &Entity<Hush>, cx: &mut VisualTestContext) -> Option<String> {
+        hush.read_with(cx, |app, _| {
+            app.calls.group.as_ref().map(|g| super::group::group_state(&g.call))
+        })
+    }
+
+    /// A group call's panel: who else is in it (the muted marked), mute and Leave; once over, why,
+    /// then it goes by itself.
+    #[gpui::test]
+    fn a_group_calls_panel_shows_who_is_in_it_and_goes_once_over(cx: &mut TestAppContext) {
+        use sig_core::{GroupCall, GroupCallConnection, GroupCallEnd, GroupCallJoin, GroupCallMember};
+        let (mut cx, hush) = open(Demo::Events, cx);
+        cx.update(|window, cx| hush.update(cx, |app, cx| app.select("g:01".into(), window, cx)));
+        cx.run_until_parked();
+        assert!(drawn("call-button", &mut cx), "a group can be called");
+        let joined = GroupCall {
+            join: GroupCallJoin::Joined,
+            connection: GroupCallConnection::Connected,
+            others: vec![GroupCallMember {
+                aci: ANA.into(),
+                muted: true,
+            }],
+            ended: None,
+        };
+        group_event(&hush, joined, &mut cx);
+        for id in [
+            "group-call",
+            "group-call-mute",
+            "group-call-leave",
+            "call-speaker",
+            "call-microphone",
+        ] {
+            assert!(drawn(id, &mut cx), "{id}");
+        }
+        assert_eq!(group_state(&hush, &mut cx).as_deref(), Some("1 other in the call"));
+        click("call-hide", &mut cx);
+        assert!(!drawn("group-call", &mut cx), "hidden mid-call");
+        click("call-button", &mut cx);
+        assert!(drawn("group-call", &mut cx), "brought back");
+
+        let left = GroupCall {
+            ended: Some(GroupCallEnd::Left),
+            ..GroupCall::default()
+        };
+        group_event(&hush, left, &mut cx);
+        assert!(drawn("group-call-close", &mut cx) && !drawn("group-call-leave", &mut cx));
+        assert_eq!(group_state(&hush, &mut cx).as_deref(), Some("You left the call"));
+        cx.executor().advance_clock(ENDED_LINGER);
+        cx.run_until_parked();
+        assert!(!drawn("group-call", &mut cx), "it went by itself");
+    }
+
+    /// A group chat whose call is going without us says who's in it, with Join; not once we're in
+    /// that call.
+    #[gpui::test]
+    fn a_group_chat_with_a_call_going_offers_to_join(cx: &mut TestAppContext) {
+        use sig_core::{GroupCall, GroupCallJoin, GroupCallPeek};
+        let (mut cx, hush) = open(Demo::Events, cx);
+        cx.update(|window, cx| hush.update(cx, |app, cx| app.select("g:01".into(), window, cx)));
+        cx.run_until_parked();
+        let going = GroupCallPeek {
+            joined: vec![ANA.into()],
+            devices: 1,
+            creator: None,
+            era_id: Some("era".into()),
+        };
+        hush.update(&mut cx, |app, cx| {
+            app.calls.looked = Some(("g:01".into(), going));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(drawn("group-call-banner", &mut cx) && drawn("group-call-join", &mut cx));
+        // no core here: Join asks it, and says it isn't running
+        click("group-call-join", &mut cx);
+        assert_eq!(error(&hush, &mut cx).as_deref(), Some("Hush isn't running."));
+
+        let joining = GroupCall {
+            join: GroupCallJoin::Joining,
+            ..GroupCall::default()
+        };
+        group_event(&hush, joining, &mut cx);
+        assert!(!drawn("group-call-banner", &mut cx), "in it");
+    }
+
     #[gpui::test]
     fn each_phase_has_its_buttons_and_a_hidden_call_comes_back_from_any_chat(cx: &mut TestAppContext) {
         let (mut cx, hush) = open(Demo::Events, cx);
@@ -1029,7 +1133,7 @@ mod window_tests {
         click("call-hide", &mut cx);
         assert!(!drawn("call", &mut cx), "hidden mid-call");
         assert!(hush.read_with(&cx, |app, _| app.calls.up()), "and still up");
-        // a group can't be called, but shows the call while one is up
+        // a group's button shows the call while one is up
         cx.update(|window, cx| hush.update(cx, |app, cx| app.select("g:01".into(), window, cx)));
         cx.run_until_parked();
         click("call-button", &mut cx);
@@ -1039,7 +1143,10 @@ mod window_tests {
         event(&hush, CallPhase::Ended, Some(CallEnd::RemoteHungUp), &mut cx);
         assert!(drawn("call-close", &mut cx), "how it ended is said, hidden or not");
         assert_eq!(state(&hush, &mut cx).as_deref(), Some("Call over — hung up"));
-        assert!(!drawn("call-button", &mut cx), "the group's button went with the call");
+        assert!(
+            drawn("call-button", &mut cx),
+            "the group's own Voice Call, once the call is over"
+        );
         cx.executor().advance_clock(ENDED_LINGER);
         cx.run_until_parked();
         assert!(!drawn("call", &mut cx), "it went by itself");

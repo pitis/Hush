@@ -662,6 +662,12 @@ impl Hush {
                 app.demo_events(cx);
                 app.demo_call(phase, cx);
             }
+            crate::Demo::GroupCall(joined) => {
+                app.screen = Screen::Chats;
+                app.chats = crate::demo::chats();
+                app.demo_events(cx);
+                app.demo_group_call(joined, cx);
+            }
             crate::Demo::Events
             | crate::Demo::ChatStyle
             | crate::Demo::Focused
@@ -892,6 +898,7 @@ impl Hush {
                 phase,
                 reason,
             } => self.call_changed(conversation_id, phase, reason, cx),
+            CoreEvent::GroupCallChanged { conversation_id, call } => self.group_call_changed(conversation_id, call, cx),
             // a reaction shows with its message's `MessageChanged`; `NewReaction` notifies in the
             // match above
             _ => return,
@@ -1047,7 +1054,9 @@ impl Hush {
             self.safety = Default::default();
             self.group = None;
             self.stories.close();
-            self.switch(Some(id), window, cx);
+            self.switch(Some(id.clone()), window, cx);
+            // a group's: is a call going in it (its Join banner)
+            self.look_into_call(id, cx);
         }
         // what's still over the chats keeps the keys: a dialog or Settings (as the Mac's sheets and
         // windows do, so what's typed in it isn't lost), what's over the chat open, or the history
