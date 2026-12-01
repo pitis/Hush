@@ -7,6 +7,8 @@
 #[cfg(test)]
 use std::cell::Cell;
 
+use gpui_kit::{BackgroundExecutor, Task};
+
 /// Where the user turns it back on.
 pub(super) const SETTINGS: Option<&str> = if cfg!(target_os = "macos") {
     Some("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
@@ -20,13 +22,18 @@ thread_local! {
     pub(super) static ALLOWED: Cell<Option<bool>> = const { Cell::new(None) };
 }
 
-/// Not turned off: not asked yet counts as allowed (macOS asks as the call opens it).
-pub(super) fn allowed() -> bool {
+/// Not turned off: not asked yet counts as allowed (macOS asks as the call opens it). Read off the
+/// UI thread: the system answers through its privacy service, tens of milliseconds when busy.
+pub(super) fn allowed(executor: &BackgroundExecutor) -> Task<bool> {
     #[cfg(test)]
     if let Some(allowed) = ALLOWED.get() {
-        return allowed;
+        return Task::ready(allowed);
     }
-    system()
+    // `--snapshot`'s made-up calls don't depend on this Mac's setting
+    if cfg!(all(feature = "snapshot", not(test))) {
+        return Task::ready(true);
+    }
+    executor.spawn(async { system() })
 }
 
 #[cfg(target_os = "macos")]
@@ -35,7 +42,7 @@ fn system() -> bool {
     use objc2_foundation::NSString;
 
     #[link(name = "AVFoundation", kind = "framework")]
-    extern "C" {
+    unsafe extern "C" {
         static AVMediaTypeAudio: &'static NSString;
     }
     // AVAuthorizationStatus: 0 not asked yet, 1 restricted, 2 denied, 3 authorized

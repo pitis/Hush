@@ -19,8 +19,9 @@ mod view;
 /// How long a hang-up may take to come back as `Ended` before the call ends here anyway: a stopped
 /// engine mustn't hold the user in a call they can't leave (`AppStore.hangupGrace`).
 const HANGUP_GRACE: Duration = Duration::from_secs(5);
-/// What the call says when the other side can't hear us.
+/// What the call says when the microphone is turned off for Hush.
 const MIC_OFF: &str = "Hush can't use the microphone: they can't hear you.";
+/// What the call says when there's no microphone at all.
 const NO_MIC: &str = "No microphone found: they can't hear you.";
 /// How long the ended call stays on show (`AppStore.endedLinger`).
 const ENDED_LINGER: Duration = Duration::from_secs(3);
@@ -167,6 +168,7 @@ impl Calls {
             ..Call::new(chat.to_owned(), title, phase)
         });
         self.devices = None;
+        self.mic_off = false;
         self.shown = true;
     }
 
@@ -467,18 +469,34 @@ impl Hush {
         if self.calls.mic_off {
             return Some(MIC_OFF);
         }
-        let none = self.calls.devices.as_ref().is_some_and(|d| d.inputs.is_empty());
+        // speakers but no microphone: a list still filling (the engine reads the system's as it
+        // opens) or that failed to read has neither
+        let none = self
+            .calls
+            .devices
+            .as_ref()
+            .is_some_and(|d| d.inputs.is_empty() && !d.outputs.is_empty());
         none.then_some(NO_MIC)
     }
 
     /// Reads again whether the system lets Hush use the microphone: it can change mid-call (macOS
     /// asks as the call opens it, and the setting can be changed any time).
     fn check_mic(&mut self, cx: &mut Context<Self>) {
-        let off = self.calls.up() && !mic::allowed();
-        if off != self.calls.mic_off {
-            self.calls.mic_off = off;
-            cx.notify();
+        if !self.calls.up() {
+            self.calls.mic_off = false;
+            return;
         }
+        let read = mic::allowed(cx.background_executor());
+        cx.spawn(async move |this, cx| {
+            let off = !read.await;
+            let _ = this.update(cx, |app, cx| {
+                if app.calls.up() && off != app.calls.mic_off {
+                    app.calls.mic_off = off;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// The microphones and speakers the call can use, read from the core.
@@ -488,7 +506,10 @@ impl Hush {
             let devices = Compat::new(client.call_audio_devices()).await;
             let _ = this.update(cx, |app, cx| match devices {
                 // the call may have ended meanwhile
-                Ok(devices) if app.calls.up() => {
+                Ok(mut devices) if app.calls.up() => {
+                    // read again (no microphone listed yet): the speaker chosen stays
+                    let chosen = app.calls.devices.take().and_then(|d| d.current_output);
+                    devices.current_output = chosen.or(devices.current_output);
                     app.calls.devices = Some(devices);
                     cx.notify();
                 }
@@ -512,7 +533,13 @@ impl Hush {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let ticked = this.update(cx, |app, cx| {
                     app.check_mic(cx);
-                    cx.notify();
+                    // none listed yet (or a microphone plugged in since)
+                    if app.calls.devices.as_ref().is_some_and(|d| d.inputs.is_empty()) {
+                        app.read_call_devices(cx);
+                    }
+                    if app.calls.call.as_ref().is_some_and(|c| c.phase == CallPhase::Connected) {
+                        cx.notify(); // the duration
+                    }
                 });
                 if ticked.is_err() {
                     break;
@@ -882,6 +909,16 @@ mod window_tests {
         assert_eq!(problem(&cx), None);
         assert!(!drawn("call-mic-problem", &mut cx));
 
+        // a list still filling (the engine reads the system's as it opens): nothing said yet
+        hush.update(&mut cx, |app, _| {
+            app.calls.devices = Some(sig_core::AudioDevices {
+                inputs: vec![],
+                outputs: vec![],
+                current_input: None,
+                current_output: None,
+            })
+        });
+        assert_eq!(problem(&cx), None);
         // no microphone at all
         let speaker = sig_core::AudioDevice {
             id: "s".into(),
