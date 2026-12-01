@@ -32,6 +32,10 @@ const MARK_READ: &str = "mark-read";
 const REPLY: &str = "reply";
 /// The ring of a chat's incoming call, after its chat's opaque id in the tag: one per chat.
 const RING: &str = "call";
+/// The ring's button that answers the call.
+const ACCEPT: &str = "accept";
+/// The ring's button that declines the call.
+const DECLINE: &str = "decline";
 /// What to do after a reply that wasn't sent (`AppStore.replyFailed`).
 const SEND_AGAIN: &str = "Open the chat to send it again.";
 /// How long a click on a notification waits for the core and the chats (one that launched Hush),
@@ -70,12 +74,21 @@ struct Posted {
     tag: String,
     title: String,
     body: String,
-    /// Reply and Mark as Read: only with its content shown.
-    actions: bool,
+    buttons: Buttons,
     /// Its chat's name, where the system groups a chat's under one (Windows); none when names
     /// aren't shown.
     #[cfg_attr(not(any(test, windows)), allow(dead_code))]
     chat_name: Option<String>,
+}
+
+/// A notification's buttons.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Buttons {
+    None,
+    /// Reply and Mark as Read: a message's or a reaction's, only with its content shown.
+    Message,
+    /// Accept and Decline: a call's ring.
+    Call,
 }
 
 /// A click on a notification or one of its buttons, with what was typed into it, as each system
@@ -92,6 +105,8 @@ struct Response {
 enum Asked {
     Open,
     MarkRead,
+    Accept,
+    Decline,
     /// What was typed, trimmed; none if it couldn't be read (Windows).
     Reply(Option<String>),
 }
@@ -100,6 +115,8 @@ enum Asked {
 fn asked(r: &Response) -> Option<Asked> {
     match r.action.as_deref() {
         Some(MARK_READ) => Some(Asked::MarkRead),
+        Some(ACCEPT) => Some(Asked::Accept),
+        Some(DECLINE) => Some(Asked::Decline),
         Some(REPLY) => match r.text.as_deref().map(str::trim) {
             Some("") => None,
             text => Some(Asked::Reply(text.map(Into::into))),
@@ -186,7 +203,9 @@ impl Notifications {
             .map(|c| c.id.as_str())
             .filter(|id| self.shown.iter().any(|s| s.chat == *id && s.unread))
             .collect();
-        self.take(|s| read.contains(&s.chat.as_str()))
+        // a ring isn't about a message: the chat read elsewhere, its call still rings
+        let ring = format!("|{RING}");
+        self.take(|s| read.contains(&s.chat.as_str()) && !s.tag.ends_with(&ring))
     }
 
     fn chat_of(&self, tag: &str) -> Option<String> {
@@ -352,7 +371,7 @@ impl Hush {
             tag: shown.tag.clone(),
             title,
             body,
-            actions,
+            buttons: if actions { Buttons::Message } else { Buttons::None },
             chat_name,
         };
         show(posted, cx);
@@ -454,11 +473,21 @@ impl Hush {
     /// A click on a notification opens its chat, ready to type; its Mark as Read marks it read, and
     /// its Reply sends what was typed (`NotificationDelegate`). One that launched Hush (macOS keeps
     /// them after it quits) comes before the core and the chats: it waits for them, up to `WAIT`
-    /// (`AppStore.ready`), the window brought up meanwhile.
+    /// (`AppStore.ready`), the window brought up meanwhile. A ring's Accept and Decline act at once,
+    /// on its own chat's call (`answer_ring`).
     fn used(&mut self, response: Response, window: &mut Window, cx: &mut Context<Self>) {
         let Some(asked) = asked(&response) else { return };
-        if asked == Asked::Open {
+        if matches!(asked, Asked::Open | Asked::Accept) {
             super::running::show(window, cx);
+        }
+        if let Asked::Accept | Asked::Decline = asked {
+            // the ring's own chat, listed or not; none once it stopped (a call up rings in this run)
+            let chat = self.notifications.chat_of(&response.tag);
+            return match chat {
+                Some(chat) => self.answer_ring(chat, asked == Asked::Accept, window, cx),
+                None if asked == Asked::Accept => self.call_failed("That call is over.".into(), cx),
+                None => {}
+            };
         }
         if self.chats_in() {
             return self.act_on(response, asked, window, cx);
@@ -564,13 +593,10 @@ impl Hush {
     }
 
     /// A call from `chat` (named `name`) rings, while the window isn't in front; a click opens Hush
-    /// on the caller's chat, under the call's panel unless it was hidden
-    /// (`Notifications.incomingCall`).
-    /// shortcut: no Accept or Decline on the notification itself, as the Mac app's had; add them
-    /// to each system's notifications (`center`, `toast`, `freedesktop`) if answering from it
-    /// matters.
+    /// on the caller's chat, under the call's panel unless it was hidden, and its Accept and Decline
+    /// answer it (`answer_ring`) (`Notifications.incomingCall`).
     pub(super) fn ring(&mut self, chat: &str, name: &str, cx: &mut Context<Self>) {
-        self.call_notification(chat, RING.into(), name, "Incoming voice call", false, cx);
+        self.call_notification(chat, name, true, cx);
     }
 
     /// The ring of `chat`'s call stops: it was answered, declined or is over.
@@ -584,21 +610,20 @@ impl Hush {
     /// We never answered `chat`'s call and the caller gave up: said whether or not the window is in
     /// front (`Notifications.missedCall`).
     pub(super) fn missed_call(&mut self, chat: &str, name: &str, cx: &mut Context<Self>) {
-        let what = format!("call-missed|{}", chrono::Utc::now().timestamp_millis());
-        self.call_notification(chat, what, name, "Missed voice call", true, cx);
+        self.call_notification(chat, name, false, cx);
     }
 
-    /// A call's notification, tagged `<chat>|<what>`: none when they're off, and "Hush" for its
-    /// title where names aren't shown (`Notifications.callTitle`); `always`: also in front.
-    fn call_notification(
-        &mut self,
-        chat: &str,
-        what: String,
-        name: &str,
-        body: &str,
-        always: bool,
-        cx: &mut Context<Self>,
-    ) {
+    /// A call's notification, its ring (one per chat, with Accept and Decline, only while the
+    /// window isn't in front) or a missed call's (also in front): none when they're off, and "Hush"
+    /// for its title where names aren't shown (`Notifications.callTitle`).
+    fn call_notification(&mut self, chat: &str, name: &str, ring: bool, cx: &mut Context<Self>) {
+        let (what, body, buttons) = match ring {
+            true => (RING.to_owned(), "Incoming voice call", Buttons::Call),
+            false => {
+                let at = chrono::Utc::now().timestamp_millis();
+                (format!("call-missed|{at}"), "Missed voice call", Buttons::None)
+            }
+        };
         let Some(client) = &self.client else { return };
         let setting = settings::chosen::<NotificationContent>(cx);
         let title = match setting {
@@ -606,7 +631,7 @@ impl Hush {
             NotificationContent::NoNameOrMessage => "Hush".to_owned(),
             NotificationContent::NameOnly | NotificationContent::NameAndMessage => name.to_owned(),
         };
-        if !always && self.in_front() {
+        if ring && self.in_front() {
             return;
         }
         let tag = format!("{}|{what}", client.opaque_id(chat.to_owned()));
@@ -614,7 +639,7 @@ impl Hush {
             tag: tag.clone(),
             title,
             body: body.into(),
-            actions: false,
+            buttons,
             chat_name: chat_name(setting, name, None),
         };
         show(posted, cx);
@@ -654,15 +679,20 @@ pub(super) fn quitting() {
 /// GPUI's notifications, in tests only: its test platform records them.
 #[cfg(test)]
 fn show(n: Posted, cx: &mut App) {
-    let mark_read = SystemNotificationAction {
-        id: MARK_READ.into(),
-        label: "Mark as Read".into(),
+    let action = |id: &str, label: &str| SystemNotificationAction {
+        id: id.to_owned().into(),
+        label: label.to_owned().into(),
+    };
+    let actions = match n.buttons {
+        Buttons::None => vec![],
+        Buttons::Message => vec![action(MARK_READ, "Mark as Read")],
+        Buttons::Call => vec![action(ACCEPT, "Accept"), action(DECLINE, "Decline")],
     };
     cx.show_system_notification(SystemNotification {
         tag: n.tag.into(),
         title: n.title.into(),
         body: n.body.into(),
-        actions: if n.actions { vec![mark_read] } else { vec![] },
+        actions,
     });
 }
 
@@ -963,8 +993,14 @@ mod tests {
         // reactions don't count as unread: a chat with only those has none
         n.add(shown("r2", "c:bo", key("me", 3), true));
         n.add(shown("m3", "g:family", key("ana", 4), false));
+        n.add(Shown {
+            tag: "ana|call".into(),
+            chat: "c:ana".into(),
+            key: None,
+            unread: false,
+        });
         let chats = [chat("c:ana", 0), chat("c:bo", 0), chat("g:family", 2)];
-        assert_eq!(n.of_read(&chats), ["m", "r"]);
+        assert_eq!(n.of_read(&chats), ["m", "r"], "its call still rings");
         assert!(n.of_read(&chats).is_empty());
         assert_eq!(n.of_read(&[chat("g:family", 0)]), ["m3"]);
         assert_eq!(n.of_chat("c:bo"), ["r2"], "left until the chat opens");

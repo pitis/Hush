@@ -7,20 +7,25 @@
 
 use std::collections::HashMap;
 
-use super::{Response, MARK_READ, REPLY};
+use super::{Buttons, Response, ACCEPT, DECLINE, MARK_READ, REPLY};
 
 /// The action a server with the `inline-reply` capability shows as a box to reply in.
 const INLINE_REPLY: &str = "inline-reply";
 
-/// A notification's actions as the server takes them, each key then label: a click, and with its
-/// content shown Reply (if the server takes one typed in) and Mark as Read.
-fn actions(content: bool, reply: bool) -> Vec<&'static str> {
+/// A notification's actions as the server takes them, each key then label: a click, and a
+/// message's Reply (if the server takes one typed in) and Mark as Read, or a ring's Accept and
+/// Decline.
+fn actions(buttons: Buttons, reply: bool) -> Vec<&'static str> {
     let mut actions = vec!["default", "Open"];
-    if content && reply {
-        actions.extend([INLINE_REPLY, "Reply"]);
-    }
-    if content {
-        actions.extend([MARK_READ, "Mark as Read"]);
+    match buttons {
+        Buttons::None => {}
+        Buttons::Message => {
+            if reply {
+                actions.extend([INLINE_REPLY, "Reply"]);
+            }
+            actions.extend([MARK_READ, "Mark as Read"]);
+        }
+        Buttons::Call => actions.extend([ACCEPT, "Accept", DECLINE, "Decline"]),
     }
     actions
 }
@@ -165,11 +170,15 @@ mod bus {
             match event {
                 Either::Left(Ask::Show(n)) => {
                     let replaces = live.replaces(&n.tag);
-                    let actions = super::actions(n.actions, reply);
-                    let hints = HashMap::from([
+                    let actions = super::actions(n.buttons, reply);
+                    let mut hints = HashMap::from([
                         ("sound-name", Value::from("message-new-instant")),
                         ("category", Value::from("im.received")),
                     ]);
+                    // critical: a ring stays on screen until it's answered or taken back
+                    if n.buttons == Buttons::Call {
+                        hints.insert("urgency", Value::from(2_u8));
+                    }
                     let text = if markup { super::super::escape(&n.body) } else { n.body };
                     let body = (
                         "Hush",
@@ -240,18 +249,20 @@ mod bus {
 
 #[cfg(test)]
 mod tests {
-    use super::{actions, response, Live, INLINE_REPLY};
+    use super::{actions, response, Buttons, Live, INLINE_REPLY};
 
     #[test]
     fn reply_is_offered_only_where_the_server_takes_one_typed_in_and_only_with_the_content_shown() {
         let open = ["default", "Open"];
         let mark_read = ["mark-read", "Mark as Read"];
         assert_eq!(
-            actions(true, true),
+            actions(Buttons::Message, true),
             [&open[..], &[INLINE_REPLY, "Reply"], &mark_read].concat()
         );
-        assert_eq!(actions(true, false), [open, mark_read].concat());
-        assert_eq!(actions(false, true), open);
+        assert_eq!(actions(Buttons::Message, false), [open, mark_read].concat());
+        assert_eq!(actions(Buttons::None, true), open);
+        let ring = ["accept", "Accept", "decline", "Decline"];
+        assert_eq!(actions(Buttons::Call, true), [&open[..], &ring].concat());
     }
 
     #[test]

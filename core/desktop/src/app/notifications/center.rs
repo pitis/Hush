@@ -3,13 +3,15 @@
 //! sound, and a chat's grouped in its thread. Only from Hush.app: the center needs a bundle
 //! (`cargo run`'s bare program shows none). They outlast Hush: a click relaunches it.
 
-use super::{Response, MARK_READ, REPLY};
+use super::{Response, ACCEPT, DECLINE, MARK_READ, REPLY};
 
 /// What was done with our notification `tag`: `action` is the button's id, or the system's for a
 /// click on the notification (its dismissal isn't asked for: it would read as a click); `typed`,
 /// what was typed into Reply.
 fn response(tag: String, action: String, typed: Option<String>) -> Response {
-    let action = [REPLY, MARK_READ].contains(&action.as_str()).then_some(action);
+    let action = [REPLY, MARK_READ, ACCEPT, DECLINE]
+        .contains(&action.as_str())
+        .then_some(action);
     Response {
         tag,
         action,
@@ -39,12 +41,14 @@ mod system {
         UNUserNotificationCenterDelegate,
     };
 
-    use super::super::{group, Posted, Response, MARK_READ, REPLY};
+    use super::super::{group, Buttons, Posted, Response, ACCEPT, DECLINE, MARK_READ, REPLY};
     use super::response;
 
     /// The category of a notification with its content shown (a message's or a reaction's): Reply
     /// and Mark as Read.
     const MESSAGE: &str = "message";
+    /// The category of a call's ring: Accept and Decline.
+    const CALL: &str = "call";
 
     struct Center {
         center: Retained<UNUserNotificationCenter>,
@@ -71,7 +75,7 @@ mod system {
         // it, once), so this runs after `gpui_kit::init`; GPUI's own notifications, whose
         // categories would replace ours, aren't shown outside tests
         center.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-        center.setNotificationCategories(&NSSet::from_retained_slice(&[message()]));
+        center.setNotificationCategories(&NSSet::from_retained_slice(&[message(), call()]));
         CENTER.set(Some(Center {
             center,
             _delegate: delegate,
@@ -102,6 +106,26 @@ mod system {
         )
     }
 
+    /// Accept brings Hush to the front, where the call is; Decline doesn't.
+    pub(super) fn call() -> Retained<UNNotificationCategory> {
+        let button = |id: &str, title: &str, options| {
+            UNNotificationAction::actionWithIdentifier_title_options(
+                &NSString::from_str(id),
+                &NSString::from_str(title),
+                options,
+            )
+        };
+        UNNotificationCategory::categoryWithIdentifier_actions_intentIdentifiers_options(
+            &NSString::from_str(CALL),
+            &NSArray::from_retained_slice(&[
+                button(ACCEPT, "Accept", UNNotificationActionOptions::Foreground),
+                button(DECLINE, "Decline", UNNotificationActionOptions::Destructive),
+            ]),
+            &NSArray::new(),
+            UNNotificationCategoryOptions::empty(),
+        )
+    }
+
     pub fn show(n: Posted) {
         CENTER.with_borrow(|center| {
             let Some(center) = center else { return };
@@ -121,17 +145,18 @@ mod system {
     }
 
     /// With the system's sound, in its chat's thread (its opaque id, which starts the tag: a chat's
-    /// notifications group together, its "Reply not sent" too), and with its content shown in the
-    /// category with Reply. Its id is the tag: a newer one with the same tag replaces it, and it is
-    /// taken back by it.
+    /// notifications group together, its "Reply not sent" too), and in the category of its buttons.
+    /// Its id is the tag: a newer one with the same tag replaces it, and it is taken back by it.
     pub(super) fn request(n: &Posted) -> Retained<UNNotificationRequest> {
         let content = UNMutableNotificationContent::new();
         content.setTitle(&NSString::from_str(&n.title));
         content.setBody(&NSString::from_str(&n.body));
         content.setSound(Some(&UNNotificationSound::defaultSound()));
         content.setThreadIdentifier(&NSString::from_str(group(&n.tag)));
-        if n.actions {
-            content.setCategoryIdentifier(&NSString::from_str(MESSAGE));
+        match n.buttons {
+            Buttons::None => {}
+            Buttons::Message => content.setCategoryIdentifier(&NSString::from_str(MESSAGE)),
+            Buttons::Call => content.setCategoryIdentifier(&NSString::from_str(CALL)),
         }
         // no trigger: now
         UNNotificationRequest::requestWithIdentifier_content_trigger(&NSString::from_str(&n.tag), &content, None)
@@ -226,6 +251,8 @@ mod tests {
             Some(Asked::Open)
         );
         assert_eq!(asks("mark-read", None), Some(Asked::MarkRead));
+        assert_eq!(asks("accept", None), Some(Asked::Accept));
+        assert_eq!(asks("decline", None), Some(Asked::Decline));
         assert_eq!(
             asks("reply", Some(" on my way\n")),
             Some(Asked::Reply(Some("on my way".into())))
@@ -241,22 +268,22 @@ mod tests {
         use objc2_foundation::NSObjectProtocol as _;
         use objc2_user_notifications::{UNNotificationActionOptions, UNTextInputNotificationAction};
 
-        use super::super::super::{reply_failed_tag, Posted};
-        use super::super::system::{dismiss, message, request, show, start, Delegate};
+        use super::super::super::{reply_failed_tag, Buttons, Posted};
+        use super::super::system::{call, dismiss, message, request, show, start, Delegate};
 
-        fn posted(tag: &str, actions: bool) -> Posted {
+        fn posted(tag: &str, buttons: Buttons) -> Posted {
             Posted {
                 tag: tag.into(),
                 title: "Ana in Family".into(),
                 body: "a < b & c".into(),
-                actions,
+                buttons,
                 chat_name: Some("Family".into()),
             }
         }
 
         #[test]
         fn a_notification_plays_the_sound_groups_in_its_chat_and_goes_by_its_tag() {
-            let message = request(&posted("chat-1|ana-1|1|", true));
+            let message = request(&posted("chat-1|ana-1|1|", Buttons::Message));
             let content = message.content();
             assert_eq!(
                 message.identifier().to_string(),
@@ -267,15 +294,29 @@ mod tests {
             assert!(content.sound().is_some());
             assert_eq!(content.threadIdentifier().to_string(), "chat-1");
             assert_eq!(content.categoryIdentifier().to_string(), "message");
-            let reaction = request(&posted("chat-1|me-1|2|ana-1|👍", true));
+            let reaction = request(&posted("chat-1|me-1|2|ana-1|👍", Buttons::Message));
             assert_eq!(reaction.content().threadIdentifier().to_string(), "chat-1");
-            let failed = request(&posted(&reply_failed_tag("chat-1|ana-1|1|"), false));
+            let failed = request(&posted(&reply_failed_tag("chat-1|ana-1|1|"), Buttons::None));
             assert_eq!(
                 failed.content().threadIdentifier().to_string(),
                 "chat-1",
                 "with its chat's"
             );
             assert_eq!(failed.content().categoryIdentifier().to_string(), "", "no buttons");
+            let ring = request(&posted("chat-1|call", Buttons::Call));
+            assert_eq!(ring.content().categoryIdentifier().to_string(), "call");
+        }
+
+        #[test]
+        fn a_rings_accept_brings_hush_up_and_its_decline_doesnt() {
+            let category = call();
+            assert_eq!(category.identifier().to_string(), "call");
+            let actions = category.actions().to_vec();
+            let ids: Vec<_> = actions.iter().map(|a| a.identifier().to_string()).collect();
+            assert_eq!(ids, ["accept", "decline"]);
+            let foreground = UNNotificationActionOptions::Foreground;
+            assert!(actions[0].options().contains(foreground));
+            assert!(!actions[1].options().contains(foreground));
         }
 
         #[test]
@@ -299,7 +340,7 @@ mod tests {
             // a test has no bundle id, as `cargo run`'s program: the center would abort it
             let (used, mut heard) = futures::channel::mpsc::unbounded();
             start(used);
-            show(posted("chat-1|ana-1|1|", true));
+            show(posted("chat-1|ana-1|1|", Buttons::Message));
             dismiss("chat-1|ana-1|1|");
             assert!(heard.try_recv().is_err_and(|e| e.is_closed()), "nothing kept to tell");
         }
