@@ -341,8 +341,8 @@ impl Hush {
         cx.notify();
     }
 
-    /// `--snapshot`'s group call in the Family chat: in it with Ana (muted) and Bogdan, or (not
-    /// `joined`) going without us, its Join banner showing.
+    /// `--snapshot`'s group call in the Family chat: in it with Ana (muted) and Bogdan, he and we
+    /// speaking, or (not `joined`) going without us, its Join banner showing.
     pub(in crate::app) fn demo_group_call(&mut self, joined: bool, cx: &mut Context<Self>) {
         use sig_core::{GroupCallMember, GroupCallPeek};
         let family = "g:01".to_owned();
@@ -354,6 +354,7 @@ impl Hush {
                 join: GroupCallJoin::Joined,
                 connection: GroupCallConnection::Connected,
                 others: vec![member(crate::demo::ANA, true), member(crate::demo::BOGDAN, false)],
+                speaking: [crate::demo::BOGDAN.into(), crate::demo::ME.into()].into(),
                 ended: None,
             };
             self.group_call_changed(family, call, cx);
@@ -406,6 +407,7 @@ mod tests {
                     muted: false,
                 })
                 .collect(),
+            speaking: Default::default(),
             ended,
         };
         assert_eq!(group_state(&call(GroupCallJoin::Joining, 0, None)), "Joining…");
