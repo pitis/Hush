@@ -88,8 +88,8 @@ pub enum Op {
         seconds: u32,
         at: i64,
     },
-    /// `author` joined or left a group's call (`GroupCallUpdate`) at `at`; `call` names it
-    /// (RingRTC's id of the call's era, as its rings have).
+    /// `author` joined or left a group's call (`GroupCallUpdate`) at `at`; `call` names it (the
+    /// ring id RingRTC makes of the call's era id, as its rings carry).
     GroupCall {
         conversation_id: String,
         author: String,
@@ -403,7 +403,7 @@ fn data_message(dm: &DataMessage, conv: &str, author: &str, received_at: i64, ou
         return vec![];
     };
     if let Some(u) = &dm.group_call_update {
-        return match (&u.era_id, dm.group_v2.is_some()) {
+        return match (&u.era_id, conv.starts_with("g:")) {
             (Some(era), true) => vec![Op::GroupCall {
                 conversation_id: conv.to_string(),
                 author: author.to_string(),
@@ -2054,5 +2054,15 @@ mod tests {
         assert_eq!(project(&content(ALICE, 250, no_era), ME), vec![]);
         let direct = ContentBody::DataMessage(update(era));
         assert_eq!(project(&content(ALICE, 250, direct), ME), vec![]);
+        let keyless = DataMessage {
+            group_v2: Some(GroupContextV2::default()),
+            ..update(era)
+        };
+        let keyless = ContentBody::DataMessage(keyless);
+        assert_eq!(
+            project(&content(ALICE, 250, keyless), ME),
+            vec![],
+            "a group's without its key"
+        );
     }
 }

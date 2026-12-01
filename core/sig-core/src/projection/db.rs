@@ -2511,8 +2511,8 @@ impl ProjectionDb {
                     .execute(&mut *tx)
                     .await?;
                 sqlx::query(
-                    // once per call: its first word says who started it, those after only that
-                    // others joined or left
+                    // once per call: its first word here (ours too) is taken as who started it;
+                    // those after are others joining or leaving
                     "INSERT INTO chat_events(conversation_id, at, kind, author, value)
                      SELECT ?1, ?2, ?3, ?4, ?5 WHERE NOT EXISTS (SELECT 1 FROM chat_events
                        WHERE conversation_id = ?1 AND kind = ?3 AND value = ?5)",
@@ -2525,7 +2525,8 @@ impl ProjectionDb {
                 .execute(&mut *tx)
                 .await?;
                 tx.commit().await?;
-                // every word, shown or not: the chat's call changed (the app looks into it again)
+                // every word, shown or not: the chat's call changed (an open chat looks into it
+                // again)
                 Ok(vec![Applied::ChatEvent {
                     conversation_id: conversation_id.clone(),
                     kind,

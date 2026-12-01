@@ -120,9 +120,9 @@ impl Hush {
         self.timeline.update(cx, |t, cx| t.remeasure(cx));
     }
 
-    /// An event was recorded in a chat: a reset, once it is, shows instead of its button; word of
-    /// the open group's call (someone joined or left) has its call looked into again, for its Join
-    /// banner.
+    /// A chat's events changed: a reset, once recorded, shows instead of its button; word of the
+    /// open group's call (someone joined or left, shown or not) has its call looked into again,
+    /// for its Join banner.
     pub(super) fn event_added(&mut self, chat: &str, kind: ChatEventKind, cx: &mut Context<Self>) {
         if kind == ChatEventKind::SessionReset {
             self.events.resetting.remove(chat);

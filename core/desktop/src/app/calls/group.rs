@@ -310,11 +310,13 @@ impl Hush {
         let Some(client) = self.client.clone().filter(|c| c.is_linked()) else {
             return;
         };
+        self.calls.looks += 1;
+        let look = self.calls.looks;
         cx.spawn(async move |this, cx| {
             let peek = Compat::new(client.peek_group_call(chat.clone())).await;
             let _ = this.update(cx, |app, cx| {
-                // a late answer for a chat left isn't the open chat's
-                if app.selected.as_ref() != Some(&chat) {
+                // a late answer for a chat left isn't the open chat's, nor one a later look overtook
+                if app.selected.as_ref() != Some(&chat) || app.calls.looks != look {
                     return;
                 }
                 match peek {
