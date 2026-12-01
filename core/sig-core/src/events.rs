@@ -69,6 +69,11 @@ pub enum CoreEvent {
         phase: crate::calls::CallPhase,
         reason: Option<crate::calls::CallEnd>,
     },
+    /// A group's call we're in (or joining, or just left) changed: all of it, as it is now.
+    GroupCallChanged {
+        conversation_id: String,
+        call: crate::calls::GroupCall,
+    },
     /// A message's file was added or changed state (downloading, ready, failed).
     AttachmentChanged {
         conversation_id: String,
