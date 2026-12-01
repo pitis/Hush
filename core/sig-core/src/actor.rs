@@ -773,8 +773,12 @@ async fn run(
                             Ok(answer) => {
                                 let _ = engine.send(answer);
                             }
-                            // RingRTC asks again, and the call fails if it never gets them
-                            Err(e) => tracing::warn!(error = %e, "a group call's needs couldn't be had"),
+                            // RingRTC would wait for it (a token's asked for once a day): the
+                            // call ends, saying why
+                            Err(why) => {
+                                tracing::warn!(error = %why, "a group call's needs couldn't be had");
+                                let _ = engine.send(CallCommand::GroupFailed { client_id, why });
+                            }
                         }
                     });
                 }

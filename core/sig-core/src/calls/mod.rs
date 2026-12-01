@@ -86,6 +86,8 @@ pub enum GroupCallEnd {
     Removed,
     /// Another call was up.
     Busy,
+    /// The call had as many as it takes.
+    Full,
     Failed,
 }
 
