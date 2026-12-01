@@ -101,6 +101,13 @@ pub(crate) enum CallCommand {
         client_id: u32,
         why: String,
     },
+    /// A group call's ring here goes: declined by the user (our other devices are told), or
+    /// dropped (one that mustn't ring here).
+    CancelRing {
+        group_id: Vec<u8>,
+        ring_id: i64,
+        declined: bool,
+    },
     /// The last `CallThread` was dropped: end any call and close the engine.
     Close,
 }
@@ -620,6 +627,20 @@ fn run(
                     data,
                     std::time::Duration::from_secs(age_secs),
                 );
+            }
+            CallCommand::CancelRing {
+                group_id,
+                ring_id,
+                declined,
+            } => {
+                use ringrtc::core::group_call::{RingCancelReason, RingId};
+                let reason = declined.then_some(RingCancelReason::DeclinedByUser);
+                if let Err(e) = engine
+                    .call_manager
+                    .cancel_group_ring(group_id, RingId::from(ring_id), reason)
+                {
+                    tracing::warn!(error = %e, "a group call's ring couldn't be cancelled");
+                }
             }
             CallCommand::Close => {} // ends the loop above
         }

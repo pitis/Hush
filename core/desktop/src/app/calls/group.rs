@@ -8,7 +8,7 @@
 use async_compat::Compat;
 use gpui_kit::*;
 use sig_core::projection::{Conversation, ConversationKind};
-use sig_core::{GroupCall, GroupCallConnection, GroupCallEnd, GroupCallJoin};
+use sig_core::{GroupCall, GroupCallConnection, GroupCallEnd, GroupCallJoin, GroupRingState};
 
 use super::{ENDED_LINGER, HANGUP_GRACE};
 use crate::app::{describe, Hush};
@@ -25,6 +25,16 @@ pub(in crate::app) struct GroupCallView {
     pub(super) muted: bool,
     /// Which one (`Calls.count`): an earlier one's linger doesn't clear a later.
     n: u64,
+}
+
+/// A group's call ringing us (`CoreEvent::GroupRing`): Accept joins it.
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::app) struct GroupRingView {
+    pub(super) conversation_id: String,
+    pub(super) title: String,
+    /// Who rings, by name.
+    pub(super) sender: String,
+    ring_id: i64,
 }
 
 impl GroupCallView {
@@ -207,6 +217,70 @@ impl Hush {
         }
     }
 
+    /// The core's word on a group call's ring: it rings (the panel and the notification, with
+    /// Accept and Decline), or it stops, missed or not.
+    pub(in crate::app) fn group_ring_changed(
+        &mut self,
+        chat: String,
+        ring_id: i64,
+        sender_aci: String,
+        state: GroupRingState,
+        cx: &mut Context<Self>,
+    ) {
+        let title = self.call_title(&chat);
+        match state {
+            // in a call, RingRTC says we're busy instead
+            GroupRingState::Ringing if !self.any_call_up() => {
+                self.calls.group_ring = Some(GroupRingView {
+                    conversation_id: chat.clone(),
+                    title: title.clone(),
+                    sender: self.name(&sender_aci),
+                    ring_id,
+                });
+                self.calls.shown = true;
+                self.ring(&chat, &title, cx);
+            }
+            GroupRingState::Ringing => {}
+            GroupRingState::Stopped | GroupRingState::Missed => {
+                let this_ring = |r: &GroupRingView| r.conversation_id == chat && r.ring_id == ring_id;
+                if self.calls.group_ring.as_ref().is_some_and(this_ring) {
+                    self.calls.group_ring = None;
+                    self.unring(&chat, cx);
+                }
+                if state == GroupRingState::Missed {
+                    self.missed_call(&chat, &title, cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Accept on a group call's ring: its call joined (ringing no one: it's going).
+    pub(super) fn accept_group_ring(&mut self, cx: &mut Context<Self>) {
+        let Some(ring) = self.calls.group_ring.take() else {
+            return self.call_failed("That call is over.".into(), cx);
+        };
+        self.unring(&ring.conversation_id, cx);
+        self.start_group_call(ring.conversation_id, false, cx);
+        cx.notify();
+    }
+
+    /// Decline on a group call's ring: it stops here (our other devices are told, #334 aside).
+    pub(super) fn decline_group_ring(&mut self, cx: &mut Context<Self>) {
+        let Some(ring) = self.calls.group_ring.take() else {
+            return;
+        };
+        self.unring(&ring.conversation_id, cx);
+        let declined = self
+            .client
+            .as_ref()
+            .map(|c| c.decline_group_ring(ring.conversation_id, ring.ring_id));
+        if let Some(Err(e)) = declined {
+            tracing::warn!(error = %e, "a group call's ring couldn't be declined in the core");
+        }
+        cx.notify();
+    }
+
     /// Looks into a group chat's call, for its Join banner: as the chat opens, and once a call in
     /// it is over for us. A look costs one request to Signal's call server (no call engine).
     pub(in crate::app) fn look_into_call(&mut self, chat: String, cx: &mut Context<Self>) {
@@ -240,6 +314,18 @@ impl Hush {
 
 #[cfg(feature = "snapshot")]
 impl Hush {
+    /// `--snapshot`'s ring of the Family group's call, from Ana.
+    pub(in crate::app) fn demo_group_ring(&mut self, cx: &mut Context<Self>) {
+        self.calls.group_ring = Some(GroupRingView {
+            conversation_id: "g:01".into(),
+            title: self.call_title("g:01"),
+            sender: self.name(crate::demo::ANA),
+            ring_id: 1,
+        });
+        self.calls.shown = true;
+        cx.notify();
+    }
+
     /// `--snapshot`'s group call in the Family chat: in it with Ana (muted) and Bogdan, or (not
     /// `joined`) going without us, its Join banner showing.
     pub(in crate::app) fn demo_group_call(&mut self, joined: bool, cx: &mut Context<Self>) {

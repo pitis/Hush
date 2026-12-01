@@ -2027,21 +2027,47 @@ fn spawn_call_router(
                             quiet: true,
                         });
                     }
-                    // shortcut: a group call's ring is only logged; #323 shows it and its notification
                     CallOutput::GroupRing {
                         group_id,
                         ring_id,
                         sender_aci,
                         update,
                     } => {
-                        let group = db.group_by_identifier(&group_id).await.ok().flatten();
+                        let state = group_ring_state(update);
+                        let chat = db.group_by_identifier(&group_id).await.ok().flatten();
+                        let own = registration.borrow().as_ref().map(|d| d.service_ids.aci.to_string());
+                        let allowed = match &chat {
+                            Some(chat) => group_ring_allowed(&db, chat, &sender_aci, own.as_deref()).await,
+                            None => false,
+                        };
+                        let ring_id = i64::from(ring_id);
                         tracing::info!(
-                            group = ?group.map(|g| db.opaque_id(&g)),
-                            ring = i64::from(ring_id),
-                            sender = %db.opaque_id(&format!("c:{sender_aci}")),
+                            group = ?chat.as_ref().map(|g| db.opaque_id(g)),
+                            ring = ring_id,
                             ?update,
+                            allowed,
                             "a group call rang"
                         );
+                        match chat.filter(|_| allowed) {
+                            Some(conversation_id) => listener.on_event(CoreEvent::GroupRing {
+                                conversation_id,
+                                ring_id,
+                                sender_aci,
+                                state,
+                            }),
+                            // as Signal's apps: no ring for it here, and RingRTC forgets it
+                            None if state == crate::calls::GroupRingState::Ringing => {
+                                if let Some(tx) = engine.borrow().clone() {
+                                    let (declined, group_id) = (false, group_id);
+                                    let _ = tx.send(CallCommand::CancelRing {
+                                        group_id,
+                                        ring_id,
+                                        declined,
+                                    });
+                                }
+                            }
+                            None => {}
+                        }
                     }
                     CallOutput::ChatEvent {
                         peer_aci,
@@ -2074,6 +2100,34 @@ fn members_but_us(acis: &[String], own: Option<&str>) -> Vec<String> {
         .filter(|aci| Some(aci.as_str()) != own)
         .map(|aci| format!("c:{aci}"))
         .collect()
+}
+
+/// Where a ring is, from RingRTC's word on it.
+fn group_ring_state(update: ringrtc::core::group_call::RingUpdate) -> crate::calls::GroupRingState {
+    use crate::calls::GroupRingState;
+    use ringrtc::core::group_call::RingUpdate;
+    match update {
+        RingUpdate::Requested => GroupRingState::Ringing,
+        RingUpdate::CancelledByRinger | RingUpdate::ExpiredRequest => GroupRingState::Missed,
+        RingUpdate::AcceptedOnAnotherDevice
+        | RingUpdate::DeclinedOnAnotherDevice
+        | RingUpdate::BusyLocally
+        | RingUpdate::BusyOnAnotherDevice => GroupRingState::Stopped,
+    }
+}
+
+/// Signal's apps ring a group's call only in a group this small.
+const GROUP_RINGS_UNDER: usize = 16;
+
+/// A group's call may ring here (Signal's apps' rules): a group not blocked nor a request, that
+/// we're in, rung by one of its members, and small. A read failing rings nothing.
+async fn group_ring_allowed(db: &ProjectionDb, chat: &str, sender_aci: &str, own: Option<&str>) -> bool {
+    if db.is_unaccepted(chat).await.unwrap_or(true) {
+        return false;
+    }
+    let members = db.group_members(chat).await.unwrap_or_default();
+    let has = |aci: &str| members.iter().any(|m| m == aci);
+    own.is_some_and(has) && has(sender_aci) && members.len() < GROUP_RINGS_UNDER
 }
 
 /// A group-call message with only media keys in it (no ring, no ring answer).
@@ -4191,6 +4245,62 @@ mod tests {
         let to = [me.to_owned(), bob.to_owned()];
         assert_eq!(super::members_but_us(&to, Some(me)), [format!("c:{bob}")]);
         assert_eq!(super::members_but_us(&to, None).len(), 2);
+    }
+
+    /// A group's call rings here as on Signal's apps: from a member, in a group we're in that
+    /// isn't blocked, a request or too big.
+    #[tokio::test]
+    async fn a_group_call_rings_only_where_signals_apps_ring() {
+        use crate::projection::db::GroupStanding;
+        let db = ProjectionDb::open("sqlite::memory:", None).await.unwrap();
+        phone_state_known(&db).await;
+        let (me, ana, eve) = ("me", "ana", "eve");
+        let family = format!("g:{}", "07".repeat(32));
+        let members = [me.to_owned(), ana.to_owned()];
+        db.set_group(&family, 1, "Family", &members, 0, GroupStanding::Other)
+            .await
+            .unwrap();
+        db.set_phone_contact(&family, true).await.unwrap();
+        let rings = |sender: &'static str, own: Option<&'static str>| {
+            let (db, family) = (db.clone(), family.clone());
+            async move { super::group_ring_allowed(&db, &family, sender, own).await }
+        };
+        assert!(rings(ana, Some(me)).await);
+        assert!(!rings(eve, Some(me)).await, "the ringer isn't in it");
+        assert!(!rings(ana, Some("someone else")).await, "we aren't in it");
+        assert!(!rings(ana, None).await, "not linked");
+        let crowd: Vec<String> = (0..16).map(|i| i.to_string()).chain([me.into(), ana.into()]).collect();
+        db.set_group(&family, 2, "Family", &crowd, 0, GroupStanding::Other)
+            .await
+            .unwrap();
+        assert!(!rings(ana, Some(me)).await, "too big to ring");
+        db.set_group(&family, 3, "Family", &members, 0, GroupStanding::Other)
+            .await
+            .unwrap();
+        db.block(&family).await.unwrap();
+        assert!(!rings(ana, Some(me)).await, "blocked");
+    }
+
+    #[test]
+    fn a_rings_end_is_missed_only_when_no_device_of_ours_took_it() {
+        use crate::calls::GroupRingState;
+        use ringrtc::core::group_call::RingUpdate;
+        assert_eq!(super::group_ring_state(RingUpdate::Requested), GroupRingState::Ringing);
+        assert_eq!(
+            super::group_ring_state(RingUpdate::CancelledByRinger),
+            GroupRingState::Missed
+        );
+        assert_eq!(
+            super::group_ring_state(RingUpdate::ExpiredRequest),
+            GroupRingState::Missed
+        );
+        for taken in [
+            RingUpdate::AcceptedOnAnotherDevice,
+            RingUpdate::DeclinedOnAnotherDevice,
+            RingUpdate::BusyLocally,
+        ] {
+            assert_eq!(super::group_ring_state(taken), GroupRingState::Stopped);
+        }
     }
 
     /// RingRTC's group-call messages become call jobs: to the group's own chat (found by its

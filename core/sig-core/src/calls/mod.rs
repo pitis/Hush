@@ -91,6 +91,17 @@ pub enum GroupCallEnd {
     Failed,
 }
 
+/// Where a group call's ring here is (`CoreEvent::GroupRing`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GroupRingState {
+    /// It rings: joining the call answers it, `Client::decline_group_ring` declines it.
+    Ringing,
+    /// Answered or declined on another of our devices, or we were busy: it stops.
+    Stopped,
+    /// The caller gave up, or it came too late: missed.
+    Missed,
+}
+
 /// A received `CallMessage`, as the receive loop hands it to the call router.
 pub(crate) struct IncomingEnvelope {
     pub sender: ServiceId,

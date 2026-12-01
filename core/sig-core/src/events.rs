@@ -69,6 +69,14 @@ pub enum CoreEvent {
         phase: crate::calls::CallPhase,
         reason: Option<crate::calls::CallEnd>,
     },
+    /// A group's call rings us, or its ring stopped (`state`). `ring_id` names the ring, for
+    /// `Client::decline_group_ring`.
+    GroupRing {
+        conversation_id: String,
+        ring_id: i64,
+        sender_aci: String,
+        state: crate::calls::GroupRingState,
+    },
     /// A group's call we're in (or joining, or just left) changed: all of it, as it is now.
     GroupCallChanged {
         conversation_id: String,

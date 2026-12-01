@@ -815,6 +815,20 @@ impl Client {
         }))
     }
 
+    /// Declines a group call's ring (`CoreEvent::GroupRing`); joining the call answers it.
+    pub fn decline_group_ring(&self, conversation_id: String, ring_id: i64) -> Result<(), CoreError> {
+        let Some(group_id) = crate::projection::ids::group_identifier(&conversation_id) else {
+            return Err(CoreError::InvalidInput {
+                message: "only a group's call rings like this".into(),
+            });
+        };
+        self.send(Command::Call(crate::calls::actor::CallCommand::CancelRing {
+            group_id,
+            ring_id,
+            declined: true,
+        }))
+    }
+
     /// Leaves the group call joined.
     pub fn leave_group_call(&self) -> Result<(), CoreError> {
         self.send(Command::Call(crate::calls::actor::CallCommand::LeaveGroup))
