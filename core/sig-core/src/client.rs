@@ -23,6 +23,8 @@ use crate::send::{self, Job, SendJob};
 
 /// Signal's limit for attachments in one message.
 const MAX_ATTACHMENTS: usize = 32;
+/// A peek at a group's call gives up after this long.
+const PEEK_WITHIN: std::time::Duration = std::time::Duration::from_secs(30);
 /// Quitting never waits on the core longer (it ends within about 4.5 s: its drain, then closing
 /// presage's store).
 const STOP_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
@@ -777,10 +779,20 @@ impl Client {
         if !self.is_linked() {
             return Err(CoreError::NotLinked);
         }
+        if crate::projection::ids::group_key(&conversation_id).is_none() {
+            return Err(CoreError::InvalidInput {
+                message: "only a group's call can be looked into".into(),
+            });
+        }
         let (done, answer) = tokio::sync::oneshot::channel();
         self.send(Command::PeekGroupCall { conversation_id, done })?;
-        answer
+        // the group's credentials, its token and the call server, each a request: not forever
+        let answered = tokio::time::timeout(PEEK_WITHIN, answer)
             .await
+            .map_err(|_| CoreError::Network {
+                message: "the call server didn't answer in time".into(),
+            })?;
+        answered
             .map_err(|_| CoreError::Closed)?
             .map_err(|message| CoreError::Network { message })
     }

@@ -23,7 +23,8 @@ pub fn init() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         // sqlx statements stay off even if someone raises the level: they can carry key pragmas.
-        // RingRTC's warnings come through the `log` bridge (its info level narrates every call).
+        // RingRTC's warnings come through the `log` bridge (its info level narrates every call;
+        // its debug level carries the call server's token, in each request's headers).
         // Warnings only: they carry call ids and states, which is what debugging a failed call
         // needs; nothing finer, which could carry network addresses, reaches the log.
         // libsignal-service's warnings about messages it drops dump whole envelopes: `Scrub`

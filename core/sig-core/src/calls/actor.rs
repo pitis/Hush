@@ -809,6 +809,8 @@ impl GroupUpdateHandler for Bridge {
                     Err(status) if *status == http::ResponseStatus::GROUP_CALL_NOT_STARTED => {
                         Ok(GroupCallPeek::default())
                     }
+                    // RingRTC's own codes (600 and up): no answer came
+                    Err(status) if status.code >= 600 => Err("the call server couldn't be reached".into()),
                     Err(status) => Err(format!("the call server answered {}", status.code)),
                 };
                 if let Some(reply) = reply {
@@ -848,7 +850,6 @@ impl VideoSink for NoVideo {
     }
 }
 
-/// Group calls only; unused for 1:1.
 /// RingRTC's requests to the call server: the core sends them (`group::send`) and answers with
 /// `CallCommand::HttpAnswer`.
 struct Http(tokio::sync::mpsc::UnboundedSender<CallOutput>);
@@ -1002,7 +1003,9 @@ mod tests {
         };
         assert_eq!(peek(200, &going), Ok(expected));
         assert_eq!(peek(404, ""), Ok(GroupCallPeek::default()), "no call going");
-        assert!(peek(500, "").is_err());
+        let said = peek(404, r#"{"reason":"none"}"#);
+        assert_eq!(said, Ok(GroupCallPeek::default()), "no call going, with a reason");
+        assert_eq!(peek(500, ""), Err("the call server answered 500".into()));
     }
 
     /// Through the engine: an offer delivered a day late is missed when it was sent.

@@ -3,7 +3,7 @@
 //! what a peek says.
 
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use std::time::{Duration, SystemTime};
 
 use presage::libsignal_service::configuration::Endpoint;
 use presage::libsignal_service::prelude::{PushService, Uuid};
@@ -18,22 +18,31 @@ use super::GroupCallPeek;
 /// Signal's call server (Signal-Desktop's production config).
 pub(crate) const SFU_URL: &str = "https://sfu.voip.signal.org/";
 
-/// A group's call token is good for a day (RingRTC asks again daily during a call): reused this
-/// long.
+/// A group's call token is good for a day (the call server takes it for 30 hours; RingRTC asks
+/// again daily during a call): reused this long.
 const TOKEN_KEPT: Duration = Duration::from_secs(12 * 60 * 60);
 
-/// The call tokens fetched, by group master key.
+/// The call tokens fetched, by group master key. Aged by the wall clock, as the server ages them:
+/// a monotonic clock stops while the computer sleeps.
 #[derive(Default)]
-pub(crate) struct Tokens(HashMap<[u8; 32], (String, Instant)>);
+pub(crate) struct Tokens(HashMap<[u8; 32], (String, SystemTime)>);
 
 impl Tokens {
-    pub(crate) fn get(&self, key: &[u8; 32], now: Instant) -> Option<String> {
+    /// One fetched less than `TOKEN_KEPT` ago; a clock set back counts as too old.
+    pub(crate) fn get(&self, key: &[u8; 32], now: SystemTime) -> Option<String> {
         let (token, at) = self.0.get(key)?;
-        (now.saturating_duration_since(*at) < TOKEN_KEPT).then(|| token.clone())
+        now.duration_since(*at)
+            .is_ok_and(|age| age < TOKEN_KEPT)
+            .then(|| token.clone())
     }
 
-    pub(crate) fn put(&mut self, key: [u8; 32], token: String, now: Instant) {
+    pub(crate) fn put(&mut self, key: [u8; 32], token: String, now: SystemTime) {
         self.0.insert(key, (token, now));
+    }
+
+    /// A peek with it failed (refused, say): the next one fetches a new one.
+    pub(crate) fn forget(&mut self, key: &[u8; 32]) {
+        self.0.remove(key);
     }
 }
 
@@ -124,13 +133,20 @@ mod tests {
 
     #[test]
     fn a_token_is_reused_for_half_a_day() {
-        let (key, now) = ([1; 32], Instant::now());
+        let (key, now) = ([1; 32], SystemTime::now());
         let mut tokens = Tokens::default();
         assert_eq!(tokens.get(&key, now), None);
         tokens.put(key, "t".into(), now);
         assert_eq!(tokens.get(&key, now + TOKEN_KEPT / 2).as_deref(), Some("t"));
         assert_eq!(tokens.get(&key, now + TOKEN_KEPT), None, "fetched again");
+        assert_eq!(
+            tokens.get(&key, now - Duration::from_secs(60)),
+            None,
+            "the clock set back"
+        );
         assert_eq!(tokens.get(&[2; 32], now), None, "another group's");
+        tokens.forget(&key);
+        assert_eq!(tokens.get(&key, now), None, "a refused one goes");
     }
 
     /// The call server knows a member by their ACI encrypted with the group's key: it must
@@ -177,10 +193,20 @@ mod tests {
         assert_eq!(peeked(&sfu::PeekInfo::default()), GroupCallPeek::default(), "no call");
     }
 
-    /// As RingRTC made it, its authorization included; nothing of the account's added.
+    /// As RingRTC made it, its authorization included; nothing of the account's added, though the
+    /// connection has the account's credentials (as the core's has).
     #[test]
     fn a_call_server_request_goes_as_ringrtc_made_it() {
-        let push = PushService::new(SignalServers::Production, None, "Hush");
+        use presage::libsignal_service::configuration::ServiceCredentials;
+        use std::str::FromStr as _;
+        let credentials = ServiceCredentials {
+            aci: Some(Uuid::parse_str(ANA).unwrap()),
+            pni: None,
+            phonenumber: presage::libsignal_service::protocol::E164::from_str("+15555550123").unwrap(),
+            password: Some("account password".into()),
+            device_id: None,
+        };
+        let push = PushService::new(SignalServers::Production, Some(credentials), "Hush");
         let url = "https://sfu.voip.signal.org/v2/conference/participants";
         let made = http::Request {
             method: http::Method::Put,
