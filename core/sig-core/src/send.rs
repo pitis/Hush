@@ -597,8 +597,9 @@ pub async fn sender(
                 done,
                 quiet,
             } => {
-                // our own chat: a ring's answer for our other devices, sent to them as it is
-                let own = format!("c:{}", m.registration_data().service_ids.aci);
+                // our own chat: for our other devices (a ring's answer, or our key or leaving when
+                // one of them is in the call), sent to them as it is
+                let own = crate::projection::ids::direct_id(&me.into());
                 let sent = match *body {
                     ContentBody::CallMessage(call) if conversation_id == own => {
                         timed(Box::pin(m.send_to_own_devices(call, at))).await

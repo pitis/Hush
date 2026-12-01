@@ -1959,8 +1959,8 @@ fn spawn_call_router(
                     }
                     CallOutput::SendOpaque { to, data, urgent } => {
                         use crate::calls::actor::OpaqueTo;
-                        // our own ACI among them: a ring's answer for our other devices (the send
-                        // loop sends it to them)
+                        // our own ACI among them: for our other devices (a ring's answer, or our
+                        // key or leaving when one of them is in the call); the send loop sends it
                         let chats = match to {
                             OpaqueTo::Members(acis) => acis.iter().map(|aci| format!("c:{aci}")).collect(),
                             OpaqueTo::Group(identifier) => match db.group_by_identifier(&identifier).await {
