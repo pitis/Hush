@@ -225,8 +225,8 @@ pub enum Demo {
     Focused,
     /// Our safety number with Ana over that chat.
     SafetyNumber,
-    /// Ana's chat (as in `Events`), its Chat Options menu open, the note written about her on the
-    /// phone at its foot.
+    /// Ana's chat (as in `Events`), its Chat Options menu open, her number, username and the note
+    /// written about her on the phone at its foot.
     ChatOptions,
     /// The chat, a row's right-click menu open.
     ChatMenu,

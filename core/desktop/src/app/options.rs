@@ -1,7 +1,7 @@
 //! The open chat's options (the Mac app's Chat Options menu, `ConversationChrome`): a direct
 //! chat's disappearing-message timer (a group's is in Group Info), its colour and wallpaper
 //! (`ChatStylePicker`, this computer's only), Search in Chat, a group's info, a contact's safety
-//! number, and the note written about a contact on the phone.
+//! number, and a contact's number, username and the note written about them on the phone.
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
@@ -38,7 +38,17 @@ impl Hush {
     pub(super) fn render_options(&self, c: &Conversation, p: Palette, cx: &mut Context<Self>) -> Div {
         let this = cx.entity().downgrade();
         let (id, current, timer) = (c.id.clone(), c.expire_timer, can_set_timer(c));
-        let (group, note) = (c.kind == ConversationKind::Group, c.note.clone());
+        let group = c.kind == ConversationKind::Group;
+        // what's known of a contact: their number, their username and the note written about them
+        // on the phone (a group has none of these)
+        let about: Vec<(&'static str, SharedString)> = [
+            ("phone", c.phone.as_deref().map(text::phone)),
+            ("username", c.username.as_ref().map(|u| format!("@{u}"))),
+            ("note", c.note.as_ref().map(|n| format!("Note: {n}"))),
+        ]
+        .into_iter()
+        .filter_map(|(id, label)| Some((id, label?.into())))
+        .collect();
         let me = self.own_aci.as_deref();
         let safety = contact_aci(c, me).map(|aci| (aci.to_owned(), text::title(c, me)));
         let menu = {
@@ -94,21 +104,23 @@ impl Hush {
                             let _ = this.update(cx, |app, cx| app.open_group_info(id.clone(), window, cx));
                         }))
                     })
-                    // the note written about them on the phone, greyed and skipped by the arrows
-                    // (disabled), as the Mac app's; an element of its own to wrap, as a menu's label
-                    // stays on one line, past the menu's edge
-                    .when_some(note.as_ref(), |menu, note| {
-                        let note = SharedString::from(format!("Note: {note}"));
-                        let shown = move |_: &mut Window, _: &mut App| {
-                            div()
-                                .id("note")
-                                .debug_selector(|| "note".into())
-                                .role(Role::Label)
-                                .aria_label(note.clone())
-                                .max_w(px(320.))
-                                .child(note.clone())
-                        };
-                        menu.separator().item(PopupMenuItem::element(shown).disabled(true))
+                    // greyed and skipped by the arrows (disabled), as the Mac app's note; each an
+                    // element of its own to wrap, as a menu's label stays on one line, past the
+                    // menu's edge
+                    .when(!about.is_empty(), |menu| {
+                        about.iter().fold(menu.separator(), |menu, (id, label)| {
+                            let (id, label) = (*id, label.clone());
+                            let shown = move |_: &mut Window, _: &mut App| {
+                                div()
+                                    .id(id)
+                                    .debug_selector(move || id.into())
+                                    .role(Role::Label)
+                                    .aria_label(label.clone())
+                                    .max_w(px(320.))
+                                    .child(label.clone())
+                            };
+                            menu.item(PopupMenuItem::element(shown).disabled(true))
+                        })
                     })
                 })
         };
@@ -415,6 +427,28 @@ mod window_tests {
         let note = cx.debug_bounds("note").expect("the note is drawn");
         assert!(note.size.width <= px(320.), "{note:?}");
         assert!(note.size.height > px(30.), "on two lines: {note:?}");
+    }
+
+    #[gpui::test]
+    fn a_contacts_number_and_username_show_when_known(cx: &mut TestAppContext) {
+        // Ana's chat, her number and username known
+        let (mut cx, hush) = open_menu(Demo::ChatOptions, cx);
+        for label in ["phone", "username", "note"] {
+            assert!(cx.debug_bounds(label).is_some(), "{label} is drawn");
+        }
+        cx.simulate_keystrokes("escape");
+        hush.update(&mut cx, |app, cx| {
+            let ana = app.selected.clone();
+            let c = app.chats.iter_mut().find(|c| Some(&c.id) == ana.as_ref()).unwrap();
+            (c.phone, c.username) = (None, None);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let button = cx.debug_bounds("chat-options").expect("the button is drawn");
+        cx.simulate_click(button.center(), Modifiers::none());
+        assert!(cx.debug_bounds("note").is_some(), "the menu is open again");
+        assert_eq!(cx.debug_bounds("phone"), None);
+        assert_eq!(cx.debug_bounds("username"), None);
     }
 
     #[gpui::test]
