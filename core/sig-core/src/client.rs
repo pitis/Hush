@@ -23,7 +23,8 @@ use crate::send::{self, Job, SendJob};
 
 /// Signal's limit for attachments in one message.
 const MAX_ATTACHMENTS: usize = 32;
-/// Quitting never waits on the core longer (its own drain ends within about 3.5 s).
+/// Quitting never waits on the core longer (it ends within about 4.5 s: its drain, then closing
+/// presage's store).
 const STOP_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The app's handle on the core. Cheap to call from any thread; Signal work happens on the core
@@ -2053,6 +2054,23 @@ mod tests {
             assert!(client.search("hi".into(), None, 10).await.unwrap().is_empty());
         });
         assert!(dir.0.join("presage.db").exists() && dir.0.join("projection.db").exists());
+    }
+
+    /// Quitting waits until presage's connections have closed, or the process can exit with one
+    /// still closing in SQLCipher. SQLite removes the WAL file as the last connection closes.
+    #[test]
+    fn stop_returns_once_presages_connections_have_closed() {
+        let dir = temp_dir("client-stop-closes");
+        let sink = Arc::new(Sink(Mutex::new(vec![])));
+        let client = Client::open(dir.0.to_string_lossy().into(), "ab".repeat(32), sink).unwrap();
+        let wal = dir.0.join("presage.db-wal");
+        assert!(wal.exists(), "presage's store is open");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(client.stop());
+        assert!(!wal.exists(), "a presage connection was still open when stop returned");
     }
 
     #[test]
