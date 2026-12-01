@@ -281,7 +281,9 @@ pub fn spawn(
                     return lock;
                 }
             };
-            tokio::task::LocalSet::new().block_on(
+            let presage = Rc::new(Cell::new(None));
+            let local = tokio::task::LocalSet::new();
+            local.block_on(
                 &rt,
                 Box::pin(run(
                     data_dir,
@@ -292,8 +294,24 @@ pub fn spawn(
                     rx,
                     self_commands,
                     ready_tx,
+                    presage.clone(),
                 )),
             );
+            {
+                // inside the runtime: a task dropped with a connection hands it back to its pool on tokio
+                let _runtime = rt.enter();
+                drop(local);
+            }
+            // sqlx closes the connections on its own threads after a drop: waited for, or the
+            // process can exit with one still closing inside SQLCipher
+            if let Some(store) = presage.take() {
+                if rt
+                    .block_on(async { tokio::time::timeout(CLOSING, store.close()).await })
+                    .is_err()
+                {
+                    tracing::warn!("presage's database connections didn't close in time");
+                }
+            }
             lock
         })
         .map_err(|e| CoreError::Storage { message: e.to_string() })?;
@@ -354,6 +372,8 @@ async fn run(
     mut rx: mpsc::UnboundedReceiver<Command>,
     commands: mpsc::WeakUnboundedSender<Command>,
     ready: oneshot::Sender<Result<ProjectionDb, CoreError>>,
+    // presage's store, for the thread to close once this returns
+    presage: Rc<Cell<Option<SqliteStore>>>,
 ) {
     let opened = async {
         // ProjectionDb::open validates the key format before anything is interpolated.
@@ -407,6 +427,7 @@ async fn run(
             return;
         }
     };
+    presage.set(Some(store.clone()));
     linked.store(manager.is_some(), Ordering::SeqCst);
     let set_aci = |m: &Manager<SqliteStore, Registered>| {
         if let Ok(mut aci) = own_aci.lock() {
@@ -2226,6 +2247,10 @@ const DRAIN: Duration = Duration::from_secs(1);
 
 /// Quitting: the open connection is read (`DRAIN`) for at most this long, so quitting never hangs.
 const STOPPING: Duration = Duration::from_secs(2);
+
+/// After the core stopped: presage's connections get this long to close (within the app's
+/// `STOP_WITHIN`, after `STOPPING`, `FINISHING` and half a `DRAIN`).
+const CLOSING: Duration = Duration::from_secs(1);
 
 /// Quitting: a message still being handled when reading stops gets this long for a group fetch
 /// (`sync_group`), and then half a `DRAIN` for the rest.
