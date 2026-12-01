@@ -166,4 +166,9 @@ CoreAudio, AudioToolbox, CoreGraphics and libc++ (WebRTC and cubeb are C++).
 - M3a voice: dependency + bridge + relays ~2–3 days; actor/client wiring ~2 days; app UI +
   notifications ~2–3 days; phone testing throughout. Roughly 1.5 weeks.
 - M3b video (dropped): frame paths + capture + rendering ~1 week.
-- M3c group calls: separate spec; order of 1–2 weeks.
+- M3c group calls, **voice only** (owner, 2026-12-01: "like a normal chat app": one click
+  starts and rings, no lobby; never video): planned as the issues on epic #19 rather than a
+  separate spec, in order #319 (call token and peek, RingRTC's call-server HTTP over
+  libsignal-service's connection), #320 (opaque call messages both ways), #321 (join, leave,
+  mute in the core), #322 (the desktop's group call panel and Join banner), #323 (incoming
+  group rings), #324 (group call chat events).

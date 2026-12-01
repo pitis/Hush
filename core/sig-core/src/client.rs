@@ -772,6 +772,19 @@ impl Client {
         }))
     }
 
+    /// Who's in a group chat's call, as Signal's call server says: no one joined, no call going.
+    pub async fn peek_group_call(&self, conversation_id: String) -> Result<crate::calls::GroupCallPeek, CoreError> {
+        if !self.is_linked() {
+            return Err(CoreError::NotLinked);
+        }
+        let (done, answer) = tokio::sync::oneshot::channel();
+        self.send(Command::PeekGroupCall { conversation_id, done })?;
+        answer
+            .await
+            .map_err(|_| CoreError::Closed)?
+            .map_err(|message| CoreError::Network { message })
+    }
+
     /// Accepts the ringing incoming call.
     pub fn accept_call(&self) -> Result<(), CoreError> {
         self.send(Command::Call(crate::calls::actor::CallCommand::Accept))
@@ -2071,6 +2084,19 @@ mod tests {
             .unwrap();
         rt.block_on(client.stop());
         assert!(!wal.exists(), "a presage connection was still open when stop returned");
+    }
+
+    #[test]
+    fn a_group_call_isnt_looked_into_while_unlinked() {
+        let dir = temp_dir("client-peek");
+        let sink = Arc::new(Sink(Mutex::new(vec![])));
+        let client = Client::open(dir.0.to_string_lossy().into(), "ab".repeat(32), sink).unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let peek = rt.block_on(client.peek_group_call(format!("g:{}", "07".repeat(32))));
+        assert!(matches!(peek, Err(CoreError::NotLinked)), "{peek:?}");
     }
 
     #[test]

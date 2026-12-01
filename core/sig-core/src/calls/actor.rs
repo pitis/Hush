@@ -16,8 +16,8 @@ use ringrtc::webrtc::peer_connection_factory::{AudioConfig, IceServer, PeerConne
 use ringrtc::webrtc::peer_connection_observer::NetworkRoute;
 
 use crate::calls::state::{map_state, ActiveCall};
-use crate::calls::wire;
-use crate::calls::{CallEnd, CallPhase};
+use crate::calls::{group, wire};
+use crate::calls::{CallEnd, CallPhase, GroupCallPeek};
 use crate::events::{CoreEvent, EventListener};
 use crate::projection::ChatEventKind;
 
@@ -61,9 +61,27 @@ pub(crate) enum CallCommand {
     /// Select a device by its unique id.
     SetAudioInput(String),
     SetAudioOutput(String),
+    /// The call server's answer to RingRTC's request `request_id` (`CallOutput::Http`); none if
+    /// it couldn't be had.
+    HttpAnswer {
+        request_id: u32,
+        response: Option<http::Response>,
+    },
+    /// Who's in a group's call: the group's call token and its members (`group::members`).
+    Peek {
+        token: String,
+        members: Vec<ringrtc::lite::sfu::GroupMember>,
+        reply: PeekReply,
+    },
     /// The last `CallThread` was dropped: end any call and close the engine.
     Close,
 }
+
+/// Where a peek's answer goes.
+pub(crate) type PeekReply = tokio::sync::oneshot::Sender<Result<GroupCallPeek, String>>;
+
+/// The peeks asked for, by request id, until RingRTC answers.
+type Peeks = Arc<Mutex<std::collections::HashMap<u32, PeekReply>>>;
 
 /// What the call thread asks the core actor to do.
 pub(crate) enum CallOutput {
@@ -82,6 +100,8 @@ pub(crate) enum CallOutput {
         value: Option<i64>,
         at: i64,
     },
+    /// Send RingRTC's request to the call server, and answer with `CallCommand::HttpAnswer`.
+    Http { request_id: u32, request: http::Request },
 }
 
 #[derive(Clone, Debug)]
@@ -127,7 +147,7 @@ impl Shared {
 }
 
 /// A panic in one callback must not take the whole engine down with a poisoned lock.
-fn lock(shared: &Mutex<Shared>) -> std::sync::MutexGuard<'_, Shared> {
+fn lock<T>(shared: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     shared.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -151,9 +171,11 @@ impl CallThread {
     }
 }
 
-/// Spawns the call thread; it runs until the last `CallThread` is dropped.
+/// Spawns the call thread; it runs until the last `CallThread` is dropped. `our_aci`: our ACI's
+/// 16 bytes, how group calls name us.
 pub(crate) fn spawn(
     our_device_id: u32,
+    our_aci: Vec<u8>,
     listener: Arc<dyn EventListener>,
     out_tx: tokio::sync::mpsc::UnboundedSender<CallOutput>,
 ) -> CallThread {
@@ -161,7 +183,7 @@ pub(crate) fn spawn(
     let commands = tx.clone();
     std::thread::Builder::new()
         .name("sig-calls".into())
-        .spawn(move || run(our_device_id, listener, out_tx, commands, rx))
+        .spawn(move || run(our_device_id, our_aci, listener, out_tx, commands, rx))
         .expect("spawn the call thread");
     CallThread(Arc::new(Closer(tx)))
 }
@@ -179,12 +201,15 @@ struct Engine {
 
 fn run(
     our_device_id: u32,
+    our_aci: Vec<u8>,
     listener: Arc<dyn EventListener>,
     out_tx: tokio::sync::mpsc::UnboundedSender<CallOutput>,
     commands: std::sync::mpsc::Sender<CallCommand>,
     rx: std::sync::mpsc::Receiver<CallCommand>,
 ) {
     let shared = Arc::new(Mutex::new(Shared::default()));
+    let peeks = Peeks::default();
+    let mut peeked = 0u32;
     let mut engine: Option<Engine> = None;
     while let Ok(cmd) = rx.recv() {
         if matches!(cmd, CallCommand::Close) {
@@ -199,14 +224,18 @@ fn run(
                     | CallCommand::ListAudioDevices { .. }
                     | CallCommand::SetAudioInput(_)
                     | CallCommand::SetAudioOutput(_)
+                    | CallCommand::Peek { .. }
             )
         {
-            match init_engine(&shared, &listener, &out_tx, &commands) {
+            match init_engine(&shared, &peeks, &our_aci, &listener, &out_tx, &commands) {
                 Ok(e) => engine = Some(e),
                 Err(e) => {
                     let message = format!("the call engine couldn't start: {e}");
-                    match &cmd {
-                        CallCommand::Start { peer_aci } => refused(&*listener, peer_aci, message),
+                    match cmd {
+                        CallCommand::Start { peer_aci } => refused(&*listener, &peer_aci, message),
+                        CallCommand::Peek { reply, .. } => {
+                            let _ = reply.send(Err(message));
+                        }
                         _ => listener.on_event(CoreEvent::Error { message }),
                     }
                     continue;
@@ -356,6 +385,17 @@ fn run(
                     });
                 }
             }
+            CallCommand::HttpAnswer { request_id, response } => {
+                engine.call_manager.received_http_response(request_id, response);
+            }
+            CallCommand::Peek { token, members, reply } => {
+                peeked = peeked.wrapping_add(1);
+                lock(&peeks).insert(peeked, reply);
+                // RingRTC takes the token's bytes as the membership proof
+                engine
+                    .call_manager
+                    .peek_group_call(peeked, group::SFU_URL.to_owned(), token.into_bytes(), members);
+            }
             CallCommand::Close => {} // ends the loop above
         }
     }
@@ -387,6 +427,8 @@ fn run(
 
 fn init_engine(
     shared: &Arc<Mutex<Shared>>,
+    peeks: &Peeks,
+    our_aci: &[u8],
     listener: &Arc<dyn EventListener>,
     out_tx: &tokio::sync::mpsc::UnboundedSender<CallOutput>,
     commands: &std::sync::mpsc::Sender<CallCommand>,
@@ -401,6 +443,7 @@ fn init_engine(
     video_track.set_enabled(false);
     let bridge = Bridge {
         shared: shared.clone(),
+        peeks: peeks.clone(),
         listener: listener.clone(),
         out_tx: out_tx.clone(),
         commands: commands.clone(),
@@ -412,7 +455,11 @@ fn init_engine(
         Box::new(bridge.clone()),
         Box::new(bridge.clone()),
     );
-    let call_manager = CallManager::new(platform, http::DelegatingClient::new(NoHttp)).map_err(|e| e.to_string())?;
+    let http = http::DelegatingClient::new(Http(out_tx.clone()));
+    let mut call_manager = CallManager::new(platform, http).map_err(|e| e.to_string())?;
+    call_manager
+        .set_self_uuid(our_aci.to_vec())
+        .map_err(|e| e.to_string())?;
     Ok(Engine {
         call_manager,
         pcf,
@@ -464,6 +511,7 @@ fn list_devices(pcf: &mut PeerConnectionFactory) -> AudioDevices {
 #[derive(Clone)]
 struct Bridge {
     shared: Arc<Mutex<Shared>>,
+    peeks: Peeks,
     listener: Arc<dyn EventListener>,
     out_tx: tokio::sync::mpsc::UnboundedSender<CallOutput>,
     commands: std::sync::mpsc::Sender<CallCommand>,
@@ -672,8 +720,27 @@ impl CallStateHandler for Bridge {
 }
 
 impl GroupUpdateHandler for Bridge {
-    fn handle_group_update(&self, _update: ringrtc::native::GroupUpdate) -> ringrtc::common::Result<()> {
-        tracing::warn!("group calls aren't supported yet");
+    fn handle_group_update(&self, update: ringrtc::native::GroupUpdate) -> ringrtc::common::Result<()> {
+        match update {
+            ringrtc::native::GroupUpdate::PeekResult {
+                request_id,
+                peek_result,
+            } => {
+                let reply = lock(&self.peeks).remove(&request_id);
+                let peek = match &peek_result {
+                    Ok(info) => Ok(group::peeked(info)),
+                    // no call going in the group (a body says why only for call links)
+                    Err(status) if *status == http::ResponseStatus::GROUP_CALL_NOT_STARTED => {
+                        Ok(GroupCallPeek::default())
+                    }
+                    Err(status) => Err(format!("the call server answered {}", status.code)),
+                };
+                if let Some(reply) = reply {
+                    let _ = reply.send(peek);
+                }
+            }
+            _ => tracing::warn!("group calls aren't supported yet"),
+        }
         Ok(())
     }
 }
@@ -690,11 +757,14 @@ impl VideoSink for NoVideo {
 }
 
 /// Group calls only; unused for 1:1.
-struct NoHttp;
+/// RingRTC's requests to the call server: the core sends them (`group::send`) and answers with
+/// `CallCommand::HttpAnswer`.
+struct Http(tokio::sync::mpsc::UnboundedSender<CallOutput>);
 
-impl http::Delegate for NoHttp {
-    fn send_request(&self, _request_id: u32, _request: http::Request) {
-        tracing::warn!("a group-call http request was dropped (group calls aren't supported yet)");
+impl http::Delegate for Http {
+    fn send_request(&self, request_id: u32, request: http::Request) {
+        // none to send it: the core is gone, and the engine closes with it
+        let _ = self.0.send(CallOutput::Http { request_id, request });
     }
 }
 
@@ -717,7 +787,7 @@ mod tests {
     #[test]
     fn the_call_actor_spawns_and_lists_devices() {
         let (out_tx, _out_rx) = tokio::sync::mpsc::unbounded_channel();
-        let tx = spawn(1, Arc::new(Quiet), out_tx);
+        let tx = spawn(1, vec![0; 16], Arc::new(Quiet), out_tx);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
             let (reply, rx) = tokio::sync::oneshot::channel();
@@ -751,7 +821,7 @@ mod tests {
     #[test]
     fn dropping_the_handle_ends_the_call_thread() {
         let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel();
-        let tx = spawn(1, Arc::new(Quiet), out_tx);
+        let tx = spawn(1, vec![0; 16], Arc::new(Quiet), out_tx);
         drop(tx.clone()); // the router drops clones all the time: only the last one ends it
         let (reply, rx) = tokio::sync::oneshot::channel();
         tx.send(CallCommand::ListAudioDevices { reply }).unwrap();
@@ -766,7 +836,7 @@ mod tests {
     fn dropping_the_handle_ends_a_call_that_is_up() {
         use ringrtc::core::signaling::{Message, Offer};
         let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel();
-        let tx = spawn(1, Arc::new(Quiet), out_tx);
+        let tx = spawn(1, vec![0; 16], Arc::new(Quiet), out_tx);
         tx.send(CallCommand::Incoming {
             sender_aci: BOB.into(),
             sender_device_id: 1,
@@ -793,6 +863,56 @@ mod tests {
         wait_until_ended(&mut out_rx);
     }
 
+    /// A peek goes to the call server through the core: RingRTC's request, with the group's token
+    /// for authorization, comes out as `Http`, and the server's answer, handed back, comes back as
+    /// who's in the call. Not found is no call.
+    #[test]
+    fn a_peek_asks_the_call_server_through_the_core() {
+        let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel();
+        let tx = spawn(1, vec![0; 16], Arc::new(Quiet), out_tx);
+        let members = group::members(&[7; 32], &[BOB.into()]);
+        let mut peek = |status: u16, body: &str| {
+            let (reply, peeked) = tokio::sync::oneshot::channel();
+            let (token, members) = ("bob:secret".into(), members.clone());
+            tx.send(CallCommand::Peek { token, members, reply }).unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            let (request_id, request) = loop {
+                match out_rx.try_recv() {
+                    Ok(CallOutput::Http { request_id, request }) => break (request_id, request),
+                    Ok(_) | Err(_) => {
+                        assert!(std::time::Instant::now() < deadline, "no request in 5s");
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                }
+            };
+            assert_eq!(request.method, http::Method::Get);
+            assert_eq!(request.url, "https://sfu.voip.signal.org/v2/conference/participants");
+            assert!(request.headers["Authorization"].starts_with("Basic "));
+            let response = http::Response {
+                status: status.into(),
+                body: body.as_bytes().to_vec(),
+            };
+            tx.send(CallCommand::HttpAnswer {
+                request_id,
+                response: Some(response),
+            })
+            .unwrap();
+            peeked.blocking_recv().unwrap()
+        };
+        // the server knows Bob by the hash of his ciphertext under the group's key
+        let opaque = ringrtc::lite::sfu::sha256_as_hexstring(&members[0].member_id);
+        let going = format!(r#"{{"conferenceId":"era","participants":[{{"opaqueUserId":"{opaque}","demuxId":16}}]}}"#);
+        let expected = GroupCallPeek {
+            joined: vec![BOB.into()],
+            devices: 1,
+            creator: None,
+            era_id: Some("era".into()),
+        };
+        assert_eq!(peek(200, &going), Ok(expected));
+        assert_eq!(peek(404, ""), Ok(GroupCallPeek::default()), "no call going");
+        assert!(peek(500, "").is_err());
+    }
+
     /// Through the engine: an offer delivered a day late is missed when it was sent.
     #[test]
     fn an_offer_delivered_late_is_missed_when_it_was_sent() {
@@ -800,7 +920,7 @@ mod tests {
         const OFFERED: i64 = 1_000;
         let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel();
         let events = Arc::new(Recorder(Mutex::new(vec![])));
-        let tx = spawn(1, events.clone(), out_tx);
+        let tx = spawn(1, vec![0; 16], events.clone(), out_tx);
         tx.send(CallCommand::Incoming {
             sender_aci: BOB.into(),
             sender_device_id: 1,
@@ -854,6 +974,7 @@ mod tests {
         let events = Arc::new(Recorder(Mutex::new(vec![])));
         let bridge = Bridge {
             shared: Arc::new(Mutex::new(Shared::default())),
+            peeks: Peeks::default(),
             listener: events.clone(),
             out_tx,
             commands,
