@@ -22,7 +22,7 @@ mod storage;
 mod test_exit;
 mod typing;
 
-pub use calls::{AudioDevice, AudioDevices, CallEnd, CallPhase};
+pub use calls::{AudioDevice, AudioDevices, CallEnd, CallPhase, GroupCallPeek};
 pub use client::Client;
 pub use error::CoreError;
 pub use events::{ConnectionState, CoreEvent, EventListener};

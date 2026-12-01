@@ -23,6 +23,8 @@ use crate::send::{self, Job, SendJob};
 
 /// Signal's limit for attachments in one message.
 const MAX_ATTACHMENTS: usize = 32;
+/// A peek at a group's call gives up after this long.
+const PEEK_WITHIN: std::time::Duration = std::time::Duration::from_secs(30);
 /// Quitting never waits on the core longer (it ends within about 4.5 s: its drain, then closing
 /// presage's store).
 const STOP_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
@@ -770,6 +772,29 @@ impl Client {
         self.send(Command::Call(crate::calls::actor::CallCommand::Start {
             peer_aci: peer_aci.to_owned(),
         }))
+    }
+
+    /// Who's in a group chat's call, as Signal's call server says: no one joined, no call going.
+    pub async fn peek_group_call(&self, conversation_id: String) -> Result<crate::calls::GroupCallPeek, CoreError> {
+        if !self.is_linked() {
+            return Err(CoreError::NotLinked);
+        }
+        if crate::projection::ids::group_key(&conversation_id).is_none() {
+            return Err(CoreError::InvalidInput {
+                message: "only a group's call can be looked into".into(),
+            });
+        }
+        let (done, answer) = tokio::sync::oneshot::channel();
+        self.send(Command::PeekGroupCall { conversation_id, done })?;
+        // the group's credentials, its token and the call server, each a request: not forever
+        let answered = tokio::time::timeout(PEEK_WITHIN, answer)
+            .await
+            .map_err(|_| CoreError::Network {
+                message: "the call server didn't answer in time".into(),
+            })?;
+        answered
+            .map_err(|_| CoreError::Closed)?
+            .map_err(|message| CoreError::Network { message })
     }
 
     /// Accepts the ringing incoming call.
@@ -2071,6 +2096,19 @@ mod tests {
             .unwrap();
         rt.block_on(client.stop());
         assert!(!wal.exists(), "a presage connection was still open when stop returned");
+    }
+
+    #[test]
+    fn a_group_call_isnt_looked_into_while_unlinked() {
+        let dir = temp_dir("client-peek");
+        let sink = Arc::new(Sink(Mutex::new(vec![])));
+        let client = Client::open(dir.0.to_string_lossy().into(), "ab".repeat(32), sink).unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let peek = rt.block_on(client.peek_group_call(format!("g:{}", "07".repeat(32))));
+        assert!(matches!(peek, Err(CoreError::NotLinked)), "{peek:?}");
     }
 
     #[test]

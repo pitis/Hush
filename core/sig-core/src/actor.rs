@@ -83,6 +83,11 @@ pub enum Command {
     },
     /// A call action from the app, forwarded to the call engine (spawned on first use).
     Call(crate::calls::actor::CallCommand),
+    /// Who's in a group chat's call (`Client::peek_group_call`).
+    PeekGroupCall {
+        conversation_id: String,
+        done: crate::calls::actor::PeekReply,
+    },
     /// Stops the history import (or clears a failed one) and continues without it; receiving
     /// starts.
     CancelHistory,
@@ -460,6 +465,8 @@ async fn run(
     let registration: Rc<RefCell<Option<presage::manager::RegistrationData>>> =
         Rc::new(RefCell::new(manager.as_ref().map(|m| m.registration_data().clone())));
     let (call_out_tx, call_out_rx) = mpsc::unbounded_channel::<crate::calls::actor::CallOutput>();
+    // each group's call token, fetched once in a while
+    let call_tokens: Rc<RefCell<crate::calls::group::Tokens>> = Rc::default();
     let call_commands = spawn_call_router(
         registration.clone(),
         store.clone(),
@@ -730,6 +737,24 @@ async fn run(
                 let _ = done.send(Ok(()));
                 // everything on this thread (receiving, sending, downloads) ends with it
                 return;
+            }
+            Command::PeekGroupCall { conversation_id, done } => {
+                let key = crate::projection::ids::group_key(&conversation_id);
+                match (&manager, call_commands(), key) {
+                    (Some(m), Some(engine), Some(key)) => {
+                        let (mut m, db, tokens) = (m.clone(), projection.clone(), call_tokens.clone());
+                        tokio::task::spawn_local(async move {
+                            let peek = peek_group_call(&mut m, &db, &tokens, &engine, &conversation_id, key);
+                            let _ = done.send(peek.await);
+                        });
+                    }
+                    (None, _, _) | (_, None, _) => {
+                        let _ = done.send(Err("calls need a linked phone".into()));
+                    }
+                    (_, _, None) => {
+                        let _ = done.send(Err("only a group's call can be looked into".into()));
+                    }
+                }
             }
             Command::Call(cmd) => match call_commands() {
                 Some(tx) => {
@@ -1711,7 +1736,8 @@ fn spawn_call_router(
             let reg = registration.borrow();
             let data = reg.as_ref()?;
             let device_id = data.device_id.unwrap_or(1);
-            let tx = crate::calls::actor::spawn(device_id, listener.clone(), call_out_tx.clone());
+            let aci = data.service_ids.aci.as_bytes().to_vec();
+            let tx = crate::calls::actor::spawn(device_id, aci, listener.clone(), call_out_tx.clone());
             *engine.borrow_mut() = Some(tx.clone());
             Some(tx)
         }
@@ -1844,6 +1870,23 @@ fn spawn_call_router(
                             }
                         });
                     }
+                    CallOutput::Http { request_id, request } => {
+                        let data = registration.borrow().clone();
+                        let engine = engine.clone();
+                        tokio::task::spawn_local(async move {
+                            let response = match data.as_ref().map(crate::net::push_service) {
+                                Some(Ok(push)) => crate::calls::group::send(&push, request).await,
+                                Some(Err(e)) => {
+                                    tracing::warn!("no connection for the call server: {e}");
+                                    None
+                                }
+                                None => None,
+                            };
+                            if let Some(tx) = engine.borrow().clone() {
+                                let _ = tx.send(CallCommand::HttpAnswer { request_id, response });
+                            }
+                        });
+                    }
                     CallOutput::ChatEvent {
                         peer_aci,
                         kind,
@@ -1867,6 +1910,46 @@ fn spawn_call_router(
     }
     // Commands from the app reach the engine through this: it spawns it on first use.
     Rc::new(ensure_engine)
+}
+
+/// Who's in a group's call: the group's call token (reused for a while: `group::Tokens`), its
+/// members, and RingRTC's peek at the call server. The token is never logged.
+async fn peek_group_call(
+    m: &mut Manager<SqliteStore, Registered>,
+    db: &ProjectionDb,
+    tokens: &RefCell<crate::calls::group::Tokens>,
+    engine: &crate::calls::actor::CallThread,
+    conversation_id: &str,
+    key: [u8; 32],
+) -> Result<crate::calls::GroupCallPeek, String> {
+    let now = std::time::SystemTime::now();
+    let kept = tokens.borrow().get(&key, now);
+    let token = match kept {
+        Some(token) => token,
+        None => {
+            let token = m
+                .group_call_token(&key)
+                .await
+                .map_err(|e| format!("the group's call token didn't come: {e}"))?;
+            tokens.borrow_mut().put(key, token.clone(), now);
+            token
+        }
+    };
+    let acis = db
+        .group_members(conversation_id)
+        .await
+        .map_err(|e| format!("the group's members didn't read: {e}"))?;
+    let (reply, answer) = oneshot::channel();
+    let members = crate::calls::group::members(&key, &acis);
+    engine
+        .send(crate::calls::actor::CallCommand::Peek { token, members, reply })
+        .map_err(|_| "the call engine stopped; restart Hush to call".to_owned())?;
+    let peek = answer.await.map_err(|_| "the call engine stopped".to_owned())?;
+    if peek.is_err() {
+        // refused (a token the server no longer takes), or the server unreachable: fetched anew
+        tokens.borrow_mut().forget(&key);
+    }
+    peek
 }
 
 /// Links as a secondary device: emits `LinkUrl`, waits (bounded) for the phone to scan, then asks

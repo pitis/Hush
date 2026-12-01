@@ -1,6 +1,8 @@
-//! 1:1 voice calls on RingRTC: signaling translation, relays, and the call engine's thread.
+//! Voice calls on RingRTC: signaling translation, relays, the call engine's thread, and group
+//! calls' part in the core.
 
 pub(crate) mod actor;
+pub(crate) mod group;
 pub(crate) mod relays;
 
 use presage::libsignal_service::protocol::ServiceId;
@@ -21,6 +23,19 @@ pub enum CallEnd {
     Busy,
     NoAnswer,
     Failed,
+}
+
+/// Who's in a group's call, as the call server says (`Client::peek_group_call`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GroupCallPeek {
+    /// The members in it (ACIs), each once however many devices they joined with.
+    pub joined: Vec<String>,
+    /// The devices in it.
+    pub devices: usize,
+    /// Who started it (ACI).
+    pub creator: Option<String>,
+    /// None when no call is going; each new call has its own.
+    pub era_id: Option<String>,
 }
 
 /// A received `CallMessage`, as the receive loop hands it to the call router.
