@@ -662,6 +662,12 @@ impl Hush {
                 app.demo_events(cx);
                 app.demo_call(phase, cx);
             }
+            crate::Demo::GroupRing => {
+                app.screen = Screen::Chats;
+                app.chats = crate::demo::chats();
+                app.demo_events(cx);
+                app.demo_group_ring(cx);
+            }
             crate::Demo::GroupCall(joined) => {
                 app.screen = Screen::Chats;
                 app.chats = crate::demo::chats();
@@ -899,6 +905,12 @@ impl Hush {
                 reason,
             } => self.call_changed(conversation_id, phase, reason, cx),
             CoreEvent::GroupCallChanged { conversation_id, call } => self.group_call_changed(conversation_id, call, cx),
+            CoreEvent::GroupRing {
+                conversation_id,
+                ring_id,
+                sender_aci,
+                state,
+            } => self.group_ring_changed(conversation_id, ring_id, sender_aci, state, cx),
             // a reaction shows with its message's `MessageChanged`; `NewReaction` notifies in the
             // match above
             _ => return,

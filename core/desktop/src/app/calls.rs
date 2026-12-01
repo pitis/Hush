@@ -138,6 +138,8 @@ pub(super) struct Calls {
     group: Option<group::GroupCallView>,
     /// The last look into a group chat's call (`look_into_call`), for its Join banner.
     looked: Option<(String, sig_core::GroupCallPeek)>,
+    /// A group's call ringing us.
+    group_ring: Option<group::GroupRingView>,
 }
 
 /// What a `CallChanged` asks of the window besides the call's state.
@@ -321,6 +323,20 @@ impl Hush {
     /// ring since. Accept brings it up, its chat under the call's panel (Hush was asked to the front:
     /// where the system only flags it, it's there once Hush is).
     pub(super) fn answer_ring(&mut self, chat: String, accept: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // a group's call ringing: Accept joins it, Decline declines it
+        if self
+            .calls
+            .group_ring
+            .as_ref()
+            .is_some_and(|r| r.conversation_id == chat)
+        {
+            if !accept {
+                return self.decline_group_ring(cx);
+            }
+            self.chat_seen(&chat, cx);
+            self.select(chat, window, cx);
+            return self.accept_group_ring(cx);
+        }
         let ringing = self
             .calls
             .call
@@ -1094,6 +1110,71 @@ mod window_tests {
         assert_eq!(error(&hush, &mut cx).as_deref(), Some("Hush isn't running."));
         assert_eq!(group_state(&hush, &mut cx).as_deref(), Some("The call failed"));
         assert!(drawn("group-call-close", &mut cx));
+    }
+
+    /// A group's call rings as a 1:1 call does: its panel and a notification with Accept and
+    /// Decline. Decline stops it; another ring's end doesn't; one the caller gives up is missed;
+    /// Accept joins the call.
+    #[gpui::test]
+    fn a_group_call_rings_and_is_declined_missed_or_answered(cx: &mut TestAppContext) {
+        use sig_core::GroupRingState;
+        let (mut cx, hush, data) = with_unlinked_core("group-ring", cx);
+        let ring = |ring_id: i64, state, cx: &mut VisualTestContext| {
+            let event = CoreEvent::GroupRing {
+                conversation_id: "g:01".into(),
+                ring_id,
+                sender_aci: ANA.into(),
+                state,
+            };
+            hush.update(cx, |app, cx| app.handle(event, cx));
+            cx.run_until_parked();
+        };
+        let said = |cx: &VisualTestContext| cx.shown_system_notifications().last().map(|n| n.body.to_string());
+        let ringing = |cx: &VisualTestContext| {
+            let shown = cx.delivered_system_notifications();
+            shown.iter().any(|n| n.tag.ends_with("|call"))
+        };
+
+        ring(1, GroupRingState::Ringing, &mut cx);
+        assert!(drawn("group-ring", &mut cx) && ringing(&cx));
+        assert_eq!(said(&cx).as_deref(), Some("Incoming group call"));
+        click("group-ring-decline", &mut cx);
+        assert!(!drawn("group-ring", &mut cx) && !ringing(&cx), "declined");
+        // RingRTC times out every ring a minute on, declined or not: that's no missed call
+        let shown = |cx: &VisualTestContext| cx.shown_system_notifications().len();
+        let before = shown(&cx);
+        ring(1, GroupRingState::Missed, &mut cx);
+        assert_eq!(shown(&cx), before, "nothing said of a ring declined");
+
+        ring(2, GroupRingState::Ringing, &mut cx);
+        ring(3, GroupRingState::Stopped, &mut cx);
+        assert!(drawn("group-ring", &mut cx), "another ring's end");
+        ring(2, GroupRingState::Missed, &mut cx);
+        assert!(!drawn("group-ring", &mut cx) && !ringing(&cx));
+        assert_eq!(said(&cx).as_deref(), Some("Missed group call"));
+
+        ring(4, GroupRingState::Ringing, &mut cx);
+        // another group's ring meanwhile: this one rings on
+        let other = CoreEvent::GroupRing {
+            conversation_id: format!("g:{}", "09".repeat(32)),
+            ring_id: 5,
+            sender_aci: ANA.into(),
+            state: GroupRingState::Ringing,
+        };
+        hush.update(&mut cx, |app, cx| app.handle(other, cx));
+        cx.run_until_parked();
+        let ringing_chat = hush.read_with(&cx, |app, _| {
+            app.calls.group_ring.as_ref().map(|r| r.conversation_id.clone())
+        });
+        assert_eq!(ringing_chat.as_deref(), Some("g:01"));
+        click("group-ring-accept", &mut cx);
+        // this core isn't linked: joining says so
+        assert!(error(&hush, &mut cx).is_some_and(|e| e.starts_with("Couldn't join the call")));
+        assert!(!drawn("group-ring", &mut cx) && !ringing(&cx), "answered");
+        let before = shown(&cx);
+        ring(4, GroupRingState::Missed, &mut cx);
+        assert_eq!(shown(&cx), before, "nothing said of a ring answered");
+        std::fs::remove_dir_all(&data).unwrap();
     }
 
     /// A group chat whose call is going without us says who's in it, with Join; not once we're in

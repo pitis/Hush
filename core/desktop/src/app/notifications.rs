@@ -617,11 +617,25 @@ impl Hush {
     /// window isn't in front) or a missed call's (also in front): none when they're off, and "Hush"
     /// for its title where names aren't shown (`Notifications.callTitle`).
     fn call_notification(&mut self, chat: &str, name: &str, ring: bool, cx: &mut Context<Self>) {
+        let group = chat.starts_with("g:");
         let (what, body, buttons) = match ring {
-            true => (RING.to_owned(), "Incoming voice call", Buttons::Call),
+            true => (
+                RING.to_owned(),
+                if group {
+                    "Incoming group call"
+                } else {
+                    "Incoming voice call"
+                },
+                Buttons::Call,
+            ),
             false => {
                 let at = chrono::Utc::now().timestamp_millis();
-                (format!("call-missed|{at}"), "Missed voice call", Buttons::None)
+                let body = if group {
+                    "Missed group call"
+                } else {
+                    "Missed voice call"
+                };
+                (format!("call-missed|{at}"), body, Buttons::None)
             }
         };
         let Some(client) = &self.client else { return };

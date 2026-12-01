@@ -63,6 +63,10 @@ impl Hush {
 
     /// The call's panel, unless hidden (`CallView`): the group call's, if that's the one.
     pub(in crate::app) fn render_call(&self, p: Palette, cx: &mut Context<Self>) -> Option<Div> {
+        // a group's call ringing, no call being up
+        if let Some(ring) = self.calls.group_ring.as_ref().filter(|_| !self.any_call_up()) {
+            return self.render_group_ring(ring, p, cx);
+        }
         // a group call over, still on show, gives way to a 1:1 call come meanwhile
         if self.calls.group.is_some() && (self.group_call_up() || !self.calls.up()) {
             return self.render_group_call(p, cx);
@@ -390,6 +394,64 @@ impl Hush {
             });
         let panel = self
             .with_mic_problem(panel, p, cx)
+            .child(div().h(px(8.)))
+            .child(controls);
+        Some(div().absolute().top(px(TOP)).right(px(12.)).child(panel))
+    }
+
+    /// A group's call ringing us: who rings, Decline and Accept.
+    fn render_group_ring(&self, ring: &super::group::GroupRingView, p: Palette, cx: &mut Context<Self>) -> Option<Div> {
+        if !self.calls.shown || !matches!(self.screen, Screen::Chats) {
+            return None;
+        }
+        let picture = self
+            .chats
+            .iter()
+            .find(|c| c.id == ring.conversation_id)
+            .and_then(|c| c.avatar.as_deref())
+            .and_then(|path| self.picture(path));
+        let controls = h_flex()
+            .w_full()
+            .gap(px(12.))
+            .child(
+                Button::new("group-ring-decline")
+                    .debug_selector(|| "group-ring-decline".into())
+                    .danger()
+                    .large()
+                    .flex_1()
+                    .icon(glyph("phone-off", 16.))
+                    .label("Decline")
+                    .on_click(cx.listener(|this, _, _, cx| this.decline_group_ring(cx))),
+            )
+            .child(
+                Button::new("group-ring-accept")
+                    .debug_selector(|| "group-ring-accept".into())
+                    .success()
+                    .large()
+                    .flex_1()
+                    .icon(glyph("phone", 16.))
+                    .label("Accept")
+                    .on_click(cx.listener(|this, _, _, cx| this.accept_group_ring(cx))),
+            );
+        let panel = card(p)
+            .id("group-ring")
+            .debug_selector(|| "group-ring".into())
+            .role(Role::Dialog)
+            .aria_label(format!("{} is calling {}", ring.sender, ring.title))
+            .occlude()
+            .w(px(320.))
+            .items_center()
+            .pt(px(24.))
+            .child(avatar(&ring.conversation_id, &ring.title, picture, 64.))
+            .child(
+                label("call-title", Role::Heading, ring.title.clone())
+                    .aria_level(1)
+                    .max_w_full()
+                    .truncate()
+                    .text_size(px(17.))
+                    .font_weight(FontWeight::SEMIBOLD),
+            )
+            .child(label("call-state", Role::Status, format!("{} is calling", ring.sender)).text_color(p.secondary))
             .child(div().h(px(8.)))
             .child(controls);
         Some(div().absolute().top(px(TOP)).right(px(12.)).child(panel))

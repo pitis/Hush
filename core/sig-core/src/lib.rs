@@ -24,7 +24,7 @@ mod typing;
 
 pub use calls::{
     AudioDevice, AudioDevices, CallEnd, CallPhase, GroupCall, GroupCallConnection, GroupCallEnd, GroupCallJoin,
-    GroupCallMember, GroupCallPeek,
+    GroupCallMember, GroupCallPeek, GroupRingState,
 };
 pub use client::Client;
 pub use error::CoreError;
