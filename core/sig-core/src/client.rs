@@ -23,7 +23,8 @@ use crate::send::{self, Job, SendJob};
 
 /// Signal's limit for attachments in one message.
 const MAX_ATTACHMENTS: usize = 32;
-/// Quitting never waits on the core longer (its own drain ends within about 3.5 s).
+/// Quitting never waits on the core longer (it ends within about 4.5 s: its drain, then closing
+/// presage's store).
 const STOP_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The app's handle on the core. Cheap to call from any thread; Signal work happens on the core
