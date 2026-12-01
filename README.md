@@ -74,11 +74,11 @@ that built it (elsewhere, see Download). The build folder ends in `.noindex` (Sp
 and the script unregisters the build from LaunchServices, so the Dock and Spotlight open only the
 installed copy (until the build itself is opened).
 
-Linux (x86-64) needs `protobuf-compiler clang cmake pkg-config libxkbcommon-x11-dev libwayland-dev
-libx11-xcb-dev libfontconfig-dev libfreetype-dev libvulkan-dev libasound2-dev` and a Secret Service
-(GNOME Keyring or KWallet) for the database key; with `libpulse-dev` installed the link fails
-(cubeb then adds its PulseAudio backend, a Rust library with its own copy of `std`). arm64 Linux
-needs the same. Windows (x64) needs
+Linux (x64 or arm64) needs `protobuf-compiler clang cmake pkg-config libxkbcommon-x11-dev
+libwayland-dev libx11-xcb-dev libfontconfig-dev libfreetype-dev libvulkan-dev libasound2-dev` and a
+Secret Service (GNOME Keyring or KWallet) for the database key; with `libpulse-dev` installed the
+link fails (cubeb then adds its PulseAudio backend, a Rust library with its own copy of `std`).
+Windows (x64) needs
 `protoc`, Git Bash (RingRTC's build runs its WebRTC download script with bash), `OPENSSL_DIR` set to
 any folder with `lib` and `include` in it (the SQLite build script asks for it although SQLCipher
 doesn't use OpenSSL there), and `RUSTFLAGS=-C target-feature=+crt-static` (RingRTC's prebuilt
