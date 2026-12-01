@@ -63,6 +63,7 @@ pub(crate) fn decode(plaintext: &[u8]) -> Result<Remote, String> {
                 username: Some(c.username.clone()).filter(|u| !u.is_empty()),
                 name: contact_name(&c),
                 note: Some(c.note.clone()).filter(|n| !n.trim().is_empty()),
+                phone: Some(c.e164.clone()).filter(|p| !p.is_empty()),
                 profile_key: <[u8; 32]>::try_from(c.profile_key.as_slice()).ok(),
             },
             None => Remote::Other,
@@ -80,6 +81,7 @@ pub(crate) fn decode(plaintext: &[u8]) -> Result<Remote, String> {
             username: None,
             name: None,
             note: None,
+            phone: None,
             profile_key: None,
         },
         Some(Record::Account(a)) => Remote::Account {

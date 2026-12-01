@@ -178,8 +178,7 @@ impl Hush {
         // a blocked chat's or a request's picture isn't shown (a stranger chose it)
         let picture = chat
             .filter(|c| !c.blocked && !c.message_request)
-            .and_then(|c| c.avatar.as_deref())
-            .and_then(|path| self.picture(path));
+            .and_then(|c| self.chat_picture(c));
         let id = g.chat.to_owned();
         let ring = if unseen { p.bubble_out } else { transparent_black() };
         div()

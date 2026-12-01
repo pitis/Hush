@@ -3479,29 +3479,7 @@ fn sent_revision(body: &presage::libsignal_service::content::ContentBody) -> Opt
 }
 
 async fn sync_titles(m: &Manager<SqliteStore, Registered>, db: &ProjectionDb, l: &dyn EventListener) {
-    let mut problems: Vec<String> = vec![];
-    match m.store().contacts().await {
-        Ok(contacts) => {
-            for contact in contacts {
-                match contact {
-                    Ok(c) => {
-                        let id = direct_id(&Aci::from(c.uuid).into());
-                        if !c.name.is_empty() {
-                            if let Err(e) = db.upsert_conversation_title(&id, &c.name).await {
-                                problems.push(format!("storing a contact name: {e}"));
-                            }
-                        }
-                        // chats that disappeared before we knew of timers, or changed while away
-                        if let Err(e) = db.set_chat_timer(&id, c.expire_timer).await {
-                            problems.push(format!("storing a chat's timer: {e}"));
-                        }
-                    }
-                    Err(e) => problems.push(format!("reading a contact: {e}")),
-                }
-            }
-        }
-        Err(e) => problems.push(format!("reading contacts: {e}")),
-    }
+    let mut problems = sync_contacts(m.store(), db).await;
     match m.store().groups().await {
         Ok(groups) => {
             for group in groups {
@@ -3528,6 +3506,40 @@ async fn sync_titles(m: &Manager<SqliteStore, Registered>, db: &ProjectionDb, l:
         });
     }
     l.on_event(CoreEvent::ConversationsChanged);
+}
+
+/// The contacts presage holds (the phone's contact sync's) into their chats: names, timers and
+/// numbers. Returns what went wrong.
+async fn sync_contacts(store: &SqliteStore, db: &ProjectionDb) -> Vec<String> {
+    use presage::libsignal_service::prelude::phonenumber::Mode;
+    let mut problems: Vec<String> = vec![];
+    match store.contacts().await {
+        Ok(contacts) => {
+            for contact in contacts {
+                match contact {
+                    Ok(c) => {
+                        let id = direct_id(&Aci::from(c.uuid).into());
+                        if !c.name.is_empty() {
+                            if let Err(e) = db.upsert_conversation_title(&id, &c.name).await {
+                                problems.push(format!("storing a contact name: {e}"));
+                            }
+                        }
+                        // chats that disappeared before we knew of timers, or changed while away
+                        if let Err(e) = db.set_chat_timer(&id, c.expire_timer).await {
+                            problems.push(format!("storing a chat's timer: {e}"));
+                        }
+                        let phone = c.phone_number.map(|p| p.format().mode(Mode::E164).to_string());
+                        if let Err(e) = db.set_phone(&id, phone.as_deref()).await {
+                            problems.push(format!("storing a contact's number: {e}"));
+                        }
+                    }
+                    Err(e) => problems.push(format!("reading a contact: {e}")),
+                }
+            }
+        }
+        Err(e) => problems.push(format!("reading contacts: {e}")),
+    }
+    problems
 }
 
 #[cfg(test)]
@@ -5252,6 +5264,57 @@ mod tests {
             .unwrap();
         let key = super::profile_key_of(&store, bob).await.unwrap();
         assert_eq!(key.map(|k| k.get_bytes()), Some([4; 32]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The phone's contact sync gives a contact's chat their number, in E.164.
+    #[tokio::test]
+    async fn a_synced_contact_brings_their_number() {
+        use presage::libsignal_service::prelude::{phonenumber, Uuid};
+        use presage::model::contacts::Contact;
+        use presage::model::identity::OnNewIdentity;
+        use presage::store::ContentsStore;
+        use presage_store_sqlite::SqliteStore;
+        let dir = std::env::temp_dir().join(format!("sig-core-contact-numbers-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut store = SqliteStore::open_with_options(
+            super::sqlite_options(&dir.join("presage.db"), &"00".repeat(32)).unwrap(),
+            OnNewIdentity::Trust,
+        )
+        .await
+        .unwrap();
+        let db = crate::projection::ProjectionDb::open("sqlite::memory:", None)
+            .await
+            .unwrap();
+        let contact = |uuid, phone_number| Contact {
+            uuid,
+            phone_number,
+            name: String::new(),
+            verified: Default::default(),
+            profile_key: vec![],
+            expire_timer: 0,
+            expire_timer_version: 1,
+            inbox_position: 0,
+            avatar: None,
+        };
+        let alice = Uuid::parse_str(ALICE).unwrap();
+        let number = phonenumber::parse(None, "+40 722 123 456").unwrap();
+        store.save_contact(&contact(alice, Some(number))).await.unwrap();
+        store
+            .save_contact(&contact(Uuid::from_u128(0xb0b), None))
+            .await
+            .unwrap();
+        assert!(super::sync_contacts(&store, &db).await.is_empty());
+        let phone = |id: String| {
+            let db = &db;
+            async move {
+                db.list_chat(&id, 1).await.unwrap();
+                let listed = db.conversations().await.unwrap();
+                listed.into_iter().find(|c| c.id == id).and_then(|c| c.phone)
+            }
+        };
+        assert_eq!(phone(format!("c:{ALICE}")).await.as_deref(), Some("+40722123456"));
+        assert_eq!(phone(format!("c:{}", Uuid::from_u128(0xb0b))).await, None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

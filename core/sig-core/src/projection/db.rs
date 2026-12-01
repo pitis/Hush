@@ -999,13 +999,15 @@ impl ProjectionDb {
         Ok(done.rows_affected() > 0)
     }
 
-    /// Stores what the phone calls a contact (preferred to their profile's name) and the note
-    /// about them. True if either changed.
+    /// Stores what the phone calls a contact (preferred to their profile's name), the note about
+    /// them and their number in their storage record (preferred to the contact sync's). True if any
+    /// changed.
     pub async fn set_contact_details(
         &self,
         id: &str,
         name: Option<&str>,
         note: Option<&str>,
+        phone: Option<&str>,
     ) -> Result<bool, sqlx::Error> {
         let kind = kind_of(id)?;
         sqlx::query("INSERT OR IGNORE INTO conversations(id, kind) VALUES (?1, ?2)")
@@ -1014,15 +1016,33 @@ impl ProjectionDb {
             .execute(&self.pool)
             .await?;
         let res = sqlx::query(
-            "UPDATE conversations SET storage_name = ?2, note = ?3
-             WHERE id = ?1 AND (storage_name IS NOT ?2 OR note IS NOT ?3)",
+            "UPDATE conversations SET storage_name = ?2, note = ?3, storage_phone = ?4
+             WHERE id = ?1 AND (storage_name IS NOT ?2 OR note IS NOT ?3 OR storage_phone IS NOT ?4)",
         )
         .bind(id)
         .bind(name)
         .bind(note)
+        .bind(phone)
         .execute(&self.pool)
         .await?;
         Ok(res.rows_affected() == 1)
+    }
+
+    /// Stores the number the phone's contact sync has for a contact (E.164; None: none). Their
+    /// storage record's, when it has one, is shown instead.
+    pub async fn set_phone(&self, id: &str, phone: Option<&str>) -> Result<(), sqlx::Error> {
+        let kind = kind_of(id)?;
+        sqlx::query("INSERT OR IGNORE INTO conversations(id, kind) VALUES (?1, ?2)")
+            .bind(id)
+            .bind(kind_to_i64(kind))
+            .execute(&self.pool)
+            .await?;
+        sqlx::query("UPDATE conversations SET phone = ?2 WHERE id = ?1 AND phone IS NOT ?2")
+            .bind(id)
+            .bind(phone)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 
     /// Stores a contact's username (None: it has none). True if it changed.
@@ -1701,6 +1721,7 @@ impl ProjectionDb {
             "SELECT c.*, ",
             is_request!(),
             " AS message_request, COALESCE(c.storage_name, c.title) AS display_title,
+               COALESCE(c.storage_phone, c.phone) AS shown_phone,
                COALESCE(c.chat_color, (SELECT value FROM app_values WHERE key = 'default_chat_color'))
                  AS shown_chat_color,
                COALESCE(c.wallpaper, (SELECT value FROM app_values WHERE key = 'default_wallpaper'))
@@ -4164,6 +4185,7 @@ fn row_to_conversation(r: &SqliteRow) -> Result<Conversation, sqlx::Error> {
         avatar: r.try_get("avatar")?,
         username: r.try_get("username")?,
         note: r.try_get("note")?,
+        phone: r.try_get("shown_phone")?,
         chat_color: r
             .try_get::<Option<String>, _>("shown_chat_color")?
             .and_then(|c| ChatColor::from_row(&c)),
@@ -6441,11 +6463,11 @@ mod tests {
         db.upsert_conversation_title("c:alice", "Alice Profile").await.unwrap();
         db.insert_message(&msg("alice", 1, "hi")).await.unwrap();
         assert!(db
-            .set_contact_details("c:alice", Some("Ali"), Some("from work"))
+            .set_contact_details("c:alice", Some("Ali"), Some("from work"), None)
             .await
             .unwrap());
         assert!(
-            !db.set_contact_details("c:alice", Some("Ali"), Some("from work"))
+            !db.set_contact_details("c:alice", Some("Ali"), Some("from work"), None)
                 .await
                 .unwrap(),
             "unchanged"
@@ -6454,9 +6476,37 @@ mod tests {
         assert_eq!((c.title.as_str(), c.note.as_deref()), ("Ali", Some("from work")));
         assert_eq!(db.title("c:alice").await.unwrap().as_deref(), Some("Ali"));
         // taken away on the phone: the profile's name again
-        db.set_contact_details("c:alice", None, None).await.unwrap();
+        db.set_contact_details("c:alice", None, None, None).await.unwrap();
         let c = conv(&db, "c:alice").await;
         assert_eq!((c.title.as_str(), c.note), ("Alice Profile", None));
+    }
+
+    #[tokio::test]
+    async fn a_contacts_number_is_their_records_else_the_contact_syncs() {
+        let db = db().await;
+        db.insert_message(&msg("alice", 1, "hi")).await.unwrap();
+        let phone = |db| async move { conv(db, "c:alice").await.phone };
+        db.set_phone("c:alice", Some("+15550001")).await.unwrap();
+        assert_eq!(phone(&db).await.as_deref(), Some("+15550001"));
+        assert!(db
+            .set_contact_details("c:alice", None, None, Some("+15550002"))
+            .await
+            .unwrap());
+        assert_eq!(phone(&db).await.as_deref(), Some("+15550002"), "the record's wins");
+        db.set_phone("c:alice", Some("+15550003")).await.unwrap();
+        assert_eq!(
+            phone(&db).await.as_deref(),
+            Some("+15550002"),
+            "over a later sync's too"
+        );
+        db.set_contact_details("c:alice", None, None, None).await.unwrap();
+        assert_eq!(
+            phone(&db).await.as_deref(),
+            Some("+15550003"),
+            "none in the record: the sync's"
+        );
+        db.set_phone("c:alice", None).await.unwrap();
+        assert_eq!(phone(&db).await, None);
     }
 
     #[tokio::test]

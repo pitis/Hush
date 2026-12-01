@@ -38,6 +38,8 @@ pub(crate) enum Remote {
         name: Option<String>,
         /// The note written about the contact.
         note: Option<String>,
+        /// The contact's phone number (E.164), when the record has one.
+        phone: Option<String>,
         /// The contact's profile key, when the record has one (a group's has none): kept, as a
         /// contact sync from the phone drops it.
         profile_key: Option<[u8; 32]>,

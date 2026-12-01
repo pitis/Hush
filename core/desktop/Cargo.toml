@@ -66,6 +66,10 @@ block2 = "0.6"
 objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "CALayer", "CAMetalLayer", "objc2-core-foundation"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes"] }
 raw-window-handle = "0.6"
+# the photos of the Mac's Contacts, for chats without a picture (the objc2 already GPUI's), matched
+# by their numbers in E.164 (phonenumber: already presage's)
+objc2-contacts = { version = "0.3", default-features = false, features = ["std", "block2", "CNContact", "CNContactFetchRequest", "CNContactStore", "CNContactsUserDefaults", "CNFetchRequest", "CNLabeledValue", "CNPhoneNumber"] }
+phonenumber = "0.3"
 
 [target.'cfg(unix)'.dependencies]
 # SIGTERM (what logging out sends on Linux) and SIGINT quit as Quit does; already smol's

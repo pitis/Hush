@@ -393,8 +393,7 @@ impl Hush {
             // a blocked chat's or a request's picture isn't shown (a stranger chose it)
             let picture = chat
                 .filter(|c| !c.blocked && !c.message_request)
-                .and_then(|c| c.avatar.as_deref())
-                .and_then(|path| self.picture(path));
+                .and_then(|c| self.chat_picture(c));
             let sender = if m.is_outgoing {
                 "You".into()
             } else {

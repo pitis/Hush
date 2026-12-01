@@ -80,8 +80,7 @@ impl Hush {
             .chats
             .iter()
             .find(|c| c.id == call.conversation_id)
-            .and_then(|c| c.avatar.as_deref())
-            .and_then(|path| self.picture(path));
+            .and_then(|c| self.chat_picture(c));
         let state = call.state(cx.background_executor().now());
         let controls = if call.answerable() {
             h_flex()
@@ -253,8 +252,7 @@ impl Hush {
             .chats
             .iter()
             .find(|c| c.id == g.conversation_id)
-            .and_then(|c| c.avatar.as_deref())
-            .and_then(|path| self.picture(path));
+            .and_then(|c| self.chat_picture(c));
         // the first few, by name; the rest counted
         const LISTED: usize = 6;
         let others = g.call.others.iter().take(LISTED).enumerate().map(|(i, m)| {
@@ -408,8 +406,7 @@ impl Hush {
             .chats
             .iter()
             .find(|c| c.id == ring.conversation_id)
-            .and_then(|c| c.avatar.as_deref())
-            .and_then(|path| self.picture(path));
+            .and_then(|c| self.chat_picture(c));
         let controls = h_flex()
             .w_full()
             .gap(px(12.))

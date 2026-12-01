@@ -593,6 +593,7 @@ mod tests {
             avatar: None,
             username: None,
             note: None,
+            phone: None,
             chat_color: None,
             wallpaper: None,
         }
