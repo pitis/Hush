@@ -3542,7 +3542,10 @@ async fn sync_titles(m: &Manager<SqliteStore, Registered>, db: &ProjectionDb, l:
     }
     if let Some(first) = problems.first() {
         l.on_event(CoreEvent::Error {
-            message: format!("{} names couldn't be synced (first: {first})", problems.len()),
+            message: format!(
+                "{} contacts or groups couldn't be synced (first: {first})",
+                problems.len()
+            ),
         });
     }
     l.on_event(CoreEvent::ConversationsChanged);
@@ -5333,7 +5336,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The phone's contact sync gives a contact's chat their number, in E.164.
+    /// The phone's contact sync gives a contact's chat their number, in E.164, and takes it away.
     #[tokio::test]
     async fn a_synced_contact_brings_their_number() {
         use presage::libsignal_service::prelude::{phonenumber, Uuid};
@@ -5365,22 +5368,22 @@ mod tests {
         };
         let alice = Uuid::parse_str(ALICE).unwrap();
         let number = phonenumber::parse(None, "+40 722 123 456").unwrap();
-        store.save_contact(&contact(alice, Some(number))).await.unwrap();
-        store
-            .save_contact(&contact(Uuid::from_u128(0xb0b), None))
-            .await
-            .unwrap();
-        assert!(super::sync_contacts(&store, &db).await.is_empty());
-        let phone = |id: String| {
-            let db = &db;
+        let chat = format!("c:{ALICE}");
+        let phone = || {
+            let (db, chat) = (&db, &chat);
             async move {
-                db.list_chat(&id, 1).await.unwrap();
+                db.list_chat(chat, 1).await.unwrap();
                 let listed = db.conversations().await.unwrap();
-                listed.into_iter().find(|c| c.id == id).and_then(|c| c.phone)
+                listed.into_iter().find(|c| c.id == *chat).unwrap().phone
             }
         };
-        assert_eq!(phone(format!("c:{ALICE}")).await.as_deref(), Some("+40722123456"));
-        assert_eq!(phone(format!("c:{}", Uuid::from_u128(0xb0b))).await, None);
+        store.save_contact(&contact(alice, Some(number))).await.unwrap();
+        assert!(super::sync_contacts(&store, &db).await.is_empty());
+        assert_eq!(phone().await.as_deref(), Some("+40722123456"));
+        // taken away on the phone
+        store.save_contact(&contact(alice, None)).await.unwrap();
+        assert!(super::sync_contacts(&store, &db).await.is_empty());
+        assert_eq!(phone().await, None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

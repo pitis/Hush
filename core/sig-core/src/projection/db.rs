@@ -1029,7 +1029,7 @@ impl ProjectionDb {
     }
 
     /// Stores the number the phone's contact sync has for a contact (E.164; None: none). Their
-    /// storage record's, when it has one, is shown instead.
+    /// storage record's, when it has one, is listed instead.
     pub async fn set_phone(&self, id: &str, phone: Option<&str>) -> Result<(), sqlx::Error> {
         let kind = kind_of(id)?;
         sqlx::query("INSERT OR IGNORE INTO conversations(id, kind) VALUES (?1, ?2)")
@@ -1318,8 +1318,8 @@ impl ProjectionDb {
         Ok(())
     }
 
-    /// Whether the stored records were read for their contact details (names, notes,
-    /// usernames). True when there's no state yet: the first pull reads every record.
+    /// Whether the stored records were read for their contact details (names, notes, usernames,
+    /// numbers, profile keys). True when there's no state yet: the first pull reads every record.
     pub async fn storage_details_read(&self) -> Result<bool, sqlx::Error> {
         let read: Option<bool> = sqlx::query_scalar("SELECT details_read FROM storage_sync WHERE id = 1")
             .fetch_optional(&self.pool)
@@ -8855,6 +8855,30 @@ mod tests {
             vec!["g:00", "c:alice"],
             "Bob's picture is there: his day stands"
         );
+        assert!(!db.storage_details_read().await.unwrap());
+    }
+
+    /// Records read before contacts' numbers were kept are read once more for them.
+    #[tokio::test]
+    async fn storage_records_are_read_again_for_contacts_numbers() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let migrator = sqlx::migrate!("./migrations");
+        migrator.run_to(32, &pool).await.unwrap();
+        sqlx::query("INSERT INTO storage_sync(id, version, details_read) VALUES (1, 3, 1)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        migrator.run(&pool).await.unwrap();
+        let db = ProjectionDb {
+            pool,
+            files: None,
+            account_changes: Default::default(),
+            id_key: [0; 32],
+        };
         assert!(!db.storage_details_read().await.unwrap());
     }
 

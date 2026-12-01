@@ -55,7 +55,7 @@ objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSResponder", "NSView", "objc2-quartz-core"] }
 # and the locale's short time, for its 12/24-hour clock; the Mac app's settings, in its user defaults;
 # the notification center's lists, sets, errors and bundle check
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSFormatter", "NSDateFormatter", "NSUserDefaults", "NSDictionary", "NSValue", "NSArray", "NSBundle", "NSError", "NSSet"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSFormatter", "NSDateFormatter", "NSUserDefaults", "NSDictionary", "NSValue", "NSArray", "NSBundle", "NSError", "NSSet", "NSData"] }
 # notifications with Reply typed in, the system's sound and a thread per chat (GPUI's have buttons
 # only and set neither); already GPUI's
 objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNNotification", "UNNotificationAction", "UNNotificationCategory", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSound", "UNUserNotificationCenter"] }
@@ -68,7 +68,7 @@ objc2-core-foundation = { version = "0.3", default-features = false, features = 
 raw-window-handle = "0.6"
 # the photos of the Mac's Contacts, for chats without a picture (the objc2 already GPUI's), matched
 # by their numbers in E.164 (phonenumber: already presage's)
-objc2-contacts = { version = "0.3", default-features = false, features = ["std", "block2", "CNContact", "CNContactFetchRequest", "CNContactStore", "CNContactsUserDefaults", "CNFetchRequest", "CNLabeledValue", "CNPhoneNumber"] }
+objc2-contacts = { version = "0.3", default-features = false, features = ["std", "block2", "CNContact", "CNContactFetchRequest", "CNContactStore", "CNContactsUserDefaults", "CNError", "CNFetchRequest", "CNLabeledValue", "CNPhoneNumber"] }
 phonenumber = "0.3"
 
 [target.'cfg(unix)'.dependencies]

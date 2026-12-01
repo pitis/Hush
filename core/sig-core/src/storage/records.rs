@@ -401,6 +401,23 @@ mod tests {
     }
 
     #[test]
+    fn a_contacts_number_comes_along_and_none_is_none() {
+        let numbered = |e164: &str| {
+            wrap(Record::Contact(ContactRecord {
+                aci: ALICE.into(),
+                e164: e164.into(),
+                ..Default::default()
+            }))
+        };
+        let phone_of = |bytes: Vec<u8>| match decode(&bytes).unwrap() {
+            Remote::Chat { phone, .. } => phone,
+            _ => panic!(),
+        };
+        assert_eq!(phone_of(numbered("+14155550123")), Some("+14155550123".into()));
+        assert_eq!(phone_of(numbered("")), None, "the contact sync's then shows");
+    }
+
+    #[test]
     fn a_contacts_profile_key_comes_along() {
         let keyed = |key: Vec<u8>| {
             wrap(Record::Contact(ContactRecord {

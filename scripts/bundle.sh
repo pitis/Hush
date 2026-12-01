@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
 # Builds the release app into a signed Hush.app (macOS): Info.plist, the icon compiled from
 # core/desktop/AppIcon.icon, the hardened runtime with the microphone (calls) and Contacts (photos)
-# allowed. Signed with
-# the owner's Apple Development identity (team 95KQ82C586) when it is in the keychain, which then
-# trusts every rebuild; else ad-hoc. Built in a .noindex folder, which Spotlight skips, and
-# unregistered from LaunchServices: the Dock and Spotlight open only the installed copy (until this
-# one is opened).
+# allowed. Signed with the owner's Apple Development identity (team 95KQ82C586) when it is in the
+# keychain, which then trusts every rebuild; else ad-hoc. Built in a .noindex folder, which
+# Spotlight skips, and unregistered from LaunchServices: the Dock and Spotlight open only the
+# installed copy (until this one is opened).
 # Usage: scripts/bundle.sh [--install]   (make bundle; make install also puts it in /Applications)
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
