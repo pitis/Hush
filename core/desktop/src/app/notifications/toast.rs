@@ -5,8 +5,12 @@
 use super::{escape, group, Buttons, Posted, ACCEPT, DECLINE, MARK_READ, REPLY};
 
 /// A toast as Windows takes it: no `audio`, so the system's sound plays.
+/// A ring is an incoming call's toast: it stays on screen, ringing, until answered or taken back.
 pub(super) fn xml(n: &Posted) -> String {
-    let mut xml = String::from("<toast>");
+    let mut xml = String::from(match n.buttons {
+        Buttons::Call => r#"<toast scenario="incomingCall">"#,
+        _ => "<toast>",
+    });
     if let Some(name) = &n.chat_name {
         let chat = escape(group(&n.tag));
         xml += &format!(r#"<header id="{chat}" title="{}" arguments=""/>"#, escape(name));
@@ -244,6 +248,10 @@ mod tests {
     #[test]
     fn a_rings_toast_has_accept_and_decline() {
         let toast = xml(&posted(Buttons::Call, None));
+        assert!(
+            toast.starts_with(r#"<toast scenario="incomingCall">"#),
+            "stays on screen: {toast}"
+        );
         assert!(
             toast.ends_with(concat!(
                 r#"<actions><action content="Accept" arguments="accept"/>"#,

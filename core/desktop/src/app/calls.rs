@@ -304,7 +304,8 @@ impl Hush {
     }
 
     /// Accept or Decline on the ring of `chat`'s call: for that call only, as another chat's may
-    /// ring since. Accept brings it up (Hush is in front by then): its chat, under the call's panel.
+    /// ring since. Accept brings it up, its chat under the call's panel (Hush was asked to the front:
+    /// where the system only flags it, it's there once Hush is).
     pub(super) fn answer_ring(&mut self, chat: String, accept: bool, window: &mut Window, cx: &mut Context<Self>) {
         let ringing = self
             .calls
@@ -874,11 +875,19 @@ mod window_tests {
         cx.deactivate_window();
         event(&hush, CallPhase::Incoming, None, &mut cx);
         let tag = ring(&cx).unwrap();
+        // its panel hidden, and no core to answer with: Accept says so, as it asks the core
+        hush.update(&mut cx, |app, cx| app.show_call(false, cx));
+        let core = hush.update(&mut cx, |app, _| app.client.take());
         press(&tag, "accept", &mut cx);
+        assert_eq!(
+            error(&hush, &mut cx).as_deref(),
+            Some("Hush isn't running."),
+            "asked to accept"
+        );
+        hush.update(&mut cx, |app, _| app.client = core);
         assert!(in_front(&cx));
         assert_eq!(hush.read_with(&cx, |app, _| app.selected.clone()), Some(ana()));
-        assert!(drawn("call", &mut cx));
-        assert_eq!(error(&hush, &mut cx), None, "asked to accept");
+        assert!(drawn("call", &mut cx), "its panel brought back");
 
         // pressed once the call is over: nothing is answered
         event(&hush, CallPhase::Ended, Some(CallEnd::RemoteHungUp), &mut cx);

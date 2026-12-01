@@ -171,10 +171,14 @@ mod bus {
                 Either::Left(Ask::Show(n)) => {
                     let replaces = live.replaces(&n.tag);
                     let actions = super::actions(n.buttons, reply);
-                    let hints = HashMap::from([
+                    let mut hints = HashMap::from([
                         ("sound-name", Value::from("message-new-instant")),
                         ("category", Value::from("im.received")),
                     ]);
+                    // critical: a ring stays on screen until it's answered or taken back
+                    if n.buttons == Buttons::Call {
+                        hints.insert("urgency", Value::from(2_u8));
+                    }
                     let text = if markup { super::super::escape(&n.body) } else { n.body };
                     let body = (
                         "Hush",

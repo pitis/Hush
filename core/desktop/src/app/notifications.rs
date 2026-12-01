@@ -32,8 +32,9 @@ const MARK_READ: &str = "mark-read";
 const REPLY: &str = "reply";
 /// The ring of a chat's incoming call, after its chat's opaque id in the tag: one per chat.
 const RING: &str = "call";
-/// The ring's buttons: answer the call, or decline it.
+/// The ring's button that answers the call.
 const ACCEPT: &str = "accept";
+/// The ring's button that declines the call.
 const DECLINE: &str = "decline";
 /// What to do after a reply that wasn't sent (`AppStore.replyFailed`).
 const SEND_AGAIN: &str = "Open the chat to send it again.";
@@ -202,7 +203,9 @@ impl Notifications {
             .map(|c| c.id.as_str())
             .filter(|id| self.shown.iter().any(|s| s.chat == *id && s.unread))
             .collect();
-        self.take(|s| read.contains(&s.chat.as_str()))
+        // a ring isn't about a message: the chat read elsewhere, its call still rings
+        let ring = format!("|{RING}");
+        self.take(|s| read.contains(&s.chat.as_str()) && !s.tag.ends_with(&ring))
     }
 
     fn chat_of(&self, tag: &str) -> Option<String> {
@@ -470,7 +473,8 @@ impl Hush {
     /// A click on a notification opens its chat, ready to type; its Mark as Read marks it read, and
     /// its Reply sends what was typed (`NotificationDelegate`). One that launched Hush (macOS keeps
     /// them after it quits) comes before the core and the chats: it waits for them, up to `WAIT`
-    /// (`AppStore.ready`), the window brought up meanwhile.
+    /// (`AppStore.ready`), the window brought up meanwhile. A ring's Accept and Decline act at once,
+    /// on its own chat's call (`answer_ring`).
     fn used(&mut self, response: Response, window: &mut Window, cx: &mut Context<Self>) {
         let Some(asked) = asked(&response) else { return };
         if matches!(asked, Asked::Open | Asked::Accept) {
@@ -989,8 +993,14 @@ mod tests {
         // reactions don't count as unread: a chat with only those has none
         n.add(shown("r2", "c:bo", key("me", 3), true));
         n.add(shown("m3", "g:family", key("ana", 4), false));
+        n.add(Shown {
+            tag: "ana|call".into(),
+            chat: "c:ana".into(),
+            key: None,
+            unread: false,
+        });
         let chats = [chat("c:ana", 0), chat("c:bo", 0), chat("g:family", 2)];
-        assert_eq!(n.of_read(&chats), ["m", "r"]);
+        assert_eq!(n.of_read(&chats), ["m", "r"], "its call still rings");
         assert!(n.of_read(&chats).is_empty());
         assert_eq!(n.of_read(&[chat("g:family", 0)]), ["m3"]);
         assert_eq!(n.of_chat("c:bo"), ["r2"], "left until the chat opens");
