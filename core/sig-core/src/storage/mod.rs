@@ -38,8 +38,8 @@ pub(crate) enum Remote {
         name: Option<String>,
         /// The note written about the contact.
         note: Option<String>,
-        /// The contact's profile key, when the phone knows it: a contact sync from the phone
-        /// leaves it out.
+        /// The contact's profile key, when the record has one (a group's has none): kept, as a
+        /// contact sync from the phone drops it.
         profile_key: Option<[u8; 32]>,
     },
     /// The account: the pinned list, and Note to Self's (archived, marked unread).
@@ -97,6 +97,7 @@ pub(crate) async fn sync_once(
     store: &SqliteStore,
     db: &ProjectionDb,
     data: &presage::manager::RegistrationData,
+    pictures: &tokio::sync::Notify,
 ) -> Result<Option<RunOutcome>, StorageError> {
     let master = store
         .fetch_master_key()
@@ -115,15 +116,19 @@ pub(crate) async fn sync_once(
     let device_id = data.device_id.unwrap_or(1);
     let mut found = vec![];
     let result = sync::run(&mut http, db, &keys, &me, device_id, tokio::time::sleep, &mut found).await;
-    keep_profile_keys(store, db, found).await;
+    if keep_profile_keys(store, db, found).await > 0 {
+        pictures.notify_one();
+    }
     result.map(Some)
 }
 
 /// Keeps the contacts' profile keys their records carry in presage's store (`profile_keys`),
 /// where a contact sync from the phone, which rewrites the contacts without them, leaves them be.
-/// A contact whose key is new here has its picture looked for again.
-pub(crate) async fn keep_profile_keys(store: &SqliteStore, db: &ProjectionDb, found: Vec<(String, [u8; 32])>) {
+/// A contact whose key is new here has its picture looked for again; returns how many. A key
+/// that couldn't be kept has every record read once more at the next sync (theirs count as read).
+pub(crate) async fn keep_profile_keys(store: &SqliteStore, db: &ProjectionDb, found: Vec<(String, [u8; 32])>) -> usize {
     let mut store = store.clone();
+    let (mut renewed, mut failed) = (0, false);
     for (chat, key) in found {
         let Some(aci) = chat.strip_prefix("c:").and_then(|a| Uuid::parse_str(a).ok()) else {
             continue;
@@ -132,6 +137,7 @@ pub(crate) async fn keep_profile_keys(store: &SqliteStore, db: &ProjectionDb, fo
             Ok(kept) => kept,
             Err(e) => {
                 tracing::warn!(chat = %db.opaque_id(&chat), error = %e, "a contact's profile key couldn't be read");
+                failed = true;
                 continue;
             }
         };
@@ -140,12 +146,23 @@ pub(crate) async fn keep_profile_keys(store: &SqliteStore, db: &ProjectionDb, fo
         }
         if let Err(e) = store.upsert_profile_key(&aci, ProfileKey::create(key)).await {
             tracing::warn!(chat = %db.opaque_id(&chat), error = %e, "a contact's profile key couldn't be kept");
+            failed = true;
             continue;
         }
-        if let Err(e) = db.set_avatar_checked(&chat, 0).await {
-            tracing::warn!(chat = %db.opaque_id(&chat), error = %e, "a chat's picture couldn't be asked for again");
+        match db.set_avatar_checked(&chat, 0).await {
+            Ok(()) => renewed += 1,
+            // the key is kept: the daily look finds it
+            Err(e) => {
+                tracing::warn!(chat = %db.opaque_id(&chat), error = %e, "a chat's picture couldn't be asked for again")
+            }
         }
     }
+    if failed {
+        if let Err(e) = db.mark_storage_details_read(false).await {
+            tracing::warn!(error = %e, "the storage records couldn't be marked to read again");
+        }
+    }
+    renewed
 }
 
 /// What one sync's result means: the events for the app, and whether to tell our other devices

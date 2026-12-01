@@ -804,13 +804,12 @@ impl ProjectionDb {
     }
 
     /// Listed, accepted chats whose picture wasn't looked for in the last day, at most
-    /// `limit`, the most recent first; each with whether it was never looked for (a new chat, or
-    /// one asked about again).
-    pub async fn avatars_to_fetch(&self, now_ms: i64, limit: u32) -> Result<Vec<(String, bool)>, sqlx::Error> {
+    /// `limit`, the most recent first.
+    pub async fn avatars_to_fetch(&self, now_ms: i64, limit: u32) -> Result<Vec<String>, sqlx::Error> {
         // not a blocked chat's or a message request's: a stranger chooses that picture (as
         // Signal, which hides it until accepted)
-        sqlx::query_as(concat!(
-            "SELECT c.id, c.avatar_checked_at = 0 FROM conversations c WHERE c.last_message_at > 0 AND c.avatar_checked_at <= ?1
+        sqlx::query_scalar(concat!(
+            "SELECT c.id FROM conversations c WHERE c.last_message_at > 0 AND c.avatar_checked_at <= ?1
                AND NOT c.blocked AND NOT ",
             is_request!(),
             " ORDER BY c.last_message_at DESC, c.id LIMIT ?2"
@@ -6256,8 +6255,8 @@ mod tests {
         db.block("c:mallory").await.unwrap();
         assert_eq!(
             db.avatars_to_fetch(day, 10).await.unwrap(),
-            vec![("g:00".into(), true), ("c:alice".into(), true)],
-            "newest first, never looked for"
+            vec!["g:00", "c:alice"],
+            "newest first"
         );
         assert!(db
             .set_avatar("c:alice", Some(("/data/avatars/a", &[1; 32])), day)
@@ -6271,9 +6270,9 @@ mod tests {
             "checked today"
         );
         assert_eq!(
-            db.avatars_to_fetch(2 * day + 1, 1).await.unwrap(),
-            vec![("g:00".into(), false)],
-            "a day later, as many as asked, looked for before"
+            db.avatars_to_fetch(2 * day + 1, 1).await.unwrap().len(),
+            1,
+            "a day later, as many as asked"
         );
         // unchanged: no announcement needed
         assert!(!db
@@ -8729,7 +8728,7 @@ mod tests {
         };
         assert_eq!(
             db.avatars_to_fetch(10 * day + 1, 10).await.unwrap(),
-            vec![("g:00".into(), true), ("c:alice".into(), true)],
+            vec!["g:00", "c:alice"],
             "Bob's picture is there: his day stands"
         );
         assert!(!db.storage_details_read().await.unwrap());

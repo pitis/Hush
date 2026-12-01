@@ -43,7 +43,8 @@ pub(crate) async fn pull(
         state = None;
     }
     let version = state.as_ref().map_or(0, |s| s.version);
-    // records pulled before their contact details were read are read once more, for those only
+    // records pulled before their contact details (and profile keys) were read are read once
+    // more, for those only
     let refresh = !db.storage_details_read().await?;
     let Some(manifest) = api.manifest_if_changed(if refresh { 0 } else { version }).await? else {
         return Ok(PullOutcome {
@@ -90,8 +91,8 @@ pub(crate) async fn pull(
                 note,
                 profile_key,
             }) => {
-                if let Some(key) = profile_key {
-                    found.push((conversation_id.clone(), *key));
+                if let Some(pk) = profile_key {
+                    found.push((conversation_id.clone(), *pk));
                 }
                 // a record read again only for its details leaves the chat's settings be
                 if !(refresh && stored.contains_key(key)) {
