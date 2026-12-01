@@ -436,10 +436,16 @@ pub enum ChatEventKind {
     /// `author`'s identity key changed (a new phone, or someone else): our safety number with
     /// them is a new one.
     SafetyNumberChanged,
+    /// The group's call, as first heard of here: `author`'s was the first word of it
+    /// (`GroupCallUpdate`, ours too), taken as who started it. `value` names the call (the ring
+    /// id RingRTC makes of its era id), shown once.
+    GroupCall,
+    /// `author` rang the group's call and it stopped ringing here unanswered.
+    MissedGroupCall,
 }
 
 impl ChatEventKind {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 9] = [
         Self::DecryptionFailed,
         Self::SessionReset,
         Self::TimerChanged,
@@ -447,6 +453,8 @@ impl ChatEventKind {
         Self::IncomingCall,
         Self::MissedCall,
         Self::SafetyNumberChanged,
+        Self::GroupCall,
+        Self::MissedGroupCall,
     ];
 
     pub fn to_i64(self) -> i64 {
@@ -458,6 +466,8 @@ impl ChatEventKind {
             Self::IncomingCall => 4,
             Self::MissedCall => 5,
             Self::SafetyNumberChanged => 6,
+            Self::GroupCall => 7,
+            Self::MissedGroupCall => 8,
         }
     }
 
@@ -474,7 +484,7 @@ pub struct ChatEvent {
     pub at: i64,
     pub kind: ChatEventKind,
     pub author: String,
-    /// The new timer of a `TimerChanged` (seconds).
+    /// What its kind says: a timer's or a call's seconds, or a group call's id (`GroupCall`).
     pub value: Option<i64>,
 }
 
@@ -666,6 +676,8 @@ mod tests {
             (ChatEventKind::IncomingCall, 4),
             (ChatEventKind::MissedCall, 5),
             (ChatEventKind::SafetyNumberChanged, 6),
+            (ChatEventKind::GroupCall, 7),
+            (ChatEventKind::MissedGroupCall, 8),
         ] {
             assert_eq!(kind.to_i64(), n);
             assert_eq!(ChatEventKind::from_i64(n), Some(kind));

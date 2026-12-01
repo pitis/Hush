@@ -97,8 +97,8 @@ libc = "0.2"
 snapshot = ["gpui-pre-platform/test-support"]
 
 [dev-dependencies]
-# test builds only: a core still running or a database still closing as the test binary exits
-# crashes it; sig-core's exit handler ends and waits for them (`test_exit`)
+# test builds only: sig-core's exit handler ends the cores still running and waits for the
+# databases still closing as the test binary exits (`test_exit`)
 sig-core = { path = "../sig-core", features = ["test-exit"] }
 # keyring's own core (already in the tree), for its in-memory mock store
 keyring-core = "1"

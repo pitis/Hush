@@ -2,7 +2,7 @@
 //! here; a group's call token (its membership proof) and its members as RingRTC names them; and
 //! what a peek says.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -168,6 +168,36 @@ pub(crate) fn others<'a>(
     others
 }
 
+/// RingRTC's audio level (0 to 32767) from which one is heard speaking: Signal-Desktop's lowest
+/// (`truncateAudioLevel`, after Signal-Android's `CallParticipant`).
+const SPEAKING: u16 = 500;
+
+/// Each of the others' devices' ACI by its demux id, which RingRTC's audio levels name devices by:
+/// from RingRTC's devices (each one's demux id and user), ours (`own`, our other devices) left out.
+pub(crate) fn demux_ids<'a>(devices: impl IntoIterator<Item = (u32, &'a [u8])>, own: &[u8]) -> HashMap<u32, String> {
+    devices
+        .into_iter()
+        .filter(|&(_, user)| user != own)
+        .filter_map(|(demux_id, user)| Some((demux_id, Uuid::from_slice(user).ok()?.to_string())))
+        .collect()
+}
+
+/// Who's speaking, from RingRTC's audio levels: us (`own`) by our microphone's (`captured`), the
+/// others by their devices' (`received`, by demux id), each device's ACI in `devices`.
+pub(crate) fn speaking(
+    captured: u16,
+    received: impl IntoIterator<Item = (u32, u16)>,
+    devices: &HashMap<u32, String>,
+    own: &[u8],
+) -> BTreeSet<String> {
+    let us = Uuid::from_slice(own).ok().filter(|_| captured >= SPEAKING);
+    let others = received
+        .into_iter()
+        .filter(|&(_, level)| level >= SPEAKING)
+        .filter_map(|(demux_id, _)| devices.get(&demux_id).cloned());
+    us.map(|u| u.to_string()).into_iter().chain(others).collect()
+}
+
 /// RingRTC's request to the call server, over libsignal-service's connection: the server's
 /// certificate chains to Signal's own root, which that connection trusts and the system doesn't.
 /// RingRTC sets the authorization (the group's token); the account's credentials aren't sent.
@@ -267,6 +297,39 @@ mod tests {
         ];
         let member = |aci: &str, muted| GroupCallMember { aci: aci.into(), muted };
         assert_eq!(others(devices, &me), [member(ANA, true), member(BO, false)]);
+    }
+
+    /// Our other devices (the phone) aren't the others: heard there isn't us heard here.
+    #[test]
+    fn the_others_devices_are_named_by_demux_id_without_ours() {
+        let (ana, me) = (bytes(ANA), bytes("11111111-1111-1111-1111-111111111111"));
+        let devices = [
+            (16, ana.as_slice()),
+            (32, me.as_slice()),
+            (48, &[1, 2][..]),
+            (64, ana.as_slice()),
+        ];
+        let ids = demux_ids(devices, &me);
+        assert_eq!(ids, HashMap::from([(16, ANA.to_owned()), (64, ANA.to_owned())]));
+    }
+
+    #[test]
+    fn who_speaks_is_heard_from_the_lowest_level() {
+        const ME: &str = "11111111-1111-1111-1111-111111111111";
+        let devices = HashMap::from([(16, ANA.to_owned()), (32, BO.to_owned()), (48, ANA.to_owned())]);
+        let heard = |captured, received: &[(u32, u16)]| speaking(captured, received.to_vec(), &devices, &bytes(ME));
+        let set = |acis: &[&str]| acis.iter().map(|&a| a.to_owned()).collect::<BTreeSet<_>>();
+        assert_eq!(
+            heard(SPEAKING - 1, &[(16, SPEAKING - 1)]),
+            set(&[]),
+            "under it: silence"
+        );
+        assert_eq!(heard(SPEAKING, &[]), set(&[ME]), "us, by our microphone");
+        assert_eq!(
+            heard(0, &[(16, 0), (48, 20_000), (32, SPEAKING), (64, 30_000)]),
+            set(&[ANA, BO]),
+            "on any of their devices; one not listed is no one"
+        );
     }
 
     /// How the fake call server answers a request.

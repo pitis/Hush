@@ -45,6 +45,9 @@ pub struct GroupCall {
     pub connection: GroupCallConnection,
     /// The others in it, each once (whatever their devices), in the order they came.
     pub others: Vec<GroupCallMember>,
+    /// Who's heard speaking now, by ACI: us too, by our microphone, muted or not (RingRTC hears it
+    /// either way; the app knows when we're muted).
+    pub speaking: std::collections::BTreeSet<String>,
     /// Set once it's over: why.
     pub ended: Option<GroupCallEnd>,
 }
