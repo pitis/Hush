@@ -61,6 +61,8 @@ pub(crate) enum CallCommand {
     /// Select a device by its unique id.
     SetAudioInput(String),
     SetAudioOutput(String),
+    /// The last `CallThread` was dropped: end any call and close the engine.
+    Close,
 }
 
 /// What the call thread asks the core actor to do.
@@ -112,6 +114,16 @@ struct Shared {
     /// When each offer handed to RingRTC was sent, by call id, until RingRTC's first state for it.
     /// Kept across calls: a batch of offers can outlast the call one of them starts.
     offers: std::collections::HashMap<u64, i64>,
+    /// The calls RingRTC holds, by id: from their first state until `Concluded` (it tore the call
+    /// down, which comes after `Ended`). Kept across calls, as `offers`.
+    held: std::collections::HashSet<u64>,
+}
+
+impl Shared {
+    /// RingRTC still has a call here: closing the engine now would keep it (and the engine) alive.
+    fn holds_a_call(&self) -> bool {
+        self.starting || !self.held.is_empty()
+    }
 }
 
 /// A panic in one callback must not take the whole engine down with a poisoned lock.
@@ -119,20 +131,43 @@ fn lock(shared: &Mutex<Shared>) -> std::sync::MutexGuard<'_, Shared> {
     shared.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Spawns the call thread. Dropping the returned sender ends it (and closes the engine).
+/// The core's handle on the call thread. Dropping the last clone ends the thread: a call up here
+/// ends (the peer may not hear of it: the core that sends its hangup is gone) and the engine
+/// closes. The channel can't end it by itself: the thread keeps a sender for the engine's callbacks.
+#[derive(Clone)]
+pub(crate) struct CallThread(Arc<Closer>);
+
+struct Closer(std::sync::mpsc::Sender<CallCommand>);
+
+impl Drop for Closer {
+    fn drop(&mut self) {
+        let _ = self.0.send(CallCommand::Close);
+    }
+}
+
+impl CallThread {
+    pub(crate) fn send(&self, cmd: CallCommand) -> Result<(), std::sync::mpsc::SendError<CallCommand>> {
+        self.0 .0.send(cmd)
+    }
+}
+
+/// Spawns the call thread; it runs until the last `CallThread` is dropped.
 pub(crate) fn spawn(
     our_device_id: u32,
     listener: Arc<dyn EventListener>,
     out_tx: tokio::sync::mpsc::UnboundedSender<CallOutput>,
-) -> std::sync::mpsc::Sender<CallCommand> {
+) -> CallThread {
     let (tx, rx) = std::sync::mpsc::channel::<CallCommand>();
     let commands = tx.clone();
     std::thread::Builder::new()
         .name("sig-calls".into())
         .spawn(move || run(our_device_id, listener, out_tx, commands, rx))
         .expect("spawn the call thread");
-    tx
+    CallThread(Arc::new(Closer(tx)))
 }
+
+/// Closing: a call up gets this long to be torn down before the engine closes.
+const CONCLUDING: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// The engine, created on first use (it opens the audio stack).
 struct Engine {
@@ -152,6 +187,9 @@ fn run(
     let shared = Arc::new(Mutex::new(Shared::default()));
     let mut engine: Option<Engine> = None;
     while let Ok(cmd) = rx.recv() {
+        if matches!(cmd, CallCommand::Close) {
+            break;
+        }
         // Lazy init: the audio stack opens on first use, not at app start.
         if engine.is_none()
             && matches!(
@@ -318,10 +356,28 @@ fn run(
                     });
                 }
             }
+            CallCommand::Close => {} // ends the loop above
         }
     }
     // the core is going away (unlink, relink): end whatever call is up with it
     if let Some(mut engine) = engine {
+        // RingRTC's close stops its worker without running the reset it queues first: a call it
+        // holds would outlive it, keeping the engine and the microphone. So: torn down first
+        // (`Concluded`); one that already ended is torn down already (a second teardown fails).
+        let ongoing = {
+            let shared = lock(&shared);
+            shared.active.is_some() || shared.starting
+        };
+        if ongoing {
+            engine.call_manager.reset();
+        }
+        let deadline = std::time::Instant::now() + CONCLUDING;
+        while lock(&shared).holds_a_call() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        if lock(&shared).holds_a_call() {
+            tracing::warn!("a call wasn't torn down before the call engine closed");
+        }
         if let Err(e) = engine.call_manager.close() {
             tracing::warn!("closing the call engine failed: {e}");
         }
@@ -428,6 +484,11 @@ impl Bridge {
         }
         let mut shared = lock(&self.shared);
         let offered_at = shared.offers.remove(&call_id.as_u64());
+        match &state {
+            CallState::Incoming(_) | CallState::Outgoing(_) => _ = shared.held.insert(call_id.as_u64()),
+            CallState::Concluded => _ = shared.held.remove(&call_id.as_u64()),
+            _ => {}
+        }
         // an offer that couldn't start a call (expired while we were away, or we were busy)
         // still was a call we missed, made when it was sent; it needs no active call to be recorded
         if let CallState::Rejected(_) = state {
@@ -456,6 +517,7 @@ impl Bridge {
                 // muted while it was starting
                 muted: shared.muted,
                 offers: std::mem::take(&mut shared.offers),
+                held: std::mem::take(&mut shared.held),
             };
         }
         let Some(active) = shared.active.clone() else {
@@ -501,6 +563,7 @@ impl Bridge {
         if mapped.call_over {
             *shared = Shared {
                 offers: std::mem::take(&mut shared.offers),
+                held: std::mem::take(&mut shared.held),
                 ..Shared::default()
             };
         }
@@ -668,6 +731,68 @@ mod tests {
         }
     }
 
+    /// Every sender of `out_tx` is gone (the thread's and the engine's) within 5 s.
+    fn wait_until_ended(out_rx: &mut tokio::sync::mpsc::UnboundedReceiver<CallOutput>) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !matches!(
+            out_rx.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Disconnected)
+        ) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the call thread still runs 5s after its handle was dropped"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    /// The core closing (unlink, relink) drops its handle: the thread ends and the engine goes,
+    /// though the thread keeps a sender of its own for the engine's callbacks.
+    #[test]
+    fn dropping_the_handle_ends_the_call_thread() {
+        let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel();
+        let tx = spawn(1, Arc::new(Quiet), out_tx);
+        drop(tx.clone()); // the router drops clones all the time: only the last one ends it
+        let (reply, rx) = tokio::sync::oneshot::channel();
+        tx.send(CallCommand::ListAudioDevices { reply }).unwrap();
+        rx.blocking_recv().unwrap(); // the engine is open
+        drop(tx);
+        wait_until_ended(&mut out_rx);
+    }
+
+    /// A call up as the core closes ends with it: RingRTC's own close can skip tearing it down,
+    /// and the call would then keep the engine (and the microphone) alive.
+    #[test]
+    fn dropping_the_handle_ends_a_call_that_is_up() {
+        use ringrtc::core::signaling::{Message, Offer};
+        let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel();
+        let tx = spawn(1, Arc::new(Quiet), out_tx);
+        tx.send(CallCommand::Incoming {
+            sender_aci: BOB.into(),
+            sender_device_id: 1,
+            age_secs: 0,
+            sent_at_ms: chrono::Utc::now().timestamp_millis(),
+            sender_identity_key: vec![],
+            receiver_identity_key: vec![],
+            calls: vec![wire::IncomingCall {
+                call_id: CallId::new(6),
+                message: Message::Offer(Offer::new(CallMediaType::Audio, vec![]).unwrap()),
+            }],
+        })
+        .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        // RingRTC took the call: it asks for relays to go on
+        while !matches!(out_rx.try_recv(), Ok(CallOutput::NeedRelays { .. })) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the offer didn't start a call in 5s"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        drop(tx);
+        wait_until_ended(&mut out_rx);
+    }
+
     /// Through the engine: an offer delivered a day late is missed when it was sent.
     #[test]
     fn an_offer_delivered_late_is_missed_when_it_was_sent() {
@@ -759,6 +884,24 @@ mod tests {
 
     fn ended(reason: CallEndReason) -> CallState {
         CallState::Ended(reason, CallSummary::default())
+    }
+
+    /// `Ended` tells the app; only `Concluded` says RingRTC let go of the call, and closing the
+    /// engine between the two would keep the call, and the engine, alive.
+    #[test]
+    fn a_call_is_held_until_ringrtc_concludes_it() {
+        let h = harness();
+        h.bridge
+            .state_changed(ALICE, CallId::new(7), CallState::Incoming(CallMediaType::Audio), 1_000);
+        h.bridge
+            .state_changed(ALICE, CallId::new(7), ended(CallEndReason::RemoteHangup), 2_000);
+        assert!(
+            h.bridge.shared.lock().unwrap().holds_a_call(),
+            "ended, not yet torn down"
+        );
+        h.bridge
+            .state_changed(ALICE, CallId::new(7), CallState::Concluded, 2_001);
+        assert!(!h.bridge.shared.lock().unwrap().holds_a_call());
     }
 
     #[test]
