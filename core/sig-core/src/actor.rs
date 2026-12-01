@@ -1959,13 +1959,10 @@ fn spawn_call_router(
                     }
                     CallOutput::SendOpaque { to, data, urgent } => {
                         use crate::calls::actor::OpaqueTo;
-                        // shortcut: ring answers to our other devices (RingRTC sends them to our own
-                        // ACI) aren't sent: libsignal-service sends ourselves only a sent message's
-                        // transcript. Until it can, the phone keeps ringing after Hush answers
-                        // (#334; #323 needs it).
-                        let own = registration.borrow().as_ref().map(|d| d.service_ids.aci.to_string());
+                        // our own ACI among them: a ring's answer for our other devices (the send
+                        // loop sends it to them)
                         let chats = match to {
-                            OpaqueTo::Members(acis) => members_but_us(&acis, own.as_deref()),
+                            OpaqueTo::Members(acis) => acis.iter().map(|aci| format!("c:{aci}")).collect(),
                             OpaqueTo::Group(identifier) => match db.group_by_identifier(&identifier).await {
                                 Ok(Some(chat)) => vec![chat],
                                 Ok(None) => {
@@ -2092,14 +2089,6 @@ fn spawn_call_router(
     }
     // Commands from the app reach the engine through this: it spawns it on first use.
     Rc::new(ensure_engine)
-}
-
-/// The 1:1 chats of the members a group-call message goes to, ours left out (`SendOpaque`).
-fn members_but_us(acis: &[String], own: Option<&str>) -> Vec<String> {
-    acis.iter()
-        .filter(|aci| Some(aci.as_str()) != own)
-        .map(|aci| format!("c:{aci}"))
-        .collect()
 }
 
 /// Where a ring is, from RingRTC's word on it.
@@ -4236,13 +4225,6 @@ mod tests {
             !super::only_media_keys(&[0xff, 0xff]),
             "junk goes to RingRTC, which says so"
         );
-        let (me, bob) = (
-            "11111111-1111-1111-1111-111111111111",
-            "33333333-3333-3333-3333-333333333333",
-        );
-        let to = [me.to_owned(), bob.to_owned()];
-        assert_eq!(super::members_but_us(&to, Some(me)), [format!("c:{bob}")]);
-        assert_eq!(super::members_but_us(&to, None).len(), 2);
     }
 
     /// A group's call rings here as on Signal's apps: from a member, in a group we're in that
