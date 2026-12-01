@@ -278,8 +278,9 @@ have one, and the window's frame where Hush draws the title bar.
   Connecting…, "Disappearing messages: 1 week", or the contact's @username.
 - Trailing: Voice Call or Show the Call (Calls), then ⓘ, one Chat Options menu: Disappearing
   Messages ▸ (a direct chat that can be written to), Chat Colour and Wallpaper…, Search in Chat,
-  View Safety Number… (a contact's chat), Group Info… (a group's), and the note written about a
-  contact, greyed.
+  View Safety Number… (a contact's chat), Group Info… (a group's), and, greyed at its foot, a
+  contact's phone number (grouped: "+1 202-555-0142"), @username and the note written about
+  them, each if known.
 - Chat Colour and Wallpaper opens under ⓘ: presets six to a row (30 swatches, the chosen ringed in
   the text colour), Use Default for each, and "For this chat, on this computer."
 - With no chat open: an empty state ("Select a chat"; with no chats yet, "Connecting…" or

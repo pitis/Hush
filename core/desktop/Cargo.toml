@@ -46,6 +46,8 @@ gpui-pre-platform = { version = "=0.3.11", optional = true }
 tray-icon = { version = "0.26", default-features = false, features = ["ksni"] }
 # the tray's picture, drawn from a Lucide icon; already GPUI's
 resvg = { version = "0.46", default-features = false }
+# a contact's number shown grouped, and on macOS Contacts' numbers read in E.164; already presage's
+phonenumber = "0.3"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # the quarantine mark on files from chats, as the Mac app sets it
@@ -67,9 +69,8 @@ objc2-quartz-core = { version = "0.3", default-features = false, features = ["st
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes"] }
 raw-window-handle = "0.6"
 # the photos of the Mac's Contacts, for chats without a picture (the objc2 already GPUI's), matched
-# by their numbers in E.164 (phonenumber: already presage's)
+# by their numbers in E.164 (phonenumber, above)
 objc2-contacts = { version = "0.3", default-features = false, features = ["std", "block2", "CNContact", "CNContactFetchRequest", "CNContactStore", "CNContactsUserDefaults", "CNError", "CNFetchRequest", "CNLabeledValue", "CNPhoneNumber"] }
-phonenumber = "0.3"
 
 [target.'cfg(unix)'.dependencies]
 # SIGTERM (what logging out sends on Linux) and SIGINT quit as Quit does; already smol's

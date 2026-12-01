@@ -47,8 +47,8 @@ presage; its own issue). `DESIGN.md` is written from the result.
   - It lives in the window toolbar. The title is the chat's name. The subtitle shows, in order of
     priority: typing, offline/connecting in words, the disappearing timer, @username.
   - Trailing items: Call, and one info menu holding Disappearing Messages ▸, Chat Colour and
-    Wallpaper…, Search in Chat (⇧⌘F), Group Info… in a group, and the note about them if there is
-    one.
+    Wallpaper…, Search in Chat (⇧⌘F), Group Info… in a group, and a contact's phone number,
+    @username and the note about them, each if known.
   - No header inside the content and no divider: the scroll-edge effect separates them.
 - **Composer:**
   - It floats over the timeline (`safeAreaBar` at the bottom), and messages scroll under it.

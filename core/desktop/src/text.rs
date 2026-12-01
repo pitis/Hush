@@ -310,6 +310,15 @@ pub fn duration(seconds: u32) -> String {
     format!("{n} {name}{}", if n == 1 { "" } else { "s" })
 }
 
+/// A number stored in E.164, grouped in the international format: "+1 202-555-0142"; as stored
+/// if it doesn't parse.
+pub fn phone(e164: &str) -> String {
+    match phonenumber::parse(None, e164) {
+        Ok(number) => number.format().mode(phonenumber::Mode::International).to_string(),
+        Err(_) => e164.to_owned(),
+    }
+}
+
 /// What our own message's delivery says.
 pub fn status(s: MessageStatus) -> &'static str {
     match s {
@@ -708,6 +717,13 @@ mod tests {
         assert_eq!(duration(604_800), "1 week");
         assert_eq!(duration(5_400), "90 minutes");
         assert_eq!(duration(0), "0 seconds");
+    }
+
+    #[test]
+    fn numbers_read_grouped_as_international_ones() {
+        assert_eq!(phone("+12025550142"), "+1 202-555-0142");
+        assert_eq!(phone("+40722123456"), "+40 722 123 456");
+        assert_eq!(phone("not a number"), "not a number", "as stored when it doesn't parse");
     }
 
     #[test]

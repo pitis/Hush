@@ -97,6 +97,7 @@ pub fn chats() -> Vec<Conversation> {
         1,
         "See you tomorrow!",
     );
+    ana.username = Some("ana.42".into());
     ana.note = Some("Met at the climbing gym. Allergic to peanuts: no satay when she comes over".into());
     ana.phone = Some(ANA_PHONE.into());
     let mut bogdan = chat(
