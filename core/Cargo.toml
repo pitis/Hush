@@ -3,7 +3,11 @@ members = ["sig-core", "desktop"]
 resolver = "2"
 
 [patch.crates-io]
-libsqlite3-sys = { version = "0.36.0", git = "https://github.com/whisperfish/rusqlite", rev = "2a42b3354c9194700d08aa070f70a131a470e7dc" }
+# whisperfish/rusqlite#2 (boxdot's branch), two commits on presage's whisperfish rev: the Rust
+# crypto builds on arm64 Linux (C's `char` is unsigned there) and SQLCipher skips its teardown at
+# exit (it crashed while threads were still closing connections). Once that PR merges: whisperfish's
+# merged commit, then presage's entry again once presage has both fixes (its rev today has neither).
+libsqlite3-sys = { version = "0.36.0", git = "https://github.com/boxdot/rusqlite", rev = "a2f393913d9994645c94810498bef07b2183b3dc" }
 
 [profile.release]
 lto = "thin"

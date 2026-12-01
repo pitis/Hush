@@ -1,9 +1,10 @@
 //! Test binaries only: the core's, and those of crates that turn on `test-exit`. sqlx closes a
 //! dropped connection on its own worker thread, after the drop returns, so the last tests'
-//! databases can still be closing as the test binary exits. SQLCipher's exit handler then frees what
-//! an encrypted database's close still uses: SIGSEGV after `test result: ok`. A core still running
-//! then (a test's task, never to run again, holds its `Client`) queries by itself, its expiry sweep
-//! every 5 s: it is ended first.
+//! databases can still be closing as the test binary exits. SQLCipher's exit handler then freed what
+//! an encrypted database's close still used (SIGSEGV after `test result: ok`), until the
+//! libsqlite3-sys patch in `core/Cargo.toml` left that handler out. A core still running then (a
+//! test's task, never to run again, holds its `Client`) queries by itself, its expiry sweep every
+//! 5 s: it is ended first.
 
 use std::io::Write as _;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -17,9 +18,9 @@ extern "C" {
     fn atexit(f: extern "C" fn()) -> std::ffi::c_int;
 }
 
-/// Called before an encrypted database opens. SQLCipher registers its exit handler in its init;
-/// this one, registered after it, runs before it: ends the cores still open and waits for the
-/// connections still closing.
+/// Called before an encrypted database opens. SQLCipher's init registered its exit handler, which
+/// this one, registered after it, ran before (until the patch in `core/Cargo.toml` left it out):
+/// ends the cores still open and waits for the connections still closing.
 pub(crate) fn wait_at_exit_for_closing_databases() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| unsafe {
@@ -64,10 +65,7 @@ extern "C" fn wait() {
     while workers() > idle {
         if Instant::now() >= deadline {
             // not eprintln: a panic here aborts
-            let _ = writeln!(
-                std::io::stderr(),
-                "sqlx's workers still run after 5 s: SQLCipher's exit may crash"
-            );
+            let _ = writeln!(std::io::stderr(), "sqlx's workers still run after 5 s");
             return;
         }
         std::thread::sleep(Duration::from_millis(2));

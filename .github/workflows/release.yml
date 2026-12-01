@@ -97,8 +97,17 @@ jobs:
         run: gh release upload "$TAG" "Hush-${TAG#v}-windows-x64.zip" --clobber --repo "$GITHUB_REPOSITORY"
 
   linux:
+    strategy:
+      # one architecture's failure leaves the other's build on the release
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
     # its glibc (2.39) is the oldest the build runs on: Ubuntu 24.04, Debian 13, Fedora 40 and later
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
     permissions:
       contents: write
     steps:
@@ -130,13 +139,13 @@ jobs:
           mkdir hush
           cp core/target/release/hush core/desktop/dev.pitis.hush.desktop hush/
           rsvg-convert -w 512 -h 512 core/desktop/AppIcon.icon/Assets/girl.svg -o hush/dev.pitis.hush.png
-          tar -czf "Hush-${TAG#v}-linux-x64.tar.gz" hush
+          tar -czf "Hush-${TAG#v}-linux-${{ matrix.arch }}.tar.gz" hush
       - name: It starts
         run: |
           # the tarball's hush, with its own data folder and key file: still running after 20 s
           # (timeout's 124: it was then stopped), its key and both databases made (the core opened
           # its store)
-          tar -xzf "Hush-${TAG#v}-linux-x64.tar.gz" -C "$RUNNER_TEMP"
+          tar -xzf "Hush-${TAG#v}-linux-${{ matrix.arch }}.tar.gz" -C "$RUNNER_TEMP"
           export HUSH_DATA_DIR=$RUNNER_TEMP/hush-data
           status=0
           xvfb-run -a timeout -k 5 20 "$RUNNER_TEMP/hush/hush" || status=$?
@@ -147,4 +156,4 @@ jobs:
       - name: Upload
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$TAG" "Hush-${TAG#v}-linux-x64.tar.gz" --clobber --repo "$GITHUB_REPOSITORY"
+        run: gh release upload "$TAG" "Hush-${TAG#v}-linux-${{ matrix.arch }}.tar.gz" --clobber --repo "$GITHUB_REPOSITORY"

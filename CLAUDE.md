@@ -76,7 +76,10 @@ answer, never for mechanics.
 
 - presage is pinned to one git rev in `core/sig-core/Cargo.toml`; bump it only in its own PR.
   Keep the `[patch.crates-io] libsqlite3-sys` entry in `core/Cargo.toml` in sync with presage's,
-  and the non-Apple `libsqlite3-sys` version in `core/sig-core/Cargo.toml` with that entry.
+  and the non-Apple `libsqlite3-sys` version in `core/sig-core/Cargo.toml` with that entry. For
+  now the entry is whisperfish/rusqlite#2 (presage's rev plus two fixes: arm64 Linux, and no
+  SQLCipher teardown at exit): whisperfish's merged commit once that PR merges, and in sync with
+  presage again once presage's entry has both fixes (its rev today would break the arm64 build).
 - No `cdsi` feature (BoringSSL/OpenSSL conflict with SQLCipher).
 - Off Apple platforms SQLCipher must use the fork's Rust crypto (`bundled-sqlcipher-custom-crypto`,
   `core/sig-core/Cargo.toml`), never OpenSSL: RingRTC's prebuilt WebRTC carries BoringSSL, whose
@@ -92,8 +95,8 @@ answer, never for mechanics.
 - Releases (`make publish`, `scripts/publish.sh`): v0.1, then 0.1.1, 0.1.2, …; `version=0.2` starts
   a line; an already released commit is skipped. It builds origin/main's `Hush.app` (arm64) in
   `worktrees/publish` with the release's version (`HUSH_VERSION`, shown in About) and makes the
-  GitHub release; `.github/workflows/release.yml` then builds Windows x64 and Linux x64 (on
-  Ubuntu 24.04: glibc 2.39 and later), checks each starts, and attaches them. A failed one
+  GitHub release; `.github/workflows/release.yml` then builds Windows x64 and Linux x64 and arm64
+  (on Ubuntu 24.04: glibc 2.39 and later), checks each starts, and attaches them. A failed one
   re-runs with `gh workflow run release.yml -f tag=v<version>`. Releases are public.
 - The desktop app (`core/desktop`) uses GPUI through `gpui-kit`, which follows the latest stable
   Rust: the toolchain is pinned in `core/rust-toolchain.toml`; bump it with gpui-kit. Its data
