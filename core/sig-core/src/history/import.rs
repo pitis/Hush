@@ -254,7 +254,8 @@ impl Importer {
                 *master_key,
                 presage::model::groups::Group {
                     title,
-                    avatar: String::new(),
+                    // its picture's path: presage fetches the picture by it
+                    avatar: snapshot.map(|s| s.avatarUrl.clone()).unwrap_or_default(),
                     disappearing_messages_timer: timer.map(|duration| Timer { duration }),
                     access_control: None,
                     revision: snapshot.map(|s| s.version).unwrap_or(0),
@@ -1503,6 +1504,7 @@ mod tests {
                     disappearingMessagesTimer: MessageField::some(timer_blob),
                     members: vec![member(ALICE), member(BOB)],
                     version: 7,
+                    avatarUrl: "groups/abc".into(),
                     ..Default::default()
                 }),
                 ..Default::default()
@@ -1523,6 +1525,7 @@ mod tests {
         let (master_key, group) = &seed.groups[0];
         assert_eq!(master_key, &[0xAB; 32]);
         assert_eq!(group.title, "Friends");
+        assert_eq!(group.avatar, "groups/abc", "its picture's path, to fetch it by");
         assert_eq!(group.disappearing_messages_timer, Some(Timer { duration: 3600 }));
         assert_eq!(group.revision, 7);
         assert_eq!(group.members.len(), 2);

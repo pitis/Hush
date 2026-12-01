@@ -63,6 +63,7 @@ pub(crate) fn decode(plaintext: &[u8]) -> Result<Remote, String> {
                 username: Some(c.username.clone()).filter(|u| !u.is_empty()),
                 name: contact_name(&c),
                 note: Some(c.note.clone()).filter(|n| !n.trim().is_empty()),
+                profile_key: <[u8; 32]>::try_from(c.profile_key.as_slice()).ok(),
             },
             None => Remote::Other,
         },
@@ -79,6 +80,7 @@ pub(crate) fn decode(plaintext: &[u8]) -> Result<Remote, String> {
             username: None,
             name: None,
             note: None,
+            profile_key: None,
         },
         Some(Record::Account(a)) => Remote::Account {
             pins: a.pinned_conversations.iter().map(pin_of).collect(),
@@ -394,6 +396,24 @@ mod tests {
             decode(&contact(ALICE)).unwrap(),
             Remote::Chat { username: None, .. }
         ));
+    }
+
+    #[test]
+    fn a_contacts_profile_key_comes_along() {
+        let keyed = |key: Vec<u8>| {
+            wrap(Record::Contact(ContactRecord {
+                aci: ALICE.into(),
+                profile_key: key,
+                ..Default::default()
+            }))
+        };
+        let key_of = |bytes: Vec<u8>| match decode(&bytes).unwrap() {
+            Remote::Chat { profile_key, .. } => profile_key,
+            _ => panic!(),
+        };
+        assert_eq!(key_of(keyed(vec![7; 32])), Some([7; 32]));
+        assert_eq!(key_of(keyed(vec![])), None, "none known");
+        assert_eq!(key_of(keyed(vec![7; 16])), None, "not a profile key");
     }
 
     #[test]
