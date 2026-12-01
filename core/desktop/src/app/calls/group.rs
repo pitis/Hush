@@ -280,7 +280,7 @@ impl Hush {
         cx.notify();
     }
 
-    /// Decline on a group call's ring: it stops here (our other devices are told, #334 aside).
+    /// Decline on a group call's ring: it stops here, and our other devices are told.
     pub(super) fn decline_group_ring(&mut self, cx: &mut Context<Self>) {
         let Some(ring) = self.calls.group_ring.take() else {
             return;

@@ -597,7 +597,15 @@ pub async fn sender(
                 done,
                 quiet,
             } => {
-                let sent = send_to(&mut m, &conversation_id, *body, at).await;
+                // our own chat: for our other devices (a ring's answer, or our key or leaving when
+                // one of them is in the call), sent to them as it is
+                let own = crate::projection::ids::direct_id(&me.into());
+                let sent = match *body {
+                    ContentBody::CallMessage(call) if conversation_id == own => {
+                        timed(Box::pin(m.send_to_own_devices(call, at))).await
+                    }
+                    body => send_to(&mut m, &conversation_id, body, at).await,
+                };
                 if let Err(e) = &sent {
                     // opaque ids only; the call engine ends the call, this says why
                     tracing::warn!(chat = %db.opaque_id(&conversation_id), error = %e, "a call message wasn't sent");
