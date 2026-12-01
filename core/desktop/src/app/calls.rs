@@ -277,7 +277,7 @@ impl Hush {
         cx.notify();
     }
 
-    fn call_failed(&mut self, why: String, cx: &mut Context<Self>) {
+    pub(super) fn call_failed(&mut self, why: String, cx: &mut Context<Self>) {
         tracing::warn!(error = %why, "a call action failed");
         self.error = Some(why);
         cx.notify();
@@ -301,6 +301,29 @@ impl Hush {
         if let Err(e) = client.accept_call() {
             self.call_failed(format!("Couldn't accept the call: {}", describe(&e)), cx);
         }
+    }
+
+    /// Accept or Decline on the ring of `chat`'s call: for that call only, as another chat's may
+    /// ring since. Accept brings it up (Hush is in front by then): its chat, under the call's panel.
+    pub(super) fn answer_ring(&mut self, chat: String, accept: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let ringing = self
+            .calls
+            .call
+            .as_ref()
+            .is_some_and(|c| c.conversation_id == chat && c.up());
+        if !accept {
+            if ringing {
+                self.hangup_call(cx);
+            }
+            return;
+        }
+        if !ringing {
+            return self.call_failed("That call is over.".into(), cx);
+        }
+        self.chat_seen(&chat, cx);
+        self.select(chat, window, cx);
+        self.show_call(true, cx);
+        self.accept_call(cx);
     }
 
     /// Hangs up, or declines while it rings (`AppStore.hangupCall`). If the core doesn't say it
@@ -739,11 +762,11 @@ mod window_tests {
     use std::rc::Rc;
     use std::time::Duration;
 
-    use gpui_kit::{gpui, Entity, Modifiers, TestAppContext, VisualTestContext};
+    use gpui_kit::{gpui, Entity, Modifiers, SystemNotificationResponse, TestAppContext, VisualTestContext};
     use sig_core::{CallEnd, CallPhase, CoreEvent};
 
     use super::super::attach::window_tests::with_core;
-    use super::super::notifications::APP_ID;
+    use super::super::notifications::{responses, APP_ID};
     use super::super::settings::NotificationContent;
     use super::super::view::window_tests::open;
     use super::super::Hush;
@@ -800,6 +823,68 @@ mod window_tests {
         with_core(&hush, &data, &mut cx);
         cx.executor().allow_parking();
         (cx, hush, data)
+    }
+
+    /// Like a normal chat app, the ring's notification answers or declines the call: Accept brings
+    /// Hush up on the call, Decline leaves Hush where it is.
+    #[gpui::test]
+    fn the_rings_notification_answers_or_declines_the_call(cx: &mut TestAppContext) {
+        let (mut cx, hush, data) = with_unlinked_core("ring-buttons", cx);
+        // as `main` does: the notifications' buttons reach the window
+        cx.update(|window, cx| responses(window.window_handle(), hush.downgrade(), cx));
+        let ring = |cx: &VisualTestContext| {
+            let shown = cx.delivered_system_notifications();
+            shown
+                .iter()
+                .find(|n| n.tag.ends_with("|call"))
+                .map(|n| n.tag.to_string())
+        };
+        let press = |tag: &str, action: &str, cx: &mut VisualTestContext| {
+            cx.simulate_system_notification_response(SystemNotificationResponse {
+                tag: tag.to_owned().into(),
+                action_id: Some(action.to_owned().into()),
+            });
+            cx.run_until_parked();
+        };
+        let in_front = |cx: &VisualTestContext| hush.read_with(cx, |app, _| app.window_active);
+        event(&hush, CallPhase::Incoming, None, &mut cx);
+        let buttons: Vec<_> = cx.shown_system_notifications()[0]
+            .actions
+            .iter()
+            .map(|a| a.label.to_string())
+            .collect();
+        assert_eq!(buttons, ["Accept", "Decline"]);
+
+        let tag = ring(&cx).unwrap();
+        press(&tag, "decline", &mut cx);
+        assert_eq!(ring(&cx), None, "the ring stops");
+        assert!(!in_front(&cx), "Hush stays behind");
+        // hung up as the panel's Decline does: this core never confirms it, so it ends here
+        cx.executor().advance_clock(HANGUP_GRACE);
+        cx.run_until_parked();
+        assert_eq!(
+            error(&hush, &mut cx).as_deref(),
+            Some("The call didn't end; the call engine may have stopped.")
+        );
+        cx.executor().advance_clock(ENDED_LINGER);
+        cx.run_until_parked();
+
+        // from another chat: Accept brings Hush up on the call's, under its panel
+        cx.update(|window, cx| hush.update(cx, |app, cx| app.select("g:01".into(), window, cx)));
+        cx.deactivate_window();
+        event(&hush, CallPhase::Incoming, None, &mut cx);
+        let tag = ring(&cx).unwrap();
+        press(&tag, "accept", &mut cx);
+        assert!(in_front(&cx));
+        assert_eq!(hush.read_with(&cx, |app, _| app.selected.clone()), Some(ana()));
+        assert!(drawn("call", &mut cx));
+        assert_eq!(error(&hush, &mut cx), None, "asked to accept");
+
+        // pressed once the call is over: nothing is answered
+        event(&hush, CallPhase::Ended, Some(CallEnd::RemoteHungUp), &mut cx);
+        press(&tag, "accept", &mut cx);
+        assert_eq!(error(&hush, &mut cx).as_deref(), Some("That call is over."));
+        std::fs::remove_dir_all(&data).unwrap();
     }
 
     #[gpui::test]
@@ -980,7 +1065,6 @@ mod window_tests {
         let on_show = |cx: &VisualTestContext| cx.delivered_system_notifications().len();
         event(&hush, CallPhase::Incoming, None, &mut cx);
         assert_eq!(said(&cx), [("Ana Popescu".into(), "Incoming voice call".into())]);
-        assert!(cx.shown_system_notifications()[0].actions.is_empty());
         assert_eq!(on_show(&cx), 1);
         event(&hush, CallPhase::Connected, None, &mut cx);
         assert_eq!(on_show(&cx), 0, "answered: the ring stops");

@@ -2,7 +2,7 @@
 //! only: a box to reply in, the system's sound, and a chat's under its name in the notification
 //! center (its header). None stays once Hush quits (`clear`).
 
-use super::{escape, group, Posted, MARK_READ, REPLY};
+use super::{escape, group, Buttons, Posted, ACCEPT, DECLINE, MARK_READ, REPLY};
 
 /// A toast as Windows takes it: no `audio`, so the system's sound plays.
 pub(super) fn xml(n: &Posted) -> String {
@@ -16,16 +16,24 @@ pub(super) fn xml(n: &Posted) -> String {
         escape(&n.title),
         escape(&n.body)
     );
-    if n.actions {
-        xml += &format!(
-            concat!(
-                r#"<actions><input id="{reply}" type="text" placeHolderContent="Message"/>"#,
-                r#"<action content="Send" arguments="{reply}" hint-inputId="{reply}"/>"#,
-                r#"<action content="Mark as Read" arguments="{mark_read}"/></actions>"#,
-            ),
-            reply = REPLY,
-            mark_read = MARK_READ
-        );
+    match n.buttons {
+        Buttons::None => {}
+        Buttons::Message => {
+            xml += &format!(
+                concat!(
+                    r#"<actions><input id="{reply}" type="text" placeHolderContent="Message"/>"#,
+                    r#"<action content="Send" arguments="{reply}" hint-inputId="{reply}"/>"#,
+                    r#"<action content="Mark as Read" arguments="{mark_read}"/></actions>"#,
+                ),
+                reply = REPLY,
+                mark_read = MARK_READ
+            )
+        }
+        Buttons::Call => {
+            xml += &format!(
+                r#"<actions><action content="Accept" arguments="{ACCEPT}"/><action content="Decline" arguments="{DECLINE}"/></actions>"#
+            )
+        }
     }
     xml + "</toast>"
 }
@@ -197,15 +205,15 @@ mod system {
 
 #[cfg(test)]
 mod tests {
-    use super::super::Posted;
+    use super::super::{Buttons, Posted};
     use super::{id, xml};
 
-    fn posted(actions: bool, chat_name: Option<&str>) -> Posted {
+    fn posted(buttons: Buttons, chat_name: Option<&str>) -> Posted {
         Posted {
             tag: "chat-1|ana-1|1|".into(),
             title: "Ana in Family & <Friends>".into(),
             body: r#"Say "hi""#.into(),
-            actions,
+            buttons,
             chat_name: chat_name.map(Into::into),
         }
     }
@@ -213,7 +221,7 @@ mod tests {
     #[test]
     fn a_toast_has_a_box_to_reply_in_and_mark_as_read_with_its_content_shown() {
         assert_eq!(
-            xml(&posted(true, Some("Family & <Friends>"))),
+            xml(&posted(Buttons::Message, Some("Family & <Friends>"))),
             concat!(
                 r#"<toast><header id="chat-1" title="Family &amp; &lt;Friends&gt;" arguments=""/>"#,
                 r#"<visual><binding template="ToastGeneric"><text>Ana in Family &amp; &lt;Friends&gt;</text>"#,
@@ -227,10 +235,22 @@ mod tests {
 
     #[test]
     fn a_toast_that_names_no_one_has_no_header_nor_buttons_and_plays_the_systems_sound() {
-        let toast = xml(&posted(false, None));
+        let toast = xml(&posted(Buttons::None, None));
         assert!(toast.starts_with("<toast><visual>"), "{toast}");
         assert!(!toast.contains("<actions>"), "{toast}");
         assert!(!toast.contains("<audio"), "{toast}");
+    }
+
+    #[test]
+    fn a_rings_toast_has_accept_and_decline() {
+        let toast = xml(&posted(Buttons::Call, None));
+        assert!(
+            toast.ends_with(concat!(
+                r#"<actions><action content="Accept" arguments="accept"/>"#,
+                r#"<action content="Decline" arguments="decline"/></actions></toast>"#,
+            )),
+            "{toast}"
+        );
     }
 
     #[test]
