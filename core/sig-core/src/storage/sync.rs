@@ -27,11 +27,13 @@ pub(crate) struct PullOutcome {
 
 /// The phone's state into the projection: the manifest's records we haven't seen, applied with
 /// the phone's values winning (spec: "Pull"). Nothing is written before every new item decoded.
+/// `found` gets the (chat id, profile key) of each contact read that carries one.
 pub(crate) async fn pull(
     api: &mut impl StorageApi,
     db: &ProjectionDb,
     keys: &Keys,
     me: &str,
+    found: &mut Vec<(String, [u8; 32])>,
 ) -> Result<PullOutcome, StorageError> {
     let mut state = db.storage_state().await?;
     // a pending pin change survives a reset (it is ours, not the old manifest's)
@@ -41,7 +43,8 @@ pub(crate) async fn pull(
         state = None;
     }
     let version = state.as_ref().map_or(0, |s| s.version);
-    // records pulled before their contact details were read are read once more, for those only
+    // records pulled before their contact details (and profile keys) were read are read once
+    // more, for those only
     let refresh = !db.storage_details_read().await?;
     let Some(manifest) = api.manifest_if_changed(if refresh { 0 } else { version }).await? else {
         return Ok(PullOutcome {
@@ -86,7 +89,11 @@ pub(crate) async fn pull(
                 username,
                 name,
                 note,
+                profile_key,
             }) => {
+                if let Some(pk) = profile_key {
+                    found.push((conversation_id.clone(), *pk));
+                }
                 // a record read again only for its details leaves the chat's settings be
                 if !(refresh && stored.contains_key(key)) {
                     changed |= db.apply_remote_chat(conversation_id, flags).await?;
@@ -360,7 +367,8 @@ const ATTEMPTS: usize = 3;
 
 /// Pull, then push; a conflict pulls again and retries, three attempts in all (the third
 /// refusal is reported, the dirty marks stay for the next trigger). `sleep` is the wait
-/// between attempts, injected so tests don't.
+/// between attempts, injected so tests don't. `found` gets the profile keys every pull read,
+/// even when the push then fails (their records count as read).
 pub(crate) async fn run<F, Fut>(
     api: &mut impl StorageApi,
     db: &ProjectionDb,
@@ -368,12 +376,13 @@ pub(crate) async fn run<F, Fut>(
     me: &str,
     device_id: u32,
     sleep: F,
+    found: &mut Vec<(String, [u8; 32])>,
 ) -> Result<RunOutcome, StorageError>
 where
     F: Fn(Duration) -> Fut,
     Fut: Future<Output = ()>,
 {
-    let mut pulled = pull(api, db, keys, me).await?;
+    let mut pulled = pull(api, db, keys, me, found).await?;
     for attempt in 0..ATTEMPTS {
         match push(api, db, keys, me, device_id).await {
             Ok(pushed) => {
@@ -385,7 +394,7 @@ where
             Err(StorageError::Conflict) if attempt + 1 < ATTEMPTS => {
                 tracing::info!(attempt, "another device wrote first: pulling and trying again");
                 sleep(CONFLICT_BACKOFF.get(attempt).copied().unwrap_or_default()).await;
-                let again = pull(api, db, keys, me).await?;
+                let again = pull(api, db, keys, me, found).await?;
                 pulled.applied += again.applied;
                 pulled.chats_changed |= again.chats_changed;
                 pulled.version = again.version;
@@ -698,7 +707,7 @@ mod tests {
             account(vec![pin_group(&gkey()), e164_pin(), pin_contact(ALICE)], (false, true)),
         );
         api.items.insert(key(0xD), wrap(Record::ChatFolder(Default::default())));
-        let out = pull(&mut api, &db, &keys(), ME).await.unwrap();
+        let out = pull(&mut api, &db, &keys(), ME, &mut vec![]).await.unwrap();
         assert_eq!((out.applied, out.chats_changed, out.version), (4, true, 3));
         let alice = db
             .conversations()
@@ -747,7 +756,7 @@ mod tests {
             }),
             ..Default::default()
         };
-        let out = pull(&mut api, &db, &keys(), ME).await.unwrap();
+        let out = pull(&mut api, &db, &keys(), ME, &mut vec![]).await.unwrap();
         assert_eq!((out.applied, out.chats_changed, out.version), (0, false, 3));
         assert!(api.reads.is_empty());
         assert_eq!(api.manifest_calls, vec![3]);
@@ -766,7 +775,7 @@ mod tests {
             ..Default::default()
         };
         api.items.insert(key(0xC), contact(BOB, ChatFlags::default()));
-        let out = pull(&mut api, &db, &keys(), ME).await.unwrap();
+        let out = pull(&mut api, &db, &keys(), ME, &mut vec![]).await.unwrap();
         assert_eq!((out.applied, out.version), (1, 4));
         assert_eq!(api.reads, vec![vec![key(0xC)]]);
         let mapping: Vec<(u8, Option<String>)> = db
@@ -794,6 +803,7 @@ mod tests {
             aci: ALICE.into(),
             username: "alice.42".into(),
             note: "from work".into(),
+            profile_key: vec![9; 32],
             ..Default::default()
         };
         named.nickname = Some(presage::libsignal_service::proto::contact_record::Name {
@@ -818,7 +828,13 @@ mod tests {
             }
             .encode_to_vec(),
         );
-        pull(&mut api, &db, &keys(), ME).await.unwrap();
+        let mut found = vec![];
+        pull(&mut api, &db, &keys(), ME, &mut found).await.unwrap();
+        assert_eq!(
+            found,
+            vec![(format!("c:{ALICE}"), [9; 32])],
+            "a record read again gives its profile key too"
+        );
         let alice = db
             .conversations()
             .await
@@ -838,7 +854,7 @@ mod tests {
         // once only
         assert!(db.storage_details_read().await.unwrap());
         api.manifest_calls.clear();
-        pull(&mut api, &db, &keys(), ME).await.unwrap();
+        pull(&mut api, &db, &keys(), ME, &mut vec![]).await.unwrap();
         assert_eq!(api.manifest_calls, vec![3]);
     }
 
@@ -855,7 +871,7 @@ mod tests {
             ..Default::default()
         };
         api.items.insert(key(0xA2), contact(ALICE, ChatFlags::default()));
-        pull(&mut api, &db, &keys(), ME).await.unwrap();
+        pull(&mut api, &db, &keys(), ME, &mut vec![]).await.unwrap();
         assert_eq!(flags_of(&db, &format!("c:{ALICE}")).await.mute_until, 0);
         assert!(db.dirty_chats().await.unwrap().is_empty(), "remote wins");
         let keys_now: Vec<u8> = db.storage_items().await.unwrap().iter().map(|r| r.key[0]).collect();
@@ -877,7 +893,7 @@ mod tests {
             }),
             ..Default::default()
         };
-        let out = pull(&mut api, &db, &keys(), ME).await.unwrap();
+        let out = pull(&mut api, &db, &keys(), ME, &mut vec![]).await.unwrap();
         assert_eq!((out.applied, out.version), (0, 4));
         let keys_now: Vec<u8> = db.storage_items().await.unwrap().iter().map(|r| r.key[0]).collect();
         assert_eq!(keys_now, vec![0xAC, 0xA], "D is not ours to list");
@@ -900,7 +916,7 @@ mod tests {
         };
         api.fail_items.insert(key(0xC));
         assert!(matches!(
-            pull(&mut api, &db, &keys(), ME).await,
+            pull(&mut api, &db, &keys(), ME, &mut vec![]).await,
             Err(StorageError::Invalid(_))
         ));
         assert_eq!(db.storage_state().await.unwrap().unwrap().version, 3);
@@ -924,7 +940,7 @@ mod tests {
         };
         api.items.insert(key(0xC), vec![0xFF, 0xFF, 0xFF]);
         assert!(matches!(
-            pull(&mut api, &db, &keys(), ME).await,
+            pull(&mut api, &db, &keys(), ME, &mut vec![]).await,
             Err(StorageError::Invalid(_))
         ));
         assert_eq!(db.storage_state().await.unwrap().unwrap().version, 3);
@@ -946,7 +962,7 @@ mod tests {
         let other = Keys {
             fingerprint: vec![2; 32],
         };
-        let out = pull(&mut api, &db, &other, ME).await.unwrap();
+        let out = pull(&mut api, &db, &other, ME, &mut vec![]).await.unwrap();
         assert_eq!(api.manifest_calls, vec![0], "asked from nothing");
         assert_eq!(out.version, 9);
         let state = db.storage_state().await.unwrap().unwrap();
@@ -966,7 +982,7 @@ mod tests {
             ..Default::default()
         };
         assert!(matches!(
-            pull(&mut api, &db, &keys(), ME).await,
+            pull(&mut api, &db, &keys(), ME, &mut vec![]).await,
             Err(StorageError::Unauthorized)
         ));
     }
@@ -993,7 +1009,7 @@ mod tests {
                 },
             ),
         );
-        pull(&mut api, &db, &keys(), ME).await.unwrap();
+        pull(&mut api, &db, &keys(), ME, &mut vec![]).await.unwrap();
         let f = flags_of(&db, &format!("c:{ALICE}")).await;
         assert!(f.blocked && f.whitelisted);
     }
@@ -1017,7 +1033,7 @@ mod tests {
             }))
         };
         api.items.insert(key(0xA2), named("Alice"));
-        pull(&mut api, &db, &keys(), ME).await.unwrap();
+        pull(&mut api, &db, &keys(), ME, &mut vec![]).await.unwrap();
         let listed = |db: &ProjectionDb| {
             let db = db.clone();
             async move {
@@ -1040,7 +1056,7 @@ mod tests {
             ..Default::default()
         });
         api.items.insert(key(0xA3), named(""));
-        pull(&mut api, &db, &keys(), ME).await.unwrap();
+        pull(&mut api, &db, &keys(), ME, &mut vec![]).await.unwrap();
         assert!(listed(&db).await.message_request);
     }
 
@@ -1122,7 +1138,7 @@ mod tests {
         api.during_read = Some(Box::new(move || {
             Box::pin(async move { assert!(d.set_pinned(&format!("c:{ALICE}"), true).await.unwrap()) })
         }));
-        pull(&mut api, &db, &keys(), ME).await.unwrap();
+        pull(&mut api, &db, &keys(), ME, &mut vec![]).await.unwrap();
         let state = db.storage_state().await.unwrap().unwrap();
         assert_eq!(state.version, 4);
         assert!(state.account_dirty, "the pin made meanwhile is still to be written");
@@ -1136,7 +1152,7 @@ mod tests {
             m.version = 4;
         }
         api.extra_item = Some((key(0xF), contact(BOB, ChatFlags::default())));
-        pull(&mut api, &db, &keys(), ME).await.unwrap();
+        pull(&mut api, &db, &keys(), ME, &mut vec![]).await.unwrap();
         assert_eq!(db.storage_state().await.unwrap().unwrap().version, 4);
     }
 
@@ -1290,7 +1306,7 @@ mod tests {
         db.set_mute_until(&format!("c:{ALICE}"), 7).await.unwrap();
         let mut api = synced_api();
         api.conflicts_left = 1;
-        let out = run(&mut api, &db, &keys(), ME, 1, no_sleep).await.unwrap();
+        let out = run(&mut api, &db, &keys(), ME, 1, no_sleep, &mut vec![]).await.unwrap();
         assert_eq!(out.pushed.as_ref().map(|p| p.written), Some(1));
         assert_eq!((api.write_attempts, api.writes.len()), (2, 1));
         let w = &api.writes[0];
@@ -1313,7 +1329,7 @@ mod tests {
         let mut api = synced_api();
         api.conflicts_left = 1;
         api.conflict_rekeys_alice = true;
-        run(&mut api, &db, &keys(), ME, 1, no_sleep).await.unwrap();
+        run(&mut api, &db, &keys(), ME, 1, no_sleep, &mut vec![]).await.unwrap();
         let f = flags_of(&db, &alice).await;
         assert!(f.archived && f.mute_until == 0, "the phone's rewrite won");
         assert!(db.dirty_chats().await.unwrap().is_empty());
@@ -1337,13 +1353,13 @@ mod tests {
         let mut api = synced_api();
         api.fail_after_write = true;
         assert!(matches!(
-            run(&mut api, &db, &keys(), ME, 1, no_sleep).await,
+            run(&mut api, &db, &keys(), ME, 1, no_sleep, &mut vec![]).await,
             Err(StorageError::Network(_))
         ));
         assert_eq!(api.writes.len(), 1, "the server has it");
         assert_eq!(db.dirty_chats().await.unwrap().len(), 1);
         // the next run reads our own write back: v4, and nothing left to write
-        let out = run(&mut api, &db, &keys(), ME, 1, no_sleep).await.unwrap();
+        let out = run(&mut api, &db, &keys(), ME, 1, no_sleep, &mut vec![]).await.unwrap();
         assert_eq!(out.pulled.version, 4);
         assert_eq!(api.writes.len(), 1, "nothing written twice");
         assert!(db.dirty_chats().await.unwrap().is_empty());
@@ -1413,7 +1429,7 @@ mod tests {
             api.reads.is_empty() && api.write_attempts == 0,
             "nothing to write against yet"
         );
-        run(&mut api, &db, &keys(), ME, 1, no_sleep).await.unwrap();
+        run(&mut api, &db, &keys(), ME, 1, no_sleep, &mut vec![]).await.unwrap();
         assert_eq!(api.writes.len(), 1);
         assert_eq!(api.writes[0].manifest.version, 4);
         let state = db.storage_state().await.unwrap().unwrap();
@@ -1427,7 +1443,7 @@ mod tests {
         let mut api = synced_api();
         api.conflicts_left = 3;
         assert!(matches!(
-            run(&mut api, &db, &keys(), ME, 1, no_sleep).await,
+            run(&mut api, &db, &keys(), ME, 1, no_sleep, &mut vec![]).await,
             Err(StorageError::Conflict)
         ));
         assert_eq!((api.write_attempts, api.writes.len()), (3, 0));
@@ -1440,6 +1456,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_profile_keys_read_are_handed_on_though_the_push_fails() {
+        let db = synced_db().await;
+        db.set_mute_until(&format!("c:{ALICE}"), 7).await.unwrap(); // something to write
+        let mut api = synced_api();
+        let m = api.manifest.as_mut().unwrap();
+        m.version = 4;
+        m.identifiers.push((key(0xB), KIND_CONTACT));
+        api.items.insert(
+            key(0xB),
+            wrap(Record::Contact(ContactRecord {
+                aci: BOB.into(),
+                profile_key: vec![9; 32],
+                ..Default::default()
+            })),
+        );
+        api.conflicts_left = 3;
+        let mut found = vec![];
+        assert!(matches!(
+            run(&mut api, &db, &keys(), ME, 1, no_sleep, &mut found).await,
+            Err(StorageError::Conflict)
+        ));
+        assert_eq!(
+            found,
+            vec![(format!("c:{BOB}"), [9; 32])],
+            "Bob's record counts as read: his key is not read again"
+        );
+    }
+
+    #[tokio::test]
     async fn run_pulls_then_pushes() {
         let db = synced_db().await;
         db.set_mute_until(&format!("c:{ALICE}"), 1).await.unwrap();
@@ -1448,7 +1493,7 @@ mod tests {
         m.version = 4;
         m.identifiers.push((key(0xB), KIND_CONTACT));
         api.items.insert(key(0xB), contact(BOB, ChatFlags::default()));
-        let out = run(&mut api, &db, &keys(), ME, 1, no_sleep).await.unwrap();
+        let out = run(&mut api, &db, &keys(), ME, 1, no_sleep, &mut vec![]).await.unwrap();
         assert_eq!((out.pulled.applied, out.pulled.version), (1, 4));
         assert_eq!(out.pushed.map(|p| p.written), Some(1));
         assert_eq!(api.writes[0].manifest.version, 5);
@@ -1459,7 +1504,7 @@ mod tests {
     async fn run_without_anything_dirty_pushes_nothing() {
         let db = synced_db().await;
         let mut api = synced_api();
-        let out = run(&mut api, &db, &keys(), ME, 1, no_sleep).await.unwrap();
+        let out = run(&mut api, &db, &keys(), ME, 1, no_sleep, &mut vec![]).await.unwrap();
         assert_eq!(out.pushed.map(|p| p.written), Some(0));
         assert_eq!(api.write_attempts, 0);
     }

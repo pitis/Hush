@@ -1057,8 +1057,8 @@ mod window_tests {
         })
     }
 
-    /// A group call's panel: who else is in it (the muted marked), mute and Leave; once over, why,
-    /// then it goes by itself.
+    /// A group call's panel: who else is in it (the muted and the speaking marked), mute and
+    /// Leave; once over, why, then it goes by itself.
     #[gpui::test]
     fn a_group_calls_panel_shows_who_is_in_it_and_goes_once_over(cx: &mut TestAppContext) {
         use sig_core::{GroupCall, GroupCallConnection, GroupCallEnd, GroupCallJoin, GroupCallMember};
@@ -1066,13 +1066,12 @@ mod window_tests {
         cx.update(|window, cx| hush.update(cx, |app, cx| app.select("g:01".into(), window, cx)));
         cx.run_until_parked();
         assert!(drawn("call-button", &mut cx), "a group can be called");
+        let member = |aci: &str, muted| GroupCallMember { aci: aci.into(), muted };
         let joined = GroupCall {
             join: GroupCallJoin::Joined,
             connection: GroupCallConnection::Connected,
-            others: vec![GroupCallMember {
-                aci: ANA.into(),
-                muted: true,
-            }],
+            others: vec![member(ANA, true), member(BOGDAN, false)],
+            speaking: [BOGDAN.into()].into(),
             ended: None,
         };
         group_event(&hush, joined, &mut cx);
@@ -1080,6 +1079,7 @@ mod window_tests {
             "group-call",
             "group-call-member-0",
             "group-call-muted-0",
+            "group-call-speaking-1",
             "group-call-mute",
             "group-call-leave",
             "call-speaker",
@@ -1087,7 +1087,8 @@ mod window_tests {
         ] {
             assert!(drawn(id, &mut cx), "{id}");
         }
-        assert_eq!(group_state(&hush, &mut cx).as_deref(), Some("1 other in the call"));
+        assert!(!drawn("group-call-muted-1", &mut cx) && !drawn("group-call-speaking-0", &mut cx));
+        assert_eq!(group_state(&hush, &mut cx).as_deref(), Some("2 others in the call"));
         click("call-hide", &mut cx);
         assert!(!drawn("group-call", &mut cx), "hidden mid-call");
         click("call-button", &mut cx);

@@ -8769,6 +8769,45 @@ mod tests {
         );
     }
 
+    /// Chats looked at without a picture before contacts' profile keys were kept and imported
+    /// groups' picture paths carried are looked at again at once, and every storage record is
+    /// read once more for the profile key it carries (migration 0032).
+    #[tokio::test]
+    async fn chats_checked_without_a_picture_are_looked_at_again() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .idle_timeout(None)
+            .max_lifetime(None)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let migrator = sqlx::migrate!("./migrations");
+        migrator.run_to(31, &pool).await.unwrap();
+        let day = 24 * 3600 * 1000;
+        sqlx::query(
+            "INSERT INTO conversations(id, kind, last_message_at, whitelisted, avatar, avatar_checked_at)
+               VALUES ('c:alice', 0, 1, 1, NULL, ?1), ('g:00', 1, 2, 1, NULL, ?1), ('c:bob', 0, 3, 1, '/a', ?1);
+             INSERT INTO storage_sync(id, version, details_read) VALUES (1, 3, 1)",
+        )
+        .bind(10 * day)
+        .execute(&pool)
+        .await
+        .unwrap();
+        migrator.run(&pool).await.unwrap();
+        let db = ProjectionDb {
+            pool,
+            files: None,
+            account_changes: Default::default(),
+            id_key: [0; 32],
+        };
+        assert_eq!(
+            db.avatars_to_fetch(10 * day + 1, 10).await.unwrap(),
+            vec!["g:00", "c:alice"],
+            "Bob's picture is there: his day stands"
+        );
+        assert!(!db.storage_details_read().await.unwrap());
+    }
+
     #[tokio::test]
     async fn block_and_accept_set_the_flags_and_mark_the_chat_for_the_phone() {
         let db = db().await;

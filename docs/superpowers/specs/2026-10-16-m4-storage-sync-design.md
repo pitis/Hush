@@ -55,7 +55,9 @@ What exists (verified 2026-10-16 on the pinned revisions):
 
 ## Non-goals (later slices or never)
 - Creating storage records for chats that have none (see "Why no new records").
-- Contact names, profile keys, usernames, avatars, nicknames, notes from `ContactRecord`.
+- Contact names, profile keys, usernames, avatars, nicknames, notes from `ContactRecord` (since
+  read: names, nicknames, notes and usernames into the projection; profile keys into presage's
+  store, for chat pictures: `2026-10-17-m4-avatars-design.md`).
 - Account settings (link previews, read receipts…), chat folders, notification profiles, story
   settings, call links.
 - Blocking/unblocking and accepting message requests from the Mac (read only here; since

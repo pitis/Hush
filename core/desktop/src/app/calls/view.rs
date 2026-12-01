@@ -241,8 +241,8 @@ impl Hush {
     }
 
     /// The group call's panel, unless hidden: where the call is, who else is in it (a slashed
-    /// microphone for the muted), mute, the speaker and the microphone, Leave; once over, why and
-    /// Close.
+    /// microphone for the muted, the speaking in the accent), mute (ringed while we're heard), the
+    /// speaker and the microphone, Leave; once over, why and Close.
     fn render_group_call(&self, p: Palette, cx: &mut Context<Self>) -> Option<Div> {
         let g = self
             .calls
@@ -258,6 +258,7 @@ impl Hush {
         // the first few, by name; the rest counted
         const LISTED: usize = 6;
         let others = g.call.others.iter().take(LISTED).enumerate().map(|(i, m)| {
+            let speaking = g.call.speaking.contains(&m.aci);
             h_flex()
                 .id(("group-call-member", i))
                 .debug_selector(move || format!("group-call-member-{i}"))
@@ -267,14 +268,21 @@ impl Hush {
                 .child(
                     label(("group-call-name", i), Role::Label, self.name(&m.aci))
                         .truncate()
-                        .text_size(px(13.)),
+                        .text_size(px(13.))
+                        .when(speaking, |name| name.text_color(p.accent)),
                 )
                 .when(m.muted, |row| {
                     let muted = div().debug_selector(move || format!("group-call-muted-{i}"));
                     row.child(muted.child(icon("mic-off", 12., p.secondary)))
                         .aria_label(format!("{}, muted", self.name(&m.aci)))
                 })
+                .when(speaking, |row| {
+                    let heard = div().debug_selector(move || format!("group-call-speaking-{i}"));
+                    row.child(heard.child(icon("audio-lines", 12., p.accent)))
+                        .aria_label(format!("{}, speaking", self.name(&m.aci)))
+                })
         });
+        let we_speak = !g.muted && self.own_aci.as_ref().is_some_and(|me| g.call.speaking.contains(me));
         let more = g.call.others.len().saturating_sub(LISTED);
         let controls = if !g.up() {
             h_flex().child(
@@ -303,6 +311,7 @@ impl Hush {
                     Button::new("group-call-mute")
                         .debug_selector(|| "group-call-mute".into())
                         .when(g.muted, |b| b.warning())
+                        .when(we_speak, |b| b.border_2().border_color(p.accent))
                         .large()
                         .icon(glyph(mic, 17.))
                         .accessibility_label(said)

@@ -472,6 +472,7 @@ async fn run(
         downloads: download_tx.clone(),
         calls: incoming_calls_tx,
         storage: storage_tx.clone(),
+        pictures: Rc::default(),
     };
     // What the call engine needs from the link: our device id, ACI, and credentials.
     let registration: Rc<RefCell<Option<presage::manager::RegistrationData>>> =
@@ -498,6 +499,7 @@ async fn run(
         send_tx.clone(),
         download_tx.clone(),
         storage_rx,
+        queues.pictures.clone(),
     );
     // Downloads cut off by the previous run start over.
     if let Err(e) = projection.reset_downloads().await {
@@ -1720,6 +1722,7 @@ const STORAGE_DEBOUNCE: Duration = Duration::ZERO;
 /// The Storage Service sync, one at a time: each trigger (connected, the phone's request, a
 /// local change) runs a pull then push; triggers that arrive meanwhile fold into the next run.
 /// Runs only while linked; survives relinks like the call router (same `registration`).
+#[allow(clippy::too_many_arguments)]
 fn spawn_storage_sync(
     registration: Rc<RefCell<Option<presage::manager::RegistrationData>>>,
     store: SqliteStore,
@@ -1728,6 +1731,7 @@ fn spawn_storage_sync(
     send_tx: mpsc::UnboundedSender<Job>,
     download_tx: mpsc::UnboundedSender<Download>,
     mut rx: mpsc::UnboundedReceiver<storage::Trigger>,
+    pictures: Rc<tokio::sync::Notify>,
 ) {
     let l = listener.clone();
     let task = tokio::task::spawn_local(async move {
@@ -1739,7 +1743,7 @@ fn spawn_storage_sync(
             let Some(data) = registration.borrow().clone() else {
                 continue; // unlinked: the next connect syncs
             };
-            let result = storage::sync_once(&store, &db, &data).await;
+            let result = storage::sync_once(&store, &db, &data, &pictures).await;
             match &result {
                 Ok(Some(out)) => tracing::info!(
                     ?trigger,
@@ -2481,8 +2485,7 @@ async fn receive_loop(
     let me = m.registration_data().service_ids.aci.to_string();
     let mut backoff = Duration::from_secs(1);
     let mut progress = Progress::default();
-    // a pass fetching chats' pictures is under way
-    let fetching_avatars = std::rc::Rc::new(std::cell::Cell::new(false));
+    let avatar_pass = Rc::new(AvatarPass::default());
     // messages handled since quitting began
     let mut handled_quitting = 0;
     loop {
@@ -2520,6 +2523,11 @@ async fn receive_loop(
                             woken = true;
                             None
                         }
+                        // chats' pictures became due (a contact's new profile key)
+                        _ = queues.pictures.notified() => {
+                            start_avatar_pass(&avatar_pass, &m, &db, &me, &l);
+                            continue;
+                        }
                     };
                     let Some(received) = received else { break };
                     let pictures = matches!(received, Received::QueueEmpty | Received::Contacts);
@@ -2529,14 +2537,8 @@ async fn receive_loop(
                         *ready |= progress.titles_synced;
                         first
                     });
-                    // chats' pictures, beside the receiving (never holding it up), one pass at a time
-                    if pictures && !fetching_avatars.replace(true) {
-                        let (m, db, me, l, running) =
-                            (m.clone(), db.clone(), me.clone(), l.clone(), fetching_avatars.clone());
-                        tokio::task::spawn_local(async move {
-                            fetch_avatars(&m, &db, &me, l.as_ref()).await;
-                            running.set(false);
-                        });
+                    if pictures {
+                        start_avatar_pass(&avatar_pass, &m, &db, &me, &l);
                     }
                 }
                 if woken {
@@ -2879,6 +2881,8 @@ struct Queues {
     downloads: mpsc::UnboundedSender<Download>,
     calls: mpsc::UnboundedSender<crate::calls::IncomingEnvelope>,
     storage: mpsc::UnboundedSender<storage::Trigger>,
+    /// Asks for a pass fetching chats' pictures: some became due (a contact's new profile key).
+    pictures: Rc<tokio::sync::Notify>,
 }
 
 /// What applying one received content changed beyond the projection.
@@ -3139,14 +3143,46 @@ fn content_kind(body: &presage::libsignal_service::content::ContentBody) -> &'st
     }
 }
 
-/// Copies contact names and group titles from presage's store into the projection.
+/// Passes fetching chats' pictures: one under way, and whether another is wanted after it (chats
+/// became due meanwhile).
+#[derive(Default)]
+struct AvatarPass {
+    running: std::cell::Cell<bool>,
+    again: std::cell::Cell<bool>,
+}
+
+/// Starts a pass fetching chats' pictures beside the receiving (never holding it up), one at a
+/// time: asked during one, another follows it.
+fn start_avatar_pass(
+    pass: &Rc<AvatarPass>,
+    m: &Manager<SqliteStore, Registered>,
+    db: &ProjectionDb,
+    me: &str,
+    l: &Arc<dyn EventListener>,
+) {
+    if pass.running.replace(true) {
+        pass.again.set(true);
+        return;
+    }
+    let (pass, m, db, me, l) = (pass.clone(), m.clone(), db.clone(), me.to_owned(), l.clone());
+    tokio::task::spawn_local(async move {
+        loop {
+            fetch_avatars(&m, &db, &me, l.as_ref()).await;
+            if !pass.again.replace(false) {
+                break;
+            }
+        }
+        pass.running.set(false);
+    });
+}
+
 /// Fetches the pictures of the listed chats not looked at in the last day (a few per pass): a
-/// contact's profile avatar (with their profile key, ours for Note to Self), a group's avatar.
-/// presage caches both without re-checking: a contact's new picture shows once their profile
-/// key changes, a group's not at all (its cache is keyed by the group alone).
+/// contact's profile avatar (with their profile key, `profile_key_of`; ours for Note to Self), a
+/// group's avatar (by the path presage holds, `group_avatar`). presage caches a contact's without
+/// re-checking (a new picture shows once their profile key changes) and a group's until it
+/// fetches the group again (a newer revision).
 /// Runs beside the receiving, never holding it up.
 async fn fetch_avatars(m: &Manager<SqliteStore, Registered>, db: &ProjectionDb, me: &str, l: &dyn EventListener) {
-    use presage::libsignal_service::prelude::ProfileKey;
     let now = chrono::Utc::now().timestamp_millis();
     let ids = match db.avatars_to_fetch(now, 20).await {
         Ok(ids) => ids,
@@ -3157,31 +3193,29 @@ async fn fetch_avatars(m: &Manager<SqliteStore, Registered>, db: &ProjectionDb, 
     for id in ids {
         let fetched: Result<Option<Vec<u8>>, String> = if let Some(aci) = id.strip_prefix("c:") {
             let key = match presage::libsignal_service::prelude::Uuid::parse_str(aci) {
-                Ok(uuid) if aci == me => Some((uuid, m.registration_data().profile_key())),
-                Ok(uuid) => match m.store().contact_by_id(&Aci::from(uuid).into()).await {
-                    Ok(Some(c)) => <[u8; 32]>::try_from(c.profile_key.as_slice())
-                        .ok()
-                        .map(|k| (uuid, ProfileKey::create(k))),
-                    _ => None,
-                },
+                Ok(uuid) if aci == me => Ok(Some((uuid, m.registration_data().profile_key()))),
+                Ok(uuid) => profile_key_of(m.store(), uuid).await.map(|k| k.map(|k| (uuid, k))),
                 // a phone-number-only chat: no profile to ask
-                Err(_) => None,
+                Err(_) => Ok(None),
             };
             match key {
-                Some((uuid, key)) => timed_avatar(Box::pin(m.retrieve_profile_avatar_by_uuid(uuid, key))).await,
-                None => Ok(None),
+                Ok(Some((uuid, key))) => timed_avatar(Box::pin(m.retrieve_profile_avatar_by_uuid(uuid, key))).await,
+                Ok(None) => {
+                    // a phone-number-only chat has no profile: only a missing key is worth a line
+                    if presage::libsignal_service::prelude::Uuid::parse_str(aci).is_ok() {
+                        tracing::info!(chat = %db.opaque_id(&id), "no profile key to fetch a chat's picture with");
+                    }
+                    Ok(None)
+                }
+                Err(e) => Err(e),
             }
         } else if let Some(hex_key) = id.strip_prefix("g:") {
-            match hex::decode(hex_key) {
-                Ok(master_key) => {
-                    let context = presage::proto::GroupContextV2 {
-                        master_key: Some(master_key),
-                        revision: Some(0),
-                        ..Default::default()
-                    };
-                    timed_avatar(Box::pin(m.retrieve_group_avatar(context))).await
-                }
-                Err(e) => Err(e.to_string()),
+            match hex::decode(hex_key)
+                .map_err(|e| e.to_string())
+                .and_then(|k| <[u8; 32]>::try_from(k).map_err(|k| format!("a group key of {} bytes", k.len())))
+            {
+                Ok(key) => group_avatar(&mut m, db, &id, key).await,
+                Err(e) => Err(e),
             }
         } else {
             Ok(None)
@@ -3202,6 +3236,65 @@ async fn fetch_avatars(m: &Manager<SqliteStore, Registered>, db: &ProjectionDb, 
     if changed {
         l.on_event(CoreEvent::ConversationsChanged);
     }
+}
+
+/// A contact's profile key: the one presage keeps for them (from their messages, and from their
+/// storage record through `storage::keep_profile_keys`), else the one on their contact, which a
+/// contact sync from the phone rewrites without it.
+async fn profile_key_of(
+    store: &SqliteStore,
+    aci: presage::libsignal_service::prelude::Uuid,
+) -> Result<Option<presage::libsignal_service::prelude::ProfileKey>, String> {
+    use presage::libsignal_service::prelude::ProfileKey;
+    let id = Aci::from(aci).into();
+    if let Some(key) = store.profile_key(&id).await.map_err(|e| e.to_string())? {
+        return Ok(Some(key));
+    }
+    let contact = store.contact_by_id(&id).await.map_err(|e| e.to_string())?;
+    Ok(contact.and_then(|c| {
+        <[u8; 32]>::try_from(c.profile_key.as_slice())
+            .ok()
+            .map(ProfileKey::create)
+    }))
+}
+
+/// A group's picture, by the path presage holds for it (a group it doesn't hold, it fetches).
+/// A group we're in held without a path is fetched afresh first, which keeps its picture if it
+/// has one: a history import before paths were carried seeded groups without them. That costs a
+/// group without a picture one fetch a day; a failed one is tried again in a day.
+async fn group_avatar(
+    m: &mut Manager<SqliteStore, Registered>,
+    db: &ProjectionDb,
+    id: &str,
+    key: [u8; 32],
+) -> Result<Option<Vec<u8>>, String> {
+    let held = m.store().group(key).await.map_err(|e| e.to_string())?;
+    if let Some(g) = held.filter(|g| g.avatar.is_empty()) {
+        let own = m.registration_data().service_ids.aci;
+        let path = if path_to_learn(&g, own) {
+            tokio::time::timeout(Duration::from_secs(10), m.fetch_group(&key))
+                .await
+                .map_err(|_| "fetching the group timed out".to_string())?
+                .map_err(|e| e.to_string())?
+                .avatar
+        } else {
+            g.avatar
+        };
+        if path.is_empty() {
+            tracing::info!(chat = %db.opaque_id(id), "no picture path for a group");
+        }
+    }
+    let context = presage::proto::GroupContextV2 {
+        master_key: Some(key.to_vec()),
+        revision: Some(0),
+        ..Default::default()
+    };
+    timed_avatar(Box::pin(m.retrieve_group_avatar(context))).await
+}
+
+/// Whether a group held without a picture path is one we're in, whose path a fetch can learn.
+fn path_to_learn(g: &presage::model::groups::Group, own: presage::libsignal_service::prelude::Uuid) -> bool {
+    g.avatar.is_empty() && crate::groups::is_member(g, own)
 }
 
 /// A picture fetch, given 10 s.
@@ -5135,6 +5228,119 @@ mod tests {
             invite_link_password: vec![],
             description: None,
         }
+    }
+
+    /// A contact's profile key from their storage record outlives a contact sync from the phone
+    /// (which rewrites the contact without it): the picture fetch still finds it, and looks again
+    /// for a picture already looked for without it.
+    #[tokio::test]
+    async fn a_profile_key_from_storage_survives_a_contact_sync() {
+        use presage::libsignal_service::prelude::Uuid;
+        use presage::model::contacts::Contact;
+        use presage::model::identity::OnNewIdentity;
+        use presage::store::ContentsStore;
+        use presage_store_sqlite::SqliteStore;
+        let dir = std::env::temp_dir().join(format!("sig-core-profile-keys-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut store = SqliteStore::open_with_options(
+            super::sqlite_options(&dir.join("presage.db"), &"00".repeat(32)).unwrap(),
+            OnNewIdentity::Trust,
+        )
+        .await
+        .unwrap();
+        let db = crate::projection::ProjectionDb::open("sqlite::memory:", None)
+            .await
+            .unwrap();
+        let alice = Uuid::parse_str(ALICE).unwrap();
+        let chat = format!("c:{ALICE}");
+        let contact = |profile_key: Vec<u8>| Contact {
+            uuid: alice,
+            phone_number: None,
+            name: "Alice".into(),
+            verified: Default::default(),
+            profile_key,
+            expire_timer: 0,
+            expire_timer_version: 1,
+            inbox_position: 0,
+            avatar: None,
+        };
+        // listed, and looked at for a picture just now (without a key: none)
+        db.insert_message(&crate::projection::Message {
+            conversation_id: chat.clone(),
+            author: ALICE.into(),
+            sent_at: 1,
+            received_at: 1,
+            ranges: vec![],
+            body: Some("hi".into()),
+            is_outgoing: false,
+            status: crate::projection::MessageStatus::Read,
+            edited: false,
+            deleted: false,
+            quote: None,
+            kind: crate::projection::MessageKind::Normal,
+            expires_in: 0,
+            expires_at: None,
+            story: None,
+        })
+        .await
+        .unwrap();
+        let day = 24 * 3600 * 1000;
+        db.set_avatar_checked(&chat, 10 * day).await.unwrap();
+        store.save_contact(&contact(vec![])).await.unwrap();
+
+        let renewed = crate::storage::keep_profile_keys(&store, &db, vec![(chat.clone(), [9; 32])]).await;
+        store.save_contact(&contact(vec![])).await.unwrap(); // the phone's contact sync
+        let key = super::profile_key_of(&store, alice).await.unwrap();
+        assert_eq!(key.map(|k| k.get_bytes()), Some([9; 32]));
+        assert_eq!(renewed, 1, "a picture pass is asked for");
+        assert_eq!(
+            db.avatars_to_fetch(10 * day + 1, 10).await.unwrap(),
+            vec![chat.clone()],
+            "a new key: looked at again without waiting a day"
+        );
+        // the kept key wins over an older one on the contact (a history import's, say)
+        store.save_contact(&contact(vec![1; 32])).await.unwrap();
+        let key = super::profile_key_of(&store, alice).await.unwrap();
+        assert_eq!(key.map(|k| k.get_bytes()), Some([9; 32]));
+
+        // the same key again changes nothing; a key on the contact still counts without one kept
+        db.set_avatar_checked(&chat, 10 * day).await.unwrap();
+        let renewed = crate::storage::keep_profile_keys(&store, &db, vec![(chat.clone(), [9; 32])]).await;
+        assert_eq!(renewed, 0);
+        assert!(db.avatars_to_fetch(10 * day + 1, 10).await.unwrap().is_empty());
+        let bob = Uuid::from_u128(0xb0b);
+        store
+            .save_contact(&Contact {
+                uuid: bob,
+                ..contact(vec![4; 32])
+            })
+            .await
+            .unwrap();
+        let key = super::profile_key_of(&store, bob).await.unwrap();
+        assert_eq!(key.map(|k| k.get_bytes()), Some([4; 32]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A group held without its picture's path is fetched to learn it only if we're in it (one
+    /// we left can't be fetched); a group with a path needs no fetch.
+    #[test]
+    fn only_a_group_were_in_is_fetched_for_its_picture_path() {
+        use presage::libsignal_service::groups_v2::Role;
+        use presage::libsignal_service::protocol::Aci;
+        use presage::model::groups::Member;
+        let mut ours = hikers(3);
+        ours.members.push(Member {
+            aci: Aci::from(own().aci),
+            role: Role::Default,
+            profile_key: presage::libsignal_service::prelude::ProfileKey::create([0; 32]),
+            joined_at_revision: 1,
+            label: None,
+            label_emoji: None,
+        });
+        assert!(super::path_to_learn(&ours, own().aci));
+        assert!(!super::path_to_learn(&hikers(3), own().aci), "not ours any more");
+        ours.avatar = "groups/abc".into();
+        assert!(!super::path_to_learn(&ours, own().aci), "known already");
     }
 
     /// A group we're in whose chat isn't listed here (no messages since linking) is listed when
