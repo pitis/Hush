@@ -90,6 +90,11 @@ pub enum Command {
         conversation_id: String,
         need: crate::calls::actor::GroupNeed,
     },
+    /// A group call's ring stopped unanswered here (`Client::missed_group_ring`).
+    MissedGroupRing {
+        conversation_id: String,
+        sender_aci: String,
+    },
     /// Who's in a group chat's call (`Client::peek_group_call`).
     PeekGroupCall {
         conversation_id: String,
@@ -781,6 +786,22 @@ async fn run(
                             }
                         }
                     });
+                }
+            }
+            Command::MissedGroupRing {
+                conversation_id,
+                sender_aci,
+            } => {
+                let kind = ChatEventKind::MissedGroupCall;
+                let at = chrono::Utc::now().timestamp_millis();
+                match projection
+                    .add_chat_event(&conversation_id, at, kind, &sender_aci, None)
+                    .await
+                {
+                    Ok(()) => listener.on_event(CoreEvent::ChatEventAdded { conversation_id, kind }),
+                    Err(e) => listener.on_event(CoreEvent::Error {
+                        message: format!("recording a missed group call failed: {e}"),
+                    }),
                 }
             }
             Command::PeekGroupCall { conversation_id, done } => {

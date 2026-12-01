@@ -120,14 +120,21 @@ impl Hush {
         self.timeline.update(cx, |t, cx| t.remeasure(cx));
     }
 
-    /// An event was recorded in a chat: a reset, once it is, shows instead of its button.
+    /// An event was recorded in a chat: a reset, once it is, shows instead of its button; word of
+    /// the open group's call (someone joined or left) has its call looked into again, for its Join
+    /// banner.
     pub(super) fn event_added(&mut self, chat: &str, kind: ChatEventKind, cx: &mut Context<Self>) {
         if kind == ChatEventKind::SessionReset {
             self.events.resetting.remove(chat);
         }
+        if self.selected.as_deref() != Some(chat) {
+            return;
+        }
+        if kind == ChatEventKind::GroupCall {
+            self.look_into_call(chat.to_owned(), cx);
+        }
         // a load on its way reloads them once its messages are in
-        let loading = self.messages_loading == Some(self.generation);
-        if self.selected.as_deref() == Some(chat) && !loading {
+        if self.messages_loading != Some(self.generation) {
             self.reload_events(cx);
         }
     }
@@ -193,7 +200,7 @@ impl Hush {
                     .then(|| text::day(e.at, now)),
                 symbol,
                 text: words,
-                missed: e.kind == ChatEventKind::MissedCall,
+                missed: matches!(e.kind, ChatEventKind::MissedCall | ChatEventKind::MissedGroupCall),
                 reset,
                 safety,
             });
@@ -277,6 +284,12 @@ impl Hush {
         let (messages, list) = crate::demo::timed_chat();
         self.set_events(list, cx);
         self.set_messages(messages, cx);
+    }
+
+    /// `--snapshot`'s Family chat's messages and its call's events.
+    pub(super) fn demo_group_call_events(&mut self, cx: &mut Context<Self>) {
+        self.set_events(crate::demo::group_call_events(), cx);
+        self.set_messages(crate::demo::messages(), cx);
     }
 }
 
@@ -405,6 +418,11 @@ fn said(e: &ChatEvent, who: &str, ours: bool) -> (&'static str, String) {
         ChatEventKind::IncomingCall => ("phone-incoming", call("Incoming voice call")),
         ChatEventKind::MissedCall => ("phone-missed", "Missed voice call".into()),
         ChatEventKind::SafetyNumberChanged => ("shield-check", format!("Your safety number with {who} changed")),
+        ChatEventKind::GroupCall => {
+            let subject = if ours { "You" } else { who };
+            ("phone", format!("{subject} started a group call"))
+        }
+        ChatEventKind::MissedGroupCall => ("phone-missed", "Missed group call".into()),
         // shown as `failures`
         ChatEventKind::DecryptionFailed => ("shield-alert", failures(1, who)),
     }
@@ -802,6 +820,45 @@ mod window_tests {
             ..ana
         };
         assert!(after(&hush, Some(by_number), cx)[1].reset.is_none());
+    }
+
+    /// A group chat's calls: who started each (we, from the phone, too), and a ring missed, in red
+    /// as a missed call is.
+    #[gpui::test]
+    fn a_group_chat_shows_who_started_its_calls_and_a_ring_missed(cx: &mut TestAppContext) {
+        let (_, hush) = open(cx);
+        let last = hush.read_with(cx, |app, _| app.messages.last().unwrap().sent_at);
+        let event = |id: i64, kind, author: &str| ChatEvent {
+            id,
+            conversation_id: "g:x".into(),
+            at: last + id,
+            kind,
+            author: author.into(),
+            value: None,
+        };
+        hush.update(cx, |app, _| {
+            app.events.list = vec![
+                event(1, ChatEventKind::GroupCall, ANA),
+                event(2, ChatEventKind::MissedGroupCall, ANA),
+                event(3, ChatEventKind::GroupCall, ME),
+            ];
+        });
+        let family = Conversation {
+            id: "g:x".into(),
+            kind: ConversationKind::Group,
+            title: "Family".into(),
+            ..hush.read_with(cx, |app, _| open_chat(app))
+        };
+        let lines = after(&hush, Some(family), cx);
+        let shown: Vec<_> = lines.iter().map(|l| (l.text.as_str(), l.symbol, l.missed)).collect();
+        assert_eq!(
+            shown,
+            [
+                ("Ana Popescu started a group call", "phone", false),
+                ("Missed group call", "phone-missed", true),
+                ("You started a group call", "phone", false),
+            ]
+        );
     }
 
     #[gpui::test]

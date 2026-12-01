@@ -2497,6 +2497,40 @@ impl ProjectionDb {
                     kind: ChatEventKind::TimerChanged,
                 }])
             }
+            Op::GroupCall {
+                conversation_id,
+                author,
+                call,
+                at,
+            } => {
+                let kind = ChatEventKind::GroupCall;
+                let mut tx = self.pool.begin().await?;
+                sqlx::query("INSERT OR IGNORE INTO conversations(id, kind) VALUES (?1, ?2)")
+                    .bind(conversation_id)
+                    .bind(kind_to_i64(kind_of(conversation_id)?))
+                    .execute(&mut *tx)
+                    .await?;
+                sqlx::query(
+                    // once per call: its first word says who started it, those after only that
+                    // others joined or left
+                    "INSERT INTO chat_events(conversation_id, at, kind, author, value)
+                     SELECT ?1, ?2, ?3, ?4, ?5 WHERE NOT EXISTS (SELECT 1 FROM chat_events
+                       WHERE conversation_id = ?1 AND kind = ?3 AND value = ?5)",
+                )
+                .bind(conversation_id)
+                .bind(at)
+                .bind(kind.to_i64())
+                .bind(author)
+                .bind(call)
+                .execute(&mut *tx)
+                .await?;
+                tx.commit().await?;
+                // every word, shown or not: the chat's call changed (the app looks into it again)
+                Ok(vec![Applied::ChatEvent {
+                    conversation_id: conversation_id.clone(),
+                    kind,
+                }])
+            }
         }
     }
 
@@ -8442,6 +8476,45 @@ mod tests {
         );
         assert!(!std::path::Path::new(&path).exists(), "its file too");
         assert_eq!(conv(&db, "c:alice").await.last_message_preview, "stays");
+    }
+
+    /// Each member in a group's call says so as they join and leave: the chat shows the call once,
+    /// as started by the first word of it, and each word says the chat's call changed.
+    #[tokio::test]
+    async fn a_group_call_shows_once_as_started_by_its_first_word() {
+        let db = db().await;
+        let word = |author: &str, call: i64, at: i64| Op::GroupCall {
+            conversation_id: "g:01".into(),
+            author: author.into(),
+            call,
+            at,
+        };
+        for op in [
+            word("alice", 7, 10),
+            word("bob", 7, 20),
+            word("alice", 7, 30),
+            word("bob", 8, 40),
+        ] {
+            let applied = db.apply(&op).await.unwrap();
+            assert_eq!(
+                applied,
+                vec![Applied::ChatEvent {
+                    conversation_id: "g:01".into(),
+                    kind: ChatEventKind::GroupCall,
+                }]
+            );
+        }
+        let events = db.chat_events("g:01", 0).await.unwrap();
+        assert_eq!(
+            events
+                .iter()
+                .map(|e| (e.kind, e.author.as_str(), e.at))
+                .collect::<Vec<_>>(),
+            [
+                (ChatEventKind::GroupCall, "alice", 10),
+                (ChatEventKind::GroupCall, "bob", 40)
+            ]
+        );
     }
 
     #[tokio::test]

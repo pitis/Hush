@@ -1174,6 +1174,22 @@ mod window_tests {
         let before = shown(&cx);
         ring(4, GroupRingState::Missed, &mut cx);
         assert_eq!(shown(&cx), before, "nothing said of a ring answered");
+        // the chat shows the one missed (the core records it on its thread), not the one declined
+        // before it
+        let client = hush.read_with(&cx, |app, _| app.client.clone()).expect("a core");
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let events = loop {
+            let events = futures::executor::block_on(async_compat::Compat::new(client.chat_events("g:01".into(), 0)));
+            let events: Vec<_> = events.unwrap().into_iter().map(|e| (e.kind, e.author)).collect();
+            if !events.is_empty() || std::time::Instant::now() > deadline {
+                break events;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(
+            events,
+            [(sig_core::projection::ChatEventKind::MissedGroupCall, ANA.to_owned())]
+        );
         std::fs::remove_dir_all(&data).unwrap();
     }
 
