@@ -94,7 +94,7 @@ mod bus {
     use futures::{stream, StreamExt as _};
     use zbus::zvariant::Value;
 
-    use super::super::{Posted, Response};
+    use super::super::{Buttons, Posted, Response};
     use super::Live;
 
     enum Ask {
