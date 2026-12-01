@@ -67,6 +67,14 @@ pub(crate) enum CallCommand {
         request_id: u32,
         response: Option<http::Response>,
     },
+    /// A group-call message (rings, their answers, media keys) from `sender_aci`'s device, for
+    /// RingRTC to read.
+    Opaque {
+        sender_aci: String,
+        sender_device_id: u32,
+        age_secs: u64,
+        data: Vec<u8>,
+    },
     /// Who's in a group's call: the group's call token and its members (`group::members`).
     Peek {
         token: String,
@@ -102,6 +110,32 @@ pub(crate) enum CallOutput {
     },
     /// Send RingRTC's request to the call server, and answer with `CallCommand::HttpAnswer`.
     Http { request_id: u32, request: http::Request },
+    /// Send RingRTC's group-call message; `urgent` tells the receiver to handle it at once (the
+    /// others it may drop). The envelope can't say it: libsignal-service sends every one urgent.
+    SendOpaque { to: OpaqueTo, data: Vec<u8>, urgent: bool },
+    /// A group's call rings us, or stops ringing (`update`), from `sender_aci`.
+    GroupRing {
+        group_id: Vec<u8>,
+        ring_id: ringrtc::core::group_call::RingId,
+        sender_aci: String,
+        update: ringrtc::core::group_call::RingUpdate,
+    },
+}
+
+/// Who a group-call message goes to.
+#[derive(Debug, PartialEq)]
+pub(crate) enum OpaqueTo {
+    /// These members (ACIs), each on their own.
+    Members(Vec<String>),
+    /// The whole group, by its identifier.
+    Group(Vec<u8>),
+}
+
+/// An ACI as RingRTC names users (its 16 bytes) as our string; none for anything else.
+fn aci_of(user_id: &[u8]) -> Option<String> {
+    presage::libsignal_service::prelude::Uuid::from_slice(user_id)
+        .ok()
+        .map(|u| u.to_string())
 }
 
 #[derive(Clone, Debug)]
@@ -225,6 +259,7 @@ fn run(
                     | CallCommand::SetAudioInput(_)
                     | CallCommand::SetAudioOutput(_)
                     | CallCommand::Peek { .. }
+                    | CallCommand::Opaque { .. }
             )
         {
             match init_engine(&shared, &peeks, &our_aci, &listener, &out_tx, &commands) {
@@ -387,6 +422,23 @@ fn run(
             }
             CallCommand::HttpAnswer { request_id, response } => {
                 engine.call_manager.received_http_response(request_id, response);
+            }
+            CallCommand::Opaque {
+                sender_aci,
+                sender_device_id,
+                age_secs,
+                data,
+            } => {
+                let Ok(sender) = presage::libsignal_service::prelude::Uuid::parse_str(&sender_aci) else {
+                    continue;
+                };
+                engine.call_manager.received_call_message(
+                    sender.as_bytes().to_vec(),
+                    sender_device_id,
+                    our_device_id,
+                    data,
+                    std::time::Duration::from_secs(age_secs),
+                );
             }
             CallCommand::Peek { token, members, reply } => {
                 peeked = peeked.wrapping_add(1);
@@ -647,23 +699,32 @@ impl SignalingSender for Bridge {
 
     fn send_call_message(
         &self,
-        _recipient_id: ringrtc::lite::sfu::UserId,
-        _message: Vec<u8>,
-        _urgency: ringrtc::core::group_call::SignalingMessageUrgency,
+        recipient_id: ringrtc::lite::sfu::UserId,
+        message: Vec<u8>,
+        urgency: ringrtc::core::group_call::SignalingMessageUrgency,
     ) -> ringrtc::common::Result<()> {
-        tracing::warn!("group call messages aren't supported yet");
-        Ok(())
+        let Some(aci) = aci_of(&recipient_id) else {
+            return Err(std::io::Error::other("a call message to someone who isn't an ACI").into());
+        };
+        self.send_opaque(OpaqueTo::Members(vec![aci]), message, urgency)
     }
 
     fn send_call_message_to_group(
         &self,
-        _group_id: ringrtc::core::group_call::GroupId,
-        _message: Vec<u8>,
-        _urgency: ringrtc::core::group_call::SignalingMessageUrgency,
-        _recipients_override: std::collections::HashSet<ringrtc::lite::sfu::UserId>,
+        group_id: ringrtc::core::group_call::GroupId,
+        message: Vec<u8>,
+        urgency: ringrtc::core::group_call::SignalingMessageUrgency,
+        recipients_override: std::collections::HashSet<ringrtc::lite::sfu::UserId>,
     ) -> ringrtc::common::Result<()> {
-        tracing::warn!("group calls aren't supported yet");
-        Ok(())
+        // only some of the group (media keys go to those in the call): each on their own
+        let to = if recipients_override.is_empty() {
+            OpaqueTo::Group(group_id)
+        } else {
+            let mut acis: Vec<String> = recipients_override.iter().filter_map(|u| aci_of(u)).collect();
+            acis.sort();
+            OpaqueTo::Members(acis)
+        };
+        self.send_opaque(to, message, urgency)
     }
 
     fn send_call_message_to_adhoc_group(
@@ -675,6 +736,21 @@ impl SignalingSender for Bridge {
     ) -> ringrtc::common::Result<()> {
         tracing::warn!("call links aren't supported yet");
         Ok(())
+    }
+}
+
+impl Bridge {
+    fn send_opaque(
+        &self,
+        to: OpaqueTo,
+        data: Vec<u8>,
+        urgency: ringrtc::core::group_call::SignalingMessageUrgency,
+    ) -> ringrtc::common::Result<()> {
+        use ringrtc::core::group_call::SignalingMessageUrgency;
+        let urgent = matches!(urgency, SignalingMessageUrgency::HandleImmediately);
+        self.out_tx
+            .send(CallOutput::SendOpaque { to, data, urgent })
+            .map_err(|_| std::io::Error::other("the call router is gone").into())
     }
 }
 
@@ -741,6 +817,22 @@ impl GroupUpdateHandler for Bridge {
                     let _ = reply.send(peek);
                 }
             }
+            ringrtc::native::GroupUpdate::Ring {
+                group_id,
+                ring_id,
+                sender_id,
+                update,
+            } => match aci_of(&sender_id) {
+                Some(sender_aci) => {
+                    let _ = self.out_tx.send(CallOutput::GroupRing {
+                        group_id,
+                        ring_id,
+                        sender_aci,
+                        update,
+                    });
+                }
+                None => tracing::warn!("a group call ring from someone who isn't an ACI was ignored"),
+            },
             _ => tracing::warn!("group calls aren't supported yet"),
         }
         Ok(())
@@ -1026,6 +1118,89 @@ mod tests {
         h.bridge
             .state_changed(ALICE, CallId::new(7), CallState::Concluded, 2_001);
         assert!(!h.bridge.shared.lock().unwrap().holds_a_call());
+    }
+
+    /// A phone starting a call in a group rings us: its ring intention, handed to RingRTC as a
+    /// group-call message, comes back as that group's ring from its sender.
+    #[test]
+    fn a_group_ring_from_a_phone_rings() {
+        use presage::libsignal_service::prelude::ProtobufMessage as _;
+        use ringrtc::core::group_call::{RingId, RingUpdate};
+        use ringrtc::protobuf::signaling::call_message::{ring_intention::Type, RingIntention};
+        let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel();
+        let tx = spawn(1, vec![0; 16], Arc::new(Quiet), out_tx);
+        let ring = ringrtc::protobuf::signaling::CallMessage {
+            ring_intention: Some(RingIntention {
+                group_id: Some(vec![9; 32]),
+                r#type: Some(Type::Ring as i32),
+                ring_id: Some(42),
+            }),
+            ..Default::default()
+        };
+        tx.send(CallCommand::Opaque {
+            sender_aci: BOB.into(),
+            sender_device_id: 1,
+            age_secs: 0,
+            data: ring.encode_to_vec(),
+        })
+        .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            match out_rx.try_recv() {
+                Ok(CallOutput::GroupRing {
+                    group_id,
+                    ring_id,
+                    sender_aci,
+                    update,
+                }) => {
+                    assert_eq!(
+                        (group_id, ring_id, sender_aci.as_str(), update),
+                        (vec![9; 32], RingId::from(42), BOB, RingUpdate::Requested)
+                    );
+                    return;
+                }
+                Ok(_) | Err(_) => {
+                    assert!(std::time::Instant::now() < deadline, "no ring in 5s");
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+            }
+        }
+    }
+
+    /// RingRTC's group-call messages: to one member, to the whole group, or (media keys) only to
+    /// those it names, each on their own; urgent or not as RingRTC says.
+    #[test]
+    fn group_call_messages_go_where_ringrtc_says() {
+        use ringrtc::core::group_call::SignalingMessageUrgency::{Droppable, HandleImmediately};
+        let mut h = harness();
+        let id = |aci: &str| {
+            presage::libsignal_service::prelude::Uuid::parse_str(aci)
+                .unwrap()
+                .as_bytes()
+                .to_vec()
+        };
+        let mut sent = || match h.out_rx.try_recv() {
+            Ok(CallOutput::SendOpaque { to, data, urgent }) => (to, data, urgent),
+            _ => panic!("nothing sent"),
+        };
+        h.bridge.send_call_message(id(BOB), vec![1], HandleImmediately).unwrap();
+        assert_eq!(sent(), (OpaqueTo::Members(vec![BOB.into()]), vec![1], true));
+        h.bridge
+            .send_call_message_to_group(vec![9; 32], vec![2], Droppable, Default::default())
+            .unwrap();
+        assert_eq!(sent(), (OpaqueTo::Group(vec![9; 32]), vec![2], false));
+        let only = std::collections::HashSet::from([id(BOB), id(ALICE)]);
+        h.bridge
+            .send_call_message_to_group(vec![9; 32], vec![3], Droppable, only)
+            .unwrap();
+        assert_eq!(
+            sent(),
+            (OpaqueTo::Members(vec![ALICE.into(), BOB.into()]), vec![3], false)
+        );
+        assert!(
+            h.bridge.send_call_message(vec![1, 2], vec![4], Droppable).is_err(),
+            "not an ACI"
+        );
     }
 
     #[test]
