@@ -25,12 +25,13 @@ Windows in the same folder: Open at login starts that path); the data and the li
   anyway. Its data is in `%LOCALAPPDATA%\Hush`, and its log there in `hush.log` (with `hush.log.1`,
   the one before it): attach both to a bug report. They say what went wrong and when (a panic in
   Hush too), with errors and opaque ids only, never what messages say.
-- **Linux** (x64, glibc 2.39 or later: Ubuntu 24.04, Debian 13, Fedora 40 or newer):
-  `Hush-<version>-linux-x64.tar.gz`. It needs a Vulkan driver and a Secret Service (GNOME Keyring
-  or KWallet) for its key. To install it with its launcher entry:
+- **Linux** (x64 or arm64, glibc 2.39 or later: Ubuntu 24.04, Debian 13, Fedora 40 or newer):
+  `Hush-<version>-linux-x64.tar.gz` or `Hush-<version>-linux-arm64.tar.gz`. It needs a Vulkan
+  driver and a Secret Service (GNOME Keyring or KWallet) for its key. To install it with its
+  launcher entry:
 
   ```sh
-  tar -xzf Hush-*-linux-x64.tar.gz
+  tar -xzf Hush-*-linux-*.tar.gz
   install -Dm755 hush/hush ~/.local/bin/hush
   install -Dm644 hush/dev.pitis.hush.png ~/.local/share/icons/hicolor/512x512/apps/dev.pitis.hush.png
   install -Dm644 hush/dev.pitis.hush.desktop ~/.local/share/applications/dev.pitis.hush.desktop
@@ -77,7 +78,7 @@ Linux (x86-64) needs `protobuf-compiler clang cmake pkg-config libxkbcommon-x11-
 libx11-xcb-dev libfontconfig-dev libfreetype-dev libvulkan-dev libasound2-dev` and a Secret Service
 (GNOME Keyring or KWallet) for the database key; with `libpulse-dev` installed the link fails
 (cubeb then adds its PulseAudio backend, a Rust library with its own copy of `std`). arm64 Linux
-doesn't build yet: the SQLCipher fork's Rust crypto assumes a signed C `char`. Windows (x64) needs
+needs the same. Windows (x64) needs
 `protoc`, Git Bash (RingRTC's build runs its WebRTC download script with bash), `OPENSSL_DIR` set to
 any folder with `lib` and `include` in it (the SQLite build script asks for it although SQLCipher
 doesn't use OpenSSL there), and `RUSTFLAGS=-C target-feature=+crt-static` (RingRTC's prebuilt
@@ -90,4 +91,4 @@ On every system a panic is logged as one scrubbed line (its place and message); 
 `RUST_BACKTRACE=1`.
 
 Releases: `make publish` (macOS, the owner's Mac) builds origin/main's Hush.app and makes the next
-GitHub release with it; the release workflow then adds the Windows and Linux builds.
+GitHub release with it; the release workflow then adds the Windows and Linux (x64, arm64) builds.
