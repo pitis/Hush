@@ -17,7 +17,7 @@ use ringrtc::webrtc::peer_connection_observer::NetworkRoute;
 
 use crate::calls::state::{map_state, ActiveCall};
 use crate::calls::{group, wire};
-use crate::calls::{CallEnd, CallPhase, GroupCall, GroupCallConnection, GroupCallEnd, GroupCallJoin, GroupCallPeek};
+use crate::calls::{CallEnd, CallPhase, GroupCall, GroupCallConnection, GroupCallEnd, GroupCallJoin};
 use crate::events::{CoreEvent, EventListener};
 use crate::projection::ChatEventKind;
 
@@ -75,12 +75,6 @@ pub(crate) enum CallCommand {
         age_secs: u64,
         data: Vec<u8>,
     },
-    /// Who's in a group's call: the group's call token and its members (`group::members`).
-    Peek {
-        token: String,
-        members: Vec<ringrtc::lite::sfu::GroupMember>,
-        reply: PeekReply,
-    },
     /// Join a group's call (`group_id`: the group's identifier), and ring the group if `ring`.
     JoinGroup {
         conversation_id: String,
@@ -110,12 +104,6 @@ pub(crate) enum CallCommand {
     /// The last `CallThread` was dropped: end any call and close the engine.
     Close,
 }
-
-/// Where a peek's answer goes.
-pub(crate) type PeekReply = tokio::sync::oneshot::Sender<Result<GroupCallPeek, String>>;
-
-/// The peeks asked for, by request id, until RingRTC answers.
-type Peeks = Arc<Mutex<std::collections::HashMap<u32, PeekReply>>>;
 
 /// What the call thread asks the core actor to do.
 pub(crate) enum CallOutput {
@@ -305,10 +293,8 @@ fn run(
     rx: std::sync::mpsc::Receiver<CallCommand>,
 ) {
     let shared = Arc::new(Mutex::new(Shared::default()));
-    let peeks = Peeks::default();
     let group = Group::default();
     let mut group_used = false;
-    let mut peeked = 0u32;
     let mut engine: Option<Engine> = None;
     while let Ok(cmd) = rx.recv() {
         if matches!(cmd, CallCommand::Close) {
@@ -323,20 +309,16 @@ fn run(
                     | CallCommand::ListAudioDevices { .. }
                     | CallCommand::SetAudioInput(_)
                     | CallCommand::SetAudioOutput(_)
-                    | CallCommand::Peek { .. }
                     | CallCommand::JoinGroup { .. }
                     | CallCommand::Opaque { .. }
             )
         {
-            match init_engine(&shared, &peeks, &group, &our_aci, &listener, &out_tx, &commands) {
+            match init_engine(&shared, &group, &our_aci, &listener, &out_tx, &commands) {
                 Ok(e) => engine = Some(e),
                 Err(e) => {
                     let message = format!("the call engine couldn't start: {e}");
                     match cmd {
                         CallCommand::Start { peer_aci } => refused(&*listener, &peer_aci, message),
-                        CallCommand::Peek { reply, .. } => {
-                            let _ = reply.send(Err(message));
-                        }
                         CallCommand::JoinGroup { conversation_id, .. } => {
                             listener.on_event(CoreEvent::Error { message });
                             group_failed(&*listener, conversation_id, GroupCallEnd::Failed);
@@ -639,14 +621,6 @@ fn run(
                     std::time::Duration::from_secs(age_secs),
                 );
             }
-            CallCommand::Peek { token, members, reply } => {
-                peeked = peeked.wrapping_add(1);
-                lock(&peeks).insert(peeked, reply);
-                // RingRTC takes the token's bytes as the membership proof
-                engine
-                    .call_manager
-                    .peek_group_call(peeked, group::SFU_URL.to_owned(), token.into_bytes(), members);
-            }
             CallCommand::Close => {} // ends the loop above
         }
     }
@@ -697,7 +671,6 @@ fn run(
 #[allow(clippy::too_many_arguments)]
 fn init_engine(
     shared: &Arc<Mutex<Shared>>,
-    peeks: &Peeks,
     group: &Group,
     our_aci: &[u8],
     listener: &Arc<dyn EventListener>,
@@ -714,7 +687,6 @@ fn init_engine(
     video_track.set_enabled(false);
     let bridge = Bridge {
         shared: shared.clone(),
-        peeks: peeks.clone(),
         group: group.clone(),
         us: our_aci.to_vec(),
         listener: listener.clone(),
@@ -826,7 +798,6 @@ fn list_devices(pcf: &mut PeerConnectionFactory) -> AudioDevices {
 #[derive(Clone)]
 struct Bridge {
     shared: Arc<Mutex<Shared>>,
-    peeks: Peeks,
     group: Group,
     /// Our ACI's bytes: how group calls name us.
     us: Vec<u8>,
@@ -1111,25 +1082,6 @@ impl GroupUpdateHandler for Bridge {
     fn handle_group_update(&self, update: ringrtc::native::GroupUpdate) -> ringrtc::common::Result<()> {
         use ringrtc::native::GroupUpdate;
         match update {
-            ringrtc::native::GroupUpdate::PeekResult {
-                request_id,
-                peek_result,
-            } => {
-                let reply = lock(&self.peeks).remove(&request_id);
-                let peek = match &peek_result {
-                    Ok(info) => Ok(group::peeked(info)),
-                    // no call going in the group (a body says why only for call links)
-                    Err(status) if *status == http::ResponseStatus::GROUP_CALL_NOT_STARTED => {
-                        Ok(GroupCallPeek::default())
-                    }
-                    // RingRTC's own codes (600 and up): no answer came
-                    Err(status) if status.code >= 600 => Err("the call server couldn't be reached".into()),
-                    Err(status) => Err(format!("the call server answered {}", status.code)),
-                };
-                if let Some(reply) = reply {
-                    let _ = reply.send(peek);
-                }
-            }
             GroupUpdate::RequestMembershipProof(client_id) => self.group_needs(client_id, GroupNeed::Proof),
             GroupUpdate::RequestGroupMembers(client_id) => self.group_needs(client_id, GroupNeed::Members),
             GroupUpdate::ConnectionStateChanged(client_id, state) => {
@@ -1310,58 +1262,6 @@ mod tests {
         }
         drop(tx);
         wait_until_ended(&mut out_rx);
-    }
-
-    /// A peek goes to the call server through the core: RingRTC's request, with the group's token
-    /// for authorization, comes out as `Http`, and the server's answer, handed back, comes back as
-    /// who's in the call. Not found is no call.
-    #[test]
-    fn a_peek_asks_the_call_server_through_the_core() {
-        let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel();
-        let tx = spawn(1, vec![0; 16], Arc::new(Quiet), out_tx);
-        let members = group::members(&[7; 32], &[BOB.into()]);
-        let mut peek = |status: u16, body: &str| {
-            let (reply, peeked) = tokio::sync::oneshot::channel();
-            let (token, members) = ("bob:secret".into(), members.clone());
-            tx.send(CallCommand::Peek { token, members, reply }).unwrap();
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-            let (request_id, request) = loop {
-                match out_rx.try_recv() {
-                    Ok(CallOutput::Http { request_id, request }) => break (request_id, request),
-                    Ok(_) | Err(_) => {
-                        assert!(std::time::Instant::now() < deadline, "no request in 5s");
-                        std::thread::sleep(std::time::Duration::from_millis(10));
-                    }
-                }
-            };
-            assert_eq!(request.method, http::Method::Get);
-            assert_eq!(request.url, "https://sfu.voip.signal.org/v2/conference/participants");
-            assert!(request.headers["Authorization"].starts_with("Basic "));
-            let response = http::Response {
-                status: status.into(),
-                body: body.as_bytes().to_vec(),
-            };
-            tx.send(CallCommand::HttpAnswer {
-                request_id,
-                response: Some(response),
-            })
-            .unwrap();
-            peeked.blocking_recv().unwrap()
-        };
-        // the server knows Bob by the hash of his ciphertext under the group's key
-        let opaque = ringrtc::lite::sfu::sha256_as_hexstring(&members[0].member_id);
-        let going = format!(r#"{{"conferenceId":"era","participants":[{{"opaqueUserId":"{opaque}","demuxId":16}}]}}"#);
-        let expected = GroupCallPeek {
-            joined: vec![BOB.into()],
-            devices: 1,
-            creator: None,
-            era_id: Some("era".into()),
-        };
-        assert_eq!(peek(200, &going), Ok(expected));
-        assert_eq!(peek(404, ""), Ok(GroupCallPeek::default()), "no call going");
-        let said = peek(404, r#"{"reason":"none"}"#);
-        assert_eq!(said, Ok(GroupCallPeek::default()), "no call going, with a reason");
-        assert_eq!(peek(500, ""), Err("the call server answered 500".into()));
     }
 
     /// Through the engine, a group call is joined as Signal's apps join one: RingRTC asks for the
@@ -1635,7 +1535,6 @@ mod tests {
         let events = Arc::new(Recorder(Mutex::new(vec![])));
         let bridge = Bridge {
             shared: Arc::new(Mutex::new(Shared::default())),
-            peeks: Peeks::default(),
             group: Group::default(),
             us: vec![0; 16],
             listener: events.clone(),
