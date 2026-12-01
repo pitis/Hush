@@ -3106,7 +3106,6 @@ fn content_kind(body: &presage::libsignal_service::content::ContentBody) -> &'st
 /// key changes, a group's not at all (its cache is keyed by the group alone).
 /// Runs beside the receiving, never holding it up.
 async fn fetch_avatars(m: &Manager<SqliteStore, Registered>, db: &ProjectionDb, me: &str, l: &dyn EventListener) {
-    use presage::libsignal_service::prelude::ProfileKey;
     let now = chrono::Utc::now().timestamp_millis();
     let ids = match db.avatars_to_fetch(now, 20).await {
         Ok(ids) => ids,
@@ -3114,34 +3113,26 @@ async fn fetch_avatars(m: &Manager<SqliteStore, Registered>, db: &ProjectionDb, 
     };
     let mut m = m.clone();
     let mut changed = false;
-    for id in ids {
+    for (id, first_look) in ids {
         let fetched: Result<Option<Vec<u8>>, String> = if let Some(aci) = id.strip_prefix("c:") {
             let key = match presage::libsignal_service::prelude::Uuid::parse_str(aci) {
-                Ok(uuid) if aci == me => Some((uuid, m.registration_data().profile_key())),
-                Ok(uuid) => match m.store().contact_by_id(&Aci::from(uuid).into()).await {
-                    Ok(Some(c)) => <[u8; 32]>::try_from(c.profile_key.as_slice())
-                        .ok()
-                        .map(|k| (uuid, ProfileKey::create(k))),
-                    _ => None,
-                },
+                Ok(uuid) if aci == me => Ok(Some((uuid, m.registration_data().profile_key()))),
+                Ok(uuid) => profile_key_of(m.store(), uuid).await.map(|k| k.map(|k| (uuid, k))),
                 // a phone-number-only chat: no profile to ask
-                Err(_) => None,
+                Err(_) => Ok(None),
             };
             match key {
-                Some((uuid, key)) => timed_avatar(Box::pin(m.retrieve_profile_avatar_by_uuid(uuid, key))).await,
-                None => Ok(None),
+                Ok(Some((uuid, key))) => timed_avatar(Box::pin(m.retrieve_profile_avatar_by_uuid(uuid, key))).await,
+                Ok(None) => {
+                    tracing::info!(chat = %db.opaque_id(&id), "no profile key to fetch a chat's picture with");
+                    Ok(None)
+                }
+                Err(e) => Err(e),
             }
         } else if let Some(hex_key) = id.strip_prefix("g:") {
-            match hex::decode(hex_key) {
-                Ok(master_key) => {
-                    let context = presage::proto::GroupContextV2 {
-                        master_key: Some(master_key),
-                        revision: Some(0),
-                        ..Default::default()
-                    };
-                    timed_avatar(Box::pin(m.retrieve_group_avatar(context))).await
-                }
-                Err(e) => Err(e.to_string()),
+            match <[u8; 32]>::try_from(hex::decode(hex_key).unwrap_or_default()) {
+                Ok(key) => group_avatar(&mut m, db, &id, key, first_look).await,
+                Err(_) => Err("not a group key".into()),
             }
         } else {
             Ok(None)
@@ -3162,6 +3153,56 @@ async fn fetch_avatars(m: &Manager<SqliteStore, Registered>, db: &ProjectionDb, 
     if changed {
         l.on_event(CoreEvent::ConversationsChanged);
     }
+}
+
+/// A contact's profile key: the one presage keeps for them (from their messages and storage
+/// record), else the one on their contact, which a contact sync from the phone rewrites without it.
+async fn profile_key_of(
+    store: &SqliteStore,
+    aci: presage::libsignal_service::prelude::Uuid,
+) -> Result<Option<presage::libsignal_service::prelude::ProfileKey>, String> {
+    use presage::libsignal_service::prelude::ProfileKey;
+    let id = Aci::from(aci).into();
+    if let Some(key) = store.profile_key(&id).await.map_err(|e| e.to_string())? {
+        return Ok(Some(key));
+    }
+    let contact = store.contact_by_id(&id).await.map_err(|e| e.to_string())?;
+    Ok(contact.and_then(|c| {
+        <[u8; 32]>::try_from(c.profile_key.as_slice())
+            .ok()
+            .map(ProfileKey::create)
+    }))
+}
+
+/// A group's picture, by the path presage holds for it. At its first look (`first_look`: a new
+/// chat, or one asked about again) a group held without a path is fetched afresh, which keeps
+/// its picture if it has one: a history import before paths were carried seeded groups without.
+async fn group_avatar(
+    m: &mut Manager<SqliteStore, Registered>,
+    db: &ProjectionDb,
+    id: &str,
+    key: [u8; 32],
+    first_look: bool,
+) -> Result<Option<Vec<u8>>, String> {
+    let held = m.store().group(key).await.map_err(|e| e.to_string())?;
+    let mut path_known = held.is_some_and(|g| !g.avatar.is_empty());
+    if !path_known && first_look {
+        let fetched = tokio::time::timeout(Duration::from_secs(10), m.fetch_group(&key))
+            .await
+            .map_err(|_| "fetching the group timed out".to_string())?
+            .map_err(|e| e.to_string())?;
+        path_known = !fetched.avatar.is_empty();
+    }
+    if !path_known {
+        tracing::info!(chat = %db.opaque_id(id), "no picture path for a group");
+        return Ok(None);
+    }
+    let context = presage::proto::GroupContextV2 {
+        master_key: Some(key.to_vec()),
+        revision: Some(0),
+        ..Default::default()
+    };
+    timed_avatar(Box::pin(m.retrieve_group_avatar(context))).await
 }
 
 /// A picture fetch, given 10 s.
@@ -5069,6 +5110,91 @@ mod tests {
             invite_link_password: vec![],
             description: None,
         }
+    }
+
+    /// A contact's profile key from their storage record outlives a contact sync from the phone
+    /// (which rewrites the contact without it): the picture fetch still finds it, and looks again
+    /// for a picture already looked for without it.
+    #[tokio::test]
+    async fn a_profile_key_from_storage_survives_a_contact_sync() {
+        use presage::libsignal_service::prelude::Uuid;
+        use presage::model::contacts::Contact;
+        use presage::model::identity::OnNewIdentity;
+        use presage::store::ContentsStore;
+        use presage_store_sqlite::SqliteStore;
+        let dir = std::env::temp_dir().join(format!("sig-core-profile-keys-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut store = SqliteStore::open_with_options(
+            super::sqlite_options(&dir.join("presage.db"), &"00".repeat(32)).unwrap(),
+            OnNewIdentity::Trust,
+        )
+        .await
+        .unwrap();
+        let db = crate::projection::ProjectionDb::open("sqlite::memory:", None)
+            .await
+            .unwrap();
+        let alice = Uuid::parse_str(ALICE).unwrap();
+        let chat = format!("c:{ALICE}");
+        let contact = |profile_key: Vec<u8>| Contact {
+            uuid: alice,
+            phone_number: None,
+            name: "Alice".into(),
+            verified: Default::default(),
+            profile_key,
+            expire_timer: 0,
+            expire_timer_version: 1,
+            inbox_position: 0,
+            avatar: None,
+        };
+        // listed, and looked at for a picture just now (without a key: none)
+        db.insert_message(&crate::projection::Message {
+            conversation_id: chat.clone(),
+            author: ALICE.into(),
+            sent_at: 1,
+            received_at: 1,
+            ranges: vec![],
+            body: Some("hi".into()),
+            is_outgoing: false,
+            status: crate::projection::MessageStatus::Read,
+            edited: false,
+            deleted: false,
+            quote: None,
+            kind: crate::projection::MessageKind::Normal,
+            expires_in: 0,
+            expires_at: None,
+            story: None,
+        })
+        .await
+        .unwrap();
+        let day = 24 * 3600 * 1000;
+        db.set_avatar_checked(&chat, 10 * day).await.unwrap();
+        store.save_contact(&contact(vec![])).await.unwrap();
+
+        crate::storage::keep_profile_keys(&store, &db, vec![(chat.clone(), [9; 32])]).await;
+        store.save_contact(&contact(vec![])).await.unwrap(); // the phone's contact sync
+        let key = super::profile_key_of(&store, alice).await.unwrap();
+        assert_eq!(key.map(|k| k.get_bytes()), Some([9; 32]));
+        assert_eq!(
+            db.avatars_to_fetch(10 * day + 1, 10).await.unwrap(),
+            vec![(chat.clone(), true)],
+            "a new key: looked at again at once"
+        );
+
+        // the same key again changes nothing; a key on the contact still counts without one kept
+        db.set_avatar_checked(&chat, 10 * day).await.unwrap();
+        crate::storage::keep_profile_keys(&store, &db, vec![(chat.clone(), [9; 32])]).await;
+        assert!(db.avatars_to_fetch(10 * day + 1, 10).await.unwrap().is_empty());
+        let bob = Uuid::from_u128(0xb0b);
+        store
+            .save_contact(&Contact {
+                uuid: bob,
+                ..contact(vec![4; 32])
+            })
+            .await
+            .unwrap();
+        let key = super::profile_key_of(&store, bob).await.unwrap();
+        assert_eq!(key.map(|k| k.get_bytes()), Some([4; 32]));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A group we're in whose chat isn't listed here (no messages since linking) is listed when

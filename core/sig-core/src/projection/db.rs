@@ -804,12 +804,13 @@ impl ProjectionDb {
     }
 
     /// Listed, accepted chats whose picture wasn't looked for in the last day, at most
-    /// `limit`, the most recent first.
-    pub async fn avatars_to_fetch(&self, now_ms: i64, limit: u32) -> Result<Vec<String>, sqlx::Error> {
+    /// `limit`, the most recent first; each with whether it was never looked for (a new chat, or
+    /// one asked about again).
+    pub async fn avatars_to_fetch(&self, now_ms: i64, limit: u32) -> Result<Vec<(String, bool)>, sqlx::Error> {
         // not a blocked chat's or a message request's: a stranger chooses that picture (as
         // Signal, which hides it until accepted)
-        sqlx::query_scalar(concat!(
-            "SELECT c.id FROM conversations c WHERE c.last_message_at > 0 AND c.avatar_checked_at <= ?1
+        sqlx::query_as(concat!(
+            "SELECT c.id, c.avatar_checked_at = 0 FROM conversations c WHERE c.last_message_at > 0 AND c.avatar_checked_at <= ?1
                AND NOT c.blocked AND NOT ",
             is_request!(),
             " ORDER BY c.last_message_at DESC, c.id LIMIT ?2"
@@ -6255,8 +6256,8 @@ mod tests {
         db.block("c:mallory").await.unwrap();
         assert_eq!(
             db.avatars_to_fetch(day, 10).await.unwrap(),
-            vec!["g:00", "c:alice"],
-            "newest first"
+            vec![("g:00".into(), true), ("c:alice".into(), true)],
+            "newest first, never looked for"
         );
         assert!(db
             .set_avatar("c:alice", Some(("/data/avatars/a", &[1; 32])), day)
@@ -6270,9 +6271,9 @@ mod tests {
             "checked today"
         );
         assert_eq!(
-            db.avatars_to_fetch(2 * day + 1, 1).await.unwrap().len(),
-            1,
-            "a day later, as many as asked"
+            db.avatars_to_fetch(2 * day + 1, 1).await.unwrap(),
+            vec![("g:00".into(), false)],
+            "a day later, as many as asked, looked for before"
         );
         // unchanged: no announcement needed
         assert!(!db
@@ -8693,6 +8694,45 @@ mod tests {
             db.is_unaccepted("c:bob").await.unwrap(),
             "only received: still a request"
         );
+    }
+
+    /// Chats looked at without a picture before contacts' profile keys were kept and imported
+    /// groups' picture paths carried are looked at again at once, and every storage record is
+    /// read once more for the profile key it carries (migration 0032).
+    #[tokio::test]
+    async fn chats_checked_without_a_picture_are_looked_at_again() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .idle_timeout(None)
+            .max_lifetime(None)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let migrator = sqlx::migrate!("./migrations");
+        migrator.run_to(31, &pool).await.unwrap();
+        let day = 24 * 3600 * 1000;
+        sqlx::query(
+            "INSERT INTO conversations(id, kind, last_message_at, whitelisted, avatar, avatar_checked_at)
+               VALUES ('c:alice', 0, 1, 1, NULL, ?1), ('g:00', 1, 2, 1, NULL, ?1), ('c:bob', 0, 3, 1, '/a', ?1);
+             INSERT INTO storage_sync(id, version, details_read) VALUES (1, 3, 1)",
+        )
+        .bind(10 * day)
+        .execute(&pool)
+        .await
+        .unwrap();
+        migrator.run(&pool).await.unwrap();
+        let db = ProjectionDb {
+            pool,
+            files: None,
+            account_changes: Default::default(),
+            id_key: [0; 32],
+        };
+        assert_eq!(
+            db.avatars_to_fetch(10 * day + 1, 10).await.unwrap(),
+            vec![("g:00".into(), true), ("c:alice".into(), true)],
+            "Bob's picture is there: his day stands"
+        );
+        assert!(!db.storage_details_read().await.unwrap());
     }
 
     #[tokio::test]

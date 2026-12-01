@@ -16,11 +16,20 @@ their profile key (`retrieve_profile_avatar_by_uuid`) and a group's avatar with 
   holding up messages, sending or `Ready`) takes up to 20 listed, accepted chats (not blocked,
   not message requests: a stranger chooses that picture) not looked at in the last day (`avatars_to_fetch`, newest first) and fetches each (10 s each): a
   contact's with the profile key presage holds for them (ours for Note to Self; none known: no
-  picture), a group's with its master key. `store_avatar` writes a new picture to a new file
+  picture, logged), a group's with its master key, by the picture path presage holds for it
+  (none: no picture, logged). The key is presage's `profile_keys` entry, else the contact's own:
+  a contact sync from the phone rewrites contacts without their keys, so the Storage Service
+  sync keeps each `ContactRecord`'s key in `profile_keys` (`storage::keep_profile_keys`), and a
+  contact whose key is new there is looked at again at once. The history import seeds groups with
+  their snapshot's picture path; a group held without one is fetched afresh at its first look
+  (a new chat, or one asked about again), as groups seeded before paths were carried are.
+  `store_avatar` writes a new picture to a new file
   beside the attachments (`avatar-<opaque id>-<time>`: a group's chat id is its key, so files are
   named by the chat's keyed hash; the app caches pictures by path), removes
   the old one, and reports a change; a failed fetch only marks
   the chat looked at, and is tried again in a day. A change announces `ConversationsChanged`.
+- Migration 0032: chats looked at without a picture before keys and paths were kept are looked
+  at again, and every storage record is read once more for its profile key.
 - App: `AvatarPictures.shared` (paths by chat id, filled with the chat list, none for blocked
   chats and requests); `Avatar` draws the picture (downsampled, a circle) when there is one.
 
