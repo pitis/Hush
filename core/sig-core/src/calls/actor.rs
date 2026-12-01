@@ -61,6 +61,8 @@ pub(crate) enum CallCommand {
     /// Select a device by its unique id.
     SetAudioInput(String),
     SetAudioOutput(String),
+    /// The last `CallThread` was dropped: hang up and close the engine.
+    Close,
 }
 
 /// What the call thread asks the core actor to do.
@@ -119,19 +121,38 @@ fn lock(shared: &Mutex<Shared>) -> std::sync::MutexGuard<'_, Shared> {
     shared.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Spawns the call thread. Dropping the returned sender ends it (and closes the engine).
+/// The core's handle on the call thread. Dropping the last clone ends the thread (any call up
+/// hangs up, the engine closes): the channel alone can't, the engine's callbacks hold a sender.
+#[derive(Clone)]
+pub(crate) struct CallThread(Arc<Closer>);
+
+struct Closer(std::sync::mpsc::Sender<CallCommand>);
+
+impl Drop for Closer {
+    fn drop(&mut self) {
+        let _ = self.0.send(CallCommand::Close);
+    }
+}
+
+impl CallThread {
+    pub(crate) fn send(&self, cmd: CallCommand) -> Result<(), std::sync::mpsc::SendError<CallCommand>> {
+        self.0 .0.send(cmd)
+    }
+}
+
+/// Spawns the call thread; it runs until the last `CallThread` is dropped.
 pub(crate) fn spawn(
     our_device_id: u32,
     listener: Arc<dyn EventListener>,
     out_tx: tokio::sync::mpsc::UnboundedSender<CallOutput>,
-) -> std::sync::mpsc::Sender<CallCommand> {
+) -> CallThread {
     let (tx, rx) = std::sync::mpsc::channel::<CallCommand>();
     let commands = tx.clone();
     std::thread::Builder::new()
         .name("sig-calls".into())
         .spawn(move || run(our_device_id, listener, out_tx, commands, rx))
         .expect("spawn the call thread");
-    tx
+    CallThread(Arc::new(Closer(tx)))
 }
 
 /// The engine, created on first use (it opens the audio stack).
@@ -152,6 +173,9 @@ fn run(
     let shared = Arc::new(Mutex::new(Shared::default()));
     let mut engine: Option<Engine> = None;
     while let Ok(cmd) = rx.recv() {
+        if matches!(cmd, CallCommand::Close) {
+            break;
+        }
         // Lazy init: the audio stack opens on first use, not at app start.
         if engine.is_none()
             && matches!(
@@ -318,6 +342,7 @@ fn run(
                     });
                 }
             }
+            CallCommand::Close => {} // ends the loop above
         }
     }
     // the core is going away (unlink, relink): end whatever call is up with it
@@ -665,6 +690,30 @@ mod tests {
             }
             assert!(std::time::Instant::now() < deadline, "no audio devices in 5s");
             std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+
+    /// The core closing (unlink, relink) drops its handle: the thread ends and closes the engine,
+    /// though the engine's callbacks keep a sender of their own.
+    #[test]
+    fn dropping_the_handle_ends_the_call_thread() {
+        let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel();
+        let tx = spawn(1, Arc::new(Quiet), out_tx);
+        let (reply, rx) = tokio::sync::oneshot::channel();
+        tx.send(CallCommand::ListAudioDevices { reply }).unwrap();
+        rx.blocking_recv().unwrap(); // the engine is open
+        drop(tx);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        // the thread and the engine hold the only other senders: all gone once it ended
+        while !matches!(
+            out_rx.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Disconnected)
+        ) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the call thread still runs 5s after its handle was dropped"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
         }
     }
 

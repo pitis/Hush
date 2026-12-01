@@ -1676,14 +1676,14 @@ fn spawn_call_router(
     call_out_tx: mpsc::UnboundedSender<crate::calls::actor::CallOutput>,
     mut call_out_rx: mpsc::UnboundedReceiver<crate::calls::actor::CallOutput>,
     mut incoming_rx: mpsc::UnboundedReceiver<crate::calls::IncomingEnvelope>,
-) -> Rc<dyn Fn() -> Option<std::sync::mpsc::Sender<crate::calls::actor::CallCommand>>> {
-    use crate::calls::actor::{CallCommand, CallOutput};
-    let engine: Rc<RefCell<Option<std::sync::mpsc::Sender<CallCommand>>>> = Rc::new(RefCell::new(None));
+) -> Rc<dyn Fn() -> Option<crate::calls::actor::CallThread>> {
+    use crate::calls::actor::{CallCommand, CallOutput, CallThread};
+    let engine: Rc<RefCell<Option<CallThread>>> = Rc::new(RefCell::new(None));
     let ensure_engine = {
         let engine = engine.clone();
         let registration = registration.clone();
         let listener = listener.clone();
-        move || -> Option<std::sync::mpsc::Sender<CallCommand>> {
+        move || -> Option<CallThread> {
             if let Some(tx) = engine.borrow().clone() {
                 return Some(tx);
             }
