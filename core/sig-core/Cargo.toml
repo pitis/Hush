@@ -16,8 +16,8 @@ license = "AGPL-3.0-only"
 # upstream's #501 (attachment uploads send their length), with two group fixes: groups go through
 # /v2/groups, and invite-link joins leave joinFromInviteLink unset.
 # Back to whisperfish/presage once #448, #461 and our two decryption error fixes land there.
-presage = { git = "https://github.com/pitis/presage", rev = "1b6cd255f96a00c9d8bcc35b27a478f1c32a3b0e" }
-presage-store-sqlite = { git = "https://github.com/pitis/presage", rev = "1b6cd255f96a00c9d8bcc35b27a478f1c32a3b0e" }
+presage = { git = "https://github.com/pitis/presage", rev = "35c11ed23467445bfc5ebc1e9e1fae4cad38a2de" }
+presage-store-sqlite = { git = "https://github.com/pitis/presage", rev = "35c11ed23467445bfc5ebc1e9e1fae4cad38a2de" }
 # Reads the link-and-sync history archive. Same libsignal tag as libsignal-service's pins, so
 # the checkouts unify. `test-util` makes its `proto` (backup.proto types) and `export` (archive
 # writing, for tests) modules public.
