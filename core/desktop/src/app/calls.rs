@@ -1140,6 +1140,11 @@ mod window_tests {
         assert_eq!(said(&cx).as_deref(), Some("Incoming group call"));
         click("group-ring-decline", &mut cx);
         assert!(!drawn("group-ring", &mut cx) && !ringing(&cx), "declined");
+        // RingRTC times out every ring a minute on, declined or not: that's no missed call
+        let shown = |cx: &VisualTestContext| cx.shown_system_notifications().len();
+        let before = shown(&cx);
+        ring(1, GroupRingState::Missed, &mut cx);
+        assert_eq!(shown(&cx), before, "nothing said of a ring declined");
 
         ring(2, GroupRingState::Ringing, &mut cx);
         ring(3, GroupRingState::Stopped, &mut cx);
@@ -1149,10 +1154,26 @@ mod window_tests {
         assert_eq!(said(&cx).as_deref(), Some("Missed group call"));
 
         ring(4, GroupRingState::Ringing, &mut cx);
+        // another group's ring meanwhile: this one rings on
+        let other = CoreEvent::GroupRing {
+            conversation_id: format!("g:{}", "09".repeat(32)),
+            ring_id: 5,
+            sender_aci: ANA.into(),
+            state: GroupRingState::Ringing,
+        };
+        hush.update(&mut cx, |app, cx| app.handle(other, cx));
+        cx.run_until_parked();
+        let ringing_chat = hush.read_with(&cx, |app, _| {
+            app.calls.group_ring.as_ref().map(|r| r.conversation_id.clone())
+        });
+        assert_eq!(ringing_chat.as_deref(), Some("g:01"));
         click("group-ring-accept", &mut cx);
         // this core isn't linked: joining says so
         assert!(error(&hush, &mut cx).is_some_and(|e| e.starts_with("Couldn't join the call")));
         assert!(!drawn("group-ring", &mut cx) && !ringing(&cx), "answered");
+        let before = shown(&cx);
+        ring(4, GroupRingState::Missed, &mut cx);
+        assert_eq!(shown(&cx), before, "nothing said of a ring answered");
         std::fs::remove_dir_all(&data).unwrap();
     }
 

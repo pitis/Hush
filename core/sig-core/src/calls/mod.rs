@@ -98,7 +98,8 @@ pub enum GroupRingState {
     Ringing,
     /// Answered or declined on another of our devices, or we were busy: it stops.
     Stopped,
-    /// The caller gave up, or it came too late: missed.
+    /// The caller gave up, or it timed out: missed if it was still ringing here (RingRTC also
+    /// times out a ring already answered or declined).
     Missed,
 }
 

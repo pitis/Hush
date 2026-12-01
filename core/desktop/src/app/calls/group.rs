@@ -90,6 +90,16 @@ impl Hush {
         let Some(client) = self.client.clone() else {
             return self.call_failed("Hush isn't running.".into(), cx);
         };
+        // joining a call that rings us answers it, however it's joined (RingRTC says so)
+        if self
+            .calls
+            .group_ring
+            .as_ref()
+            .is_some_and(|r| r.conversation_id == chat)
+        {
+            self.calls.group_ring = None;
+            self.unring(&chat, cx);
+        }
         // the open group's members but us, and us; none loaded yet rings no one
         let members = self.compose.members.len();
         let ring = ring && members > 0 && members + 1 < RING_UNDER;
@@ -229,8 +239,11 @@ impl Hush {
     ) {
         let title = self.call_title(&chat);
         match state {
-            // in a call, RingRTC says we're busy instead
-            GroupRingState::Ringing if !self.any_call_up() => {
+            // in a call RingRTC says we're busy instead; another group's ringing already: that one
+            // rings on
+            GroupRingState::Ringing
+                if !self.any_call_up() && self.calls.group_ring.as_ref().is_none_or(|r| r.conversation_id == chat) =>
+            {
                 self.calls.group_ring = Some(GroupRingView {
                     conversation_id: chat.clone(),
                     title: title.clone(),
@@ -243,25 +256,27 @@ impl Hush {
             GroupRingState::Ringing => {}
             GroupRingState::Stopped | GroupRingState::Missed => {
                 let this_ring = |r: &GroupRingView| r.conversation_id == chat && r.ring_id == ring_id;
+                // missed only if it was still ringing here: RingRTC times out a ring answered,
+                // declined or taken on the phone too
                 if self.calls.group_ring.as_ref().is_some_and(this_ring) {
                     self.calls.group_ring = None;
                     self.unring(&chat, cx);
-                }
-                if state == GroupRingState::Missed {
-                    self.missed_call(&chat, &title, cx);
+                    if state == GroupRingState::Missed {
+                        self.missed_call(&chat, &title, cx);
+                    }
                 }
             }
         }
         cx.notify();
     }
 
-    /// Accept on a group call's ring: its call joined (ringing no one: it's going).
+    /// Accept on a group call's ring: its call joined (ringing no one: it's going), which takes
+    /// the ring.
     pub(super) fn accept_group_ring(&mut self, cx: &mut Context<Self>) {
-        let Some(ring) = self.calls.group_ring.take() else {
+        let Some(chat) = self.calls.group_ring.as_ref().map(|r| r.conversation_id.clone()) else {
             return self.call_failed("That call is over.".into(), cx);
         };
-        self.unring(&ring.conversation_id, cx);
-        self.start_group_call(ring.conversation_id, false, cx);
+        self.start_group_call(chat, false, cx);
         cx.notify();
     }
 
