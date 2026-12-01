@@ -3,6 +3,7 @@
 //! what a peek says.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use presage::libsignal_service::configuration::Endpoint;
@@ -57,6 +58,75 @@ pub(crate) fn members(master_key: &[u8; 32], acis: &[String]) -> Vec<sfu::GroupM
             member_id: zkgroup::serialize(&params.encrypt_service_id(ServiceId::from(Aci::from(uuid)))),
         })
         .collect()
+}
+
+/// Where a look's answer goes.
+pub(crate) type PeekReply = tokio::sync::oneshot::Sender<Result<GroupCallPeek, String>>;
+
+/// Who's in the group's call, asked of the call server over the core's connection: RingRTC's own
+/// look (`sfu::peek`), without its call engine, so a look opens no audio stack.
+pub(crate) async fn peek(
+    push: PushService,
+    token: &str,
+    members: &[sfu::GroupMember],
+) -> Result<GroupCallPeek, String> {
+    let (reply, answer) = tokio::sync::oneshot::channel();
+    let http = CoreHttp {
+        push,
+        runtime: tokio::runtime::Handle::current(),
+    };
+    peek_with(&http, token, members, move |peek| {
+        let _ = reply.send(peek);
+    });
+    answer
+        .await
+        .map_err(|_| "the call server's answer was lost".to_owned())?
+}
+
+/// The look, over `http`; `done` has the answer.
+fn peek_with(
+    http: &dyn http::Client,
+    token: &str,
+    members: &[sfu::GroupMember],
+    done: impl FnOnce(Result<GroupCallPeek, String>) + Send + 'static,
+) {
+    // RingRTC takes the token's bytes as the membership proof
+    let Some(auth_header) = sfu::auth_header_from_membership_proof(token.as_bytes()) else {
+        return done(Err("the group's call token isn't one".into()));
+    };
+    let args = sfu::PeekArgs {
+        room_id_header: None,
+        auth_header,
+        member_resolver: Arc::new(sfu::MemberMap::new(members)),
+        call_link_root_key: None,
+    };
+    sfu::peek(http, SFU_URL, args, Box::new(move |result| done(peek_result(&result))));
+}
+
+/// What a look's answer says: who's in the call; not found is no call.
+fn peek_result(result: &sfu::PeekResult) -> Result<GroupCallPeek, String> {
+    match result {
+        Ok(info) => Ok(peeked(info)),
+        // no call going in the group (a body says why only for call links)
+        Err(status) if *status == http::ResponseStatus::GROUP_CALL_NOT_STARTED => Ok(GroupCallPeek::default()),
+        // RingRTC's own codes (600 and up): no answer came
+        Err(status) if status.code >= 600 => Err("the call server couldn't be reached".into()),
+        Err(status) => Err(format!("the call server answered {}", status.code)),
+    }
+}
+
+/// RingRTC's HTTP client for a look: each request over the core's connection (`send`), on the
+/// core's runtime.
+struct CoreHttp {
+    push: PushService,
+    runtime: tokio::runtime::Handle,
+}
+
+impl http::Client for CoreHttp {
+    fn send_request(&self, request: http::Request, callback: http::ResponseCallback) {
+        let push = self.push.clone();
+        self.runtime.spawn(async move { callback(send(&push, request).await) });
+    }
 }
 
 /// Who's in the call, from a peek: each member once, however many devices they joined with.
@@ -197,6 +267,62 @@ mod tests {
         ];
         let member = |aci: &str, muted| GroupCallMember { aci: aci.into(), muted };
         assert_eq!(others(devices, &me), [member(ANA, true), member(BO, false)]);
+    }
+
+    /// How the fake call server answers a request.
+    type Answer = Box<dyn Fn(&http::Request) -> Option<http::Response> + Send + Sync>;
+
+    /// A fake call server: answers each request on the spot.
+    struct Server(Answer);
+
+    impl http::Client for Server {
+        fn send_request(&self, request: http::Request, callback: http::ResponseCallback) {
+            callback((self.0)(&request))
+        }
+    }
+
+    /// A look asks the call server (no call engine): a GET to its participants, authorized with
+    /// the group's token. The answer naming Bo by the hash of his ciphertext is Bo in the call;
+    /// not found is no call; an error or no answer is said.
+    #[test]
+    fn a_look_at_a_call_asks_the_call_server() {
+        let members = members(&[7; 32], &[BO.into()]);
+        let look = |answer: Option<(u16, String)>| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let server = Server(Box::new(move |request| {
+                assert_eq!(request.method, http::Method::Get);
+                assert_eq!(request.url, "https://sfu.voip.signal.org/v2/conference/participants");
+                // RingRTC's form: the token's first part, then the whole token
+                assert_eq!(request.headers["Authorization"], "Basic Ym86Ym86dG9rZW4=");
+                answer.clone().map(|(status, body)| http::Response {
+                    status: status.into(),
+                    body: body.into_bytes(),
+                })
+            }));
+            peek_with(&server, "bo:token", &members, move |peek| tx.send(peek).unwrap());
+            rx.recv().unwrap()
+        };
+        let opaque = sfu::sha256_as_hexstring(&members[0].member_id);
+        let going = format!(r#"{{"conferenceId":"era","participants":[{{"opaqueUserId":"{opaque}","demuxId":16}}]}}"#);
+        let expected = GroupCallPeek {
+            joined: vec![BO.into()],
+            devices: 1,
+            creator: None,
+            era_id: Some("era".into()),
+        };
+        assert_eq!(look(Some((200, going))), Ok(expected));
+        assert_eq!(
+            look(Some((404, String::new()))),
+            Ok(GroupCallPeek::default()),
+            "no call going"
+        );
+        let said = look(Some((404, r#"{"reason":"none"}"#.into())));
+        assert_eq!(said, Ok(GroupCallPeek::default()), "no call going, with a reason");
+        assert_eq!(
+            look(Some((500, String::new()))),
+            Err("the call server answered 500".into())
+        );
+        assert_eq!(look(None), Err("the call server couldn't be reached".into()));
     }
 
     #[test]

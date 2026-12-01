@@ -93,7 +93,7 @@ pub enum Command {
     /// Who's in a group chat's call (`Client::peek_group_call`).
     PeekGroupCall {
         conversation_id: String,
-        done: crate::calls::actor::PeekReply,
+        done: crate::calls::group::PeekReply,
     },
     /// Stops the history import (or clears a failed one) and continues without it; receiving
     /// starts.
@@ -785,18 +785,18 @@ async fn run(
             }
             Command::PeekGroupCall { conversation_id, done } => {
                 let key = crate::projection::ids::group_key(&conversation_id);
-                match (&manager, call_commands(), key) {
-                    (Some(m), Some(engine), Some(key)) => {
+                match (&manager, key) {
+                    (Some(m), Some(key)) => {
                         let (mut m, db, tokens) = (m.clone(), projection.clone(), call_tokens.clone());
                         tokio::task::spawn_local(async move {
-                            let peek = peek_group_call(&mut m, &db, &tokens, &engine, &conversation_id, key);
+                            let peek = peek_group_call(&mut m, &db, &tokens, &conversation_id, key);
                             let _ = done.send(peek.await);
                         });
                     }
-                    (None, _, _) | (_, None, _) => {
+                    (None, _) => {
                         let _ = done.send(Err("calls need a linked phone".into()));
                     }
-                    (_, _, None) => {
+                    (_, None) => {
                         let _ = done.send(Err("only a group's call can be looked into".into()));
                     }
                 }
@@ -2108,7 +2108,6 @@ async fn peek_group_call(
     m: &mut Manager<SqliteStore, Registered>,
     db: &ProjectionDb,
     tokens: &RefCell<crate::calls::group::Tokens>,
-    engine: &crate::calls::actor::CallThread,
     conversation_id: &str,
     key: [u8; 32],
 ) -> Result<crate::calls::GroupCallPeek, String> {
@@ -2117,12 +2116,10 @@ async fn peek_group_call(
         .group_members(conversation_id)
         .await
         .map_err(|e| format!("the group's members didn't read: {e}"))?;
-    let (reply, answer) = oneshot::channel();
+    let push = crate::net::push_service(m.registration_data())
+        .map_err(|e| format!("no connection for the call server: {e}"))?;
     let members = crate::calls::group::members(&key, &acis);
-    engine
-        .send(crate::calls::actor::CallCommand::Peek { token, members, reply })
-        .map_err(|_| "the call engine stopped; restart Hush to call".to_owned())?;
-    let peek = answer.await.map_err(|_| "the call engine stopped".to_owned())?;
+    let peek = crate::calls::group::peek(push, &token, &members).await;
     if peek.is_err() {
         // refused (a token the server no longer takes), or the server unreachable: fetched anew
         tokens.borrow_mut().forget(&key);
