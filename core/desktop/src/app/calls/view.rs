@@ -53,7 +53,7 @@ impl Hush {
                 if this.any_call_up() {
                     this.show_call(true, cx);
                 } else if group {
-                    this.start_group_call(id.clone(), cx);
+                    this.start_group_call(id.clone(), true, cx);
                 } else {
                     this.start_call(id.clone(), cx);
                 }
@@ -63,7 +63,8 @@ impl Hush {
 
     /// The call's panel, unless hidden (`CallView`): the group call's, if that's the one.
     pub(in crate::app) fn render_call(&self, p: Palette, cx: &mut Context<Self>) -> Option<Div> {
-        if self.calls.group.is_some() {
+        // a group call over, still on show, gives way to a 1:1 call come meanwhile
+        if self.calls.group.is_some() && (self.group_call_up() || !self.calls.up()) {
             return self.render_group_call(p, cx);
         }
         let call = self
@@ -255,6 +256,8 @@ impl Hush {
         let others = g.call.others.iter().take(LISTED).enumerate().map(|(i, m)| {
             h_flex()
                 .id(("group-call-member", i))
+                .debug_selector(move || format!("group-call-member-{i}"))
+                .role(Role::ListItem)
                 .gap(px(6.))
                 .max_w_full()
                 .child(
@@ -263,7 +266,8 @@ impl Hush {
                         .text_size(px(13.)),
                 )
                 .when(m.muted, |row| {
-                    row.child(icon("mic-off", 12., p.secondary))
+                    let muted = div().debug_selector(move || format!("group-call-muted-{i}"));
+                    row.child(muted.child(icon("mic-off", 12., p.secondary)))
                         .aria_label(format!("{}, muted", self.name(&m.aci)))
                 })
         });
@@ -338,46 +342,52 @@ impl Hush {
             .accessibility_label("Hide the Call")
             .tooltip("Hide the call")
             .on_click(cx.listener(|this, _, _, cx| this.show_call(false, cx)));
-        let panel =
-            card(p)
-                .id("group-call")
-                .debug_selector(|| "group-call".into())
-                .role(Role::Dialog)
-                .aria_label(format!("Call in {}", g.title))
-                .occlude()
-                .relative()
-                .w(px(320.))
-                .items_center()
-                .pt(px(24.))
-                .child(
-                    div()
-                        .absolute()
-                        .top(px(8.))
-                        .right(px(8.))
-                        .when(g.up(), |d| d.child(hide)),
-                )
-                .child(avatar(&g.conversation_id, &g.title, picture, 64.))
-                .child(
-                    label("call-title", Role::Heading, g.title.clone())
-                        .aria_level(1)
+        let panel = card(p)
+            .id("group-call")
+            .debug_selector(|| "group-call".into())
+            .role(Role::Dialog)
+            .aria_label(format!("Call in {}", g.title))
+            .occlude()
+            .relative()
+            .w(px(320.))
+            .items_center()
+            .pt(px(24.))
+            .child(
+                div()
+                    .absolute()
+                    .top(px(8.))
+                    .right(px(8.))
+                    .when(g.up(), |d| d.child(hide)),
+            )
+            .child(avatar(&g.conversation_id, &g.title, picture, 64.))
+            .child(
+                label("call-title", Role::Heading, g.title.clone())
+                    .aria_level(1)
+                    .max_w_full()
+                    .truncate()
+                    .text_size(px(17.))
+                    .font_weight(FontWeight::SEMIBOLD),
+            )
+            .child(label("call-state", Role::Status, group_state(&g.call)).text_color(p.secondary))
+            .when(g.up() && !g.call.others.is_empty(), |panel| {
+                let list = v_flex()
+                    .id("group-call-others")
+                    .role(Role::List)
+                    .aria_label("In the call");
+                panel.child(
+                    list.items_center()
+                        .gap(px(4.))
                         .max_w_full()
-                        .truncate()
-                        .text_size(px(17.))
-                        .font_weight(FontWeight::SEMIBOLD),
-                )
-                .child(label("call-state", Role::Status, group_state(&g.call)).text_color(p.secondary))
-                .when(g.up() && !g.call.others.is_empty(), |panel| {
-                    panel.child(v_flex().items_center().gap(px(4.)).max_w_full().children(others).when(
-                        more > 0,
-                        |list| {
+                        .children(others)
+                        .when(more > 0, |list| {
                             list.child(
                                 label("group-call-more", Role::Label, format!("and {more} more"))
                                     .text_color(p.secondary)
                                     .text_size(px(12.)),
                             )
-                        },
-                    ))
-                });
+                        }),
+                )
+            });
         let panel = self
             .with_mic_problem(panel, p, cx)
             .child(div().h(px(8.)))
@@ -401,7 +411,14 @@ impl Hush {
         if *chat != c.id || peek.joined.is_empty() || in_it {
             return None;
         }
-        let names: Vec<String> = peek.joined.iter().map(|aci| self.name(aci)).collect();
+        // us on our other devices aside: whoever else is in it (none else: no banner)
+        let me = self.own_aci.as_deref();
+        let names: Vec<String> = peek
+            .joined
+            .iter()
+            .filter(|aci| Some(aci.as_str()) != me)
+            .map(|aci| self.name(aci))
+            .collect();
         let said = match names.as_slice() {
             [one] => format!("{one} is in a call"),
             [one, two] => format!("{one} and {two} are in a call"),
@@ -435,7 +452,7 @@ impl Hush {
                         .small()
                         .label("Join")
                         .disabled(!can_join)
-                        .on_click(cx.listener(move |this, _, _, cx| this.start_group_call(id.clone(), cx))),
+                        .on_click(cx.listener(move |this, _, _, cx| this.start_group_call(id.clone(), false, cx))),
                 ),
         )
     }

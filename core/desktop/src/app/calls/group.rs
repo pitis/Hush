@@ -10,7 +10,7 @@ use gpui_kit::*;
 use sig_core::projection::{Conversation, ConversationKind};
 use sig_core::{GroupCall, GroupCallConnection, GroupCallEnd, GroupCallJoin};
 
-use super::ENDED_LINGER;
+use super::{ENDED_LINGER, HANGUP_GRACE};
 use crate::app::{describe, Hush};
 
 /// Signal's apps ring a group's phones only in a group this small.
@@ -51,7 +51,7 @@ pub(super) fn group_state(call: &GroupCall) -> String {
             GroupCallEnd::Removed => "You're not in the call",
             GroupCallEnd::Busy => "You're in another call",
             GroupCallEnd::Full => "The call is full",
-            GroupCallEnd::Failed => "Couldn't join the call",
+            GroupCallEnd::Failed => "The call failed",
         };
         return said.into();
     }
@@ -74,13 +74,15 @@ impl Hush {
     }
 
     /// Voice Call in a group chat: joins its call, starting it if none is going, and rings the
-    /// group's phones if it's small (as Signal's apps do).
-    pub(super) fn start_group_call(&mut self, chat: String, cx: &mut Context<Self>) {
+    /// group's phones if it's small (as Signal's apps do) and `ring` (not Join, which joins one
+    /// going: a call already over by then would start a new one).
+    pub(super) fn start_group_call(&mut self, chat: String, ring: bool, cx: &mut Context<Self>) {
         let Some(client) = self.client.clone() else {
             return self.call_failed("Hush isn't running.".into(), cx);
         };
-        // the open group's members but us, and us
-        let ring = self.compose.members.len() + 1 < RING_UNDER;
+        // the open group's members but us, and us; none loaded yet rings no one
+        let members = self.compose.members.len();
+        let ring = ring && members > 0 && members + 1 < RING_UNDER;
         if let Err(e) = client.join_group_call(chat, ring) {
             self.call_failed(format!("Couldn't join the call: {}", describe(&e)), cx);
         }
@@ -112,6 +114,8 @@ impl Hush {
             }
         }
         if call.ended.is_some() {
+            // said even with its panel hidden
+            self.calls.shown = true;
             self.linger_group_call(cx);
             self.look_into_call(chat, cx);
         }
@@ -133,21 +137,53 @@ impl Hush {
         .detach();
     }
 
-    /// Close, or the call over shown long enough: its panel goes.
+    /// Close, or the call over shown long enough: its panel goes (the devices too, unless a
+    /// 1:1 call came meanwhile).
     pub(super) fn dismiss_group_call(&mut self, cx: &mut Context<Self>) {
         if self.calls.group.as_ref().is_some_and(|g| !g.up()) {
             self.calls.group = None;
-            self.calls.devices = None;
+            if !self.any_call_up() {
+                self.calls.devices = None;
+            }
             cx.notify();
         }
     }
 
+    /// Leave. If the core doesn't say the call is over within `HANGUP_GRACE` (its engine
+    /// stopped), it's over here anyway: no one is held in a call they can't leave.
     pub(super) fn leave_group_call(&mut self, cx: &mut Context<Self>) {
+        let Some(n) = self.calls.group.as_ref().filter(|g| g.up()).map(|g| g.n) else {
+            return;
+        };
         let Some(client) = self.client.clone() else {
-            return self.call_failed("Hush isn't running.".into(), cx);
+            return self.end_group_call_here("Hush isn't running.".into(), cx);
         };
         if let Err(e) = client.leave_group_call() {
-            self.call_failed(format!("Couldn't leave the call: {}", describe(&e)), cx);
+            return self.end_group_call_here(format!("Couldn't leave the call: {}", describe(&e)), cx);
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(HANGUP_GRACE).await;
+            let _ = this.update(cx, |app, cx| {
+                // this call, not a next one
+                if app.calls.group.as_ref().is_some_and(|g| g.n == n && g.up()) {
+                    app.end_group_call_here("The call didn't end; the call engine may have stopped.".into(), cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The group call is over here, the core not having said so: why, and its panel's end.
+    fn end_group_call_here(&mut self, why: String, cx: &mut Context<Self>) {
+        self.call_failed(why, cx);
+        if let Some(g) = self.calls.group.as_mut().filter(|g| g.up()) {
+            g.call = GroupCall {
+                ended: Some(GroupCallEnd::Failed),
+                ..GroupCall::default()
+            };
+            self.calls.shown = true;
+            self.linger_group_call(cx);
+            cx.notify();
         }
     }
 
@@ -182,13 +218,20 @@ impl Hush {
         };
         cx.spawn(async move |this, cx| {
             let peek = Compat::new(client.peek_group_call(chat.clone())).await;
-            let _ = this.update(cx, |app, cx| match peek {
-                Ok(peek) => {
-                    app.calls.looked = Some((chat, peek));
-                    cx.notify();
+            let _ = this.update(cx, |app, cx| {
+                // a late answer for a chat left isn't the open chat's
+                if app.selected.as_ref() != Some(&chat) {
+                    return;
                 }
-                // the banner just isn't shown
-                Err(e) => tracing::warn!(error = %e, "a group's call couldn't be looked into"),
+                match peek {
+                    Ok(peek) => app.calls.looked = Some((chat, peek)),
+                    // no banner: an older look isn't news
+                    Err(e) => {
+                        tracing::warn!(error = %e, "a group's call couldn't be looked into");
+                        app.calls.looked = None;
+                    }
+                }
+                cx.notify();
             });
         })
         .detach();

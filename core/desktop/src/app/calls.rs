@@ -406,7 +406,10 @@ impl Hush {
     pub(super) fn dismiss_call(&mut self, cx: &mut Context<Self>) {
         if self.calls.call.as_ref().is_some_and(|c| !c.up()) {
             self.calls.call = None;
-            self.calls.devices = None;
+            // a group call may have come meanwhile, its devices read
+            if !self.any_call_up() {
+                self.calls.devices = None;
+            }
             cx.notify();
         }
     }
@@ -1057,6 +1060,8 @@ mod window_tests {
         group_event(&hush, joined, &mut cx);
         for id in [
             "group-call",
+            "group-call-member-0",
+            "group-call-muted-0",
             "group-call-mute",
             "group-call-leave",
             "call-speaker",
@@ -1070,6 +1075,8 @@ mod window_tests {
         click("call-button", &mut cx);
         assert!(drawn("group-call", &mut cx), "brought back");
 
+        // hidden as it ends (left on the phone, say): how it ended is said all the same
+        click("call-hide", &mut cx);
         let left = GroupCall {
             ended: Some(GroupCallEnd::Left),
             ..GroupCall::default()
@@ -1080,6 +1087,13 @@ mod window_tests {
         cx.executor().advance_clock(ENDED_LINGER);
         cx.run_until_parked();
         assert!(!drawn("group-call", &mut cx), "it went by itself");
+
+        // Leave that can't reach the core (none here) ends it here: no one is held in a call
+        group_event(&hush, GroupCall::default(), &mut cx);
+        click("group-call-leave", &mut cx);
+        assert_eq!(error(&hush, &mut cx).as_deref(), Some("Hush isn't running."));
+        assert_eq!(group_state(&hush, &mut cx).as_deref(), Some("The call failed"));
+        assert!(drawn("group-call-close", &mut cx));
     }
 
     /// A group chat whose call is going without us says who's in it, with Join; not once we're in
@@ -1090,17 +1104,23 @@ mod window_tests {
         let (mut cx, hush) = open(Demo::Events, cx);
         cx.update(|window, cx| hush.update(cx, |app, cx| app.select("g:01".into(), window, cx)));
         cx.run_until_parked();
-        let going = GroupCallPeek {
-            joined: vec![ANA.into()],
-            devices: 1,
-            creator: None,
-            era_id: Some("era".into()),
+        let look = |joined: &[&str], cx: &mut VisualTestContext| {
+            let peek = GroupCallPeek {
+                joined: joined.iter().map(|aci| aci.to_string()).collect(),
+                devices: joined.len(),
+                creator: None,
+                era_id: Some("era".into()),
+            };
+            hush.update(cx, |app, cx| {
+                app.calls.looked = Some(("g:01".into(), peek));
+                cx.notify();
+            });
+            cx.run_until_parked();
         };
-        hush.update(&mut cx, |app, cx| {
-            app.calls.looked = Some(("g:01".into(), going));
-            cx.notify();
-        });
-        cx.run_until_parked();
+        // us alone in it (on the phone): nothing to join here
+        look(&[crate::demo::ME], &mut cx);
+        assert!(!drawn("group-call-banner", &mut cx));
+        look(&[crate::demo::ME, ANA], &mut cx);
         assert!(drawn("group-call-banner", &mut cx) && drawn("group-call-join", &mut cx));
         // no core here: Join asks it, and says it isn't running
         click("group-call-join", &mut cx);
