@@ -5,7 +5,9 @@ edition = "2021"
 license = "AGPL-3.0-only"
 
 [dependencies]
-# pitis/presage's hush/group-call-token: hush/store-close plus ours fetching a group's call token
+# pitis/presage's hush/call-to-own-devices: hush/group-call-token plus ours sending a message (a
+# call message) to our own other devices as it is, not as a sent message's transcript.
+# hush/group-call-token: hush/store-close plus ours fetching a group's call token
 # (the membership proof RingRTC's group calls take). hush/store-close: hush/retry-receipt-fields
 # plus ours letting the SQLite store close its pool and wait for its connections (quitting waits).
 # hush/retry-receipt-fields: hush/group-fixes plus ours naming a decryption
@@ -14,14 +16,15 @@ license = "AGPL-3.0-only"
 # plus our fixes that skip installed sticker packs and list their ids (since merged upstream as
 # #506), #489 (a setting for whether the server delivers stories; closed upstream, replaced by
 # #517), and ours flagging a decryption error whose message was a story. Ours on stories, on
-# the device and time, the store's close and the group call token aren't proposed upstream yet.
+# the device and time, the store's close, the group call token and sends to our own other devices
+# (call messages) aren't proposed upstream yet.
 # #448 needs whisperfish/libsignal-service-rs#473: we pin its branch at 2c65d88, rebased on
 # upstream's #501 (attachment uploads send their length), with two group fixes: groups go through
 # /v2/groups, and invite-link joins leave joinFromInviteLink unset.
-# Back to whisperfish/presage once #448, #461, our two decryption error fixes, the store's close
-# and the group call token land there.
-presage = { git = "https://github.com/pitis/presage", rev = "429d88de3f3f8be9eb80af78aba3790d1585b311" }
-presage-store-sqlite = { git = "https://github.com/pitis/presage", rev = "429d88de3f3f8be9eb80af78aba3790d1585b311" }
+# Back to whisperfish/presage once #448, #461, our two decryption error fixes, the store's close,
+# the group call token and the sends to our own devices land there.
+presage = { git = "https://github.com/pitis/presage", rev = "e409d5994a49dffea892f22e071f31f9cdec4a33" }
+presage-store-sqlite = { git = "https://github.com/pitis/presage", rev = "e409d5994a49dffea892f22e071f31f9cdec4a33" }
 # Reads the link-and-sync history archive. Same libsignal tag as libsignal-service's pins, so
 # the checkouts unify. `test-util` makes its `proto` (backup.proto types) and `export` (archive
 # writing, for tests) modules public.
