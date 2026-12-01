@@ -9,7 +9,7 @@ use gpui_kit::*;
 use sig_core::projection::Conversation;
 use sig_core::{AudioDevice, ConnectionState};
 
-use super::can_call;
+use super::{can_call, mic};
 use crate::app::view::{avatar, card, icon, label};
 use crate::app::{Hush, Screen};
 use crate::style::Palette;
@@ -186,6 +186,29 @@ impl Hush {
                     .font_weight(FontWeight::SEMIBOLD),
             )
             .child(label("call-state", Role::Status, state).text_color(p.secondary))
+            .when_some(self.mic_problem(), |panel, problem| {
+                let settings = mic::SETTINGS.filter(|_| self.calls.mic_off);
+                panel
+                    .child(
+                        label("call-mic-problem", Role::Alert, problem)
+                            .debug_selector(|| "call-mic-problem".into())
+                            .px(px(16.))
+                            .text_center()
+                            .text_size(px(12.))
+                            .text_color(p.danger),
+                    )
+                    .when_some(settings, |panel, url| {
+                        panel.child(
+                            Button::new("call-mic-settings")
+                                .debug_selector(|| "call-mic-settings".into())
+                                .small()
+                                .label("Open Settings")
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    crate::app::files::launch(url, "the microphone's settings".into(), cx)
+                                })),
+                        )
+                    })
+            })
             .child(div().h(px(8.)))
             .child(controls);
         Some(div().absolute().top(px(TOP)).right(px(12.)).child(panel))
