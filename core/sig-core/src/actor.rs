@@ -1922,7 +1922,7 @@ async fn peek_group_call(
     conversation_id: &str,
     key: [u8; 32],
 ) -> Result<crate::calls::GroupCallPeek, String> {
-    let now = std::time::Instant::now();
+    let now = std::time::SystemTime::now();
     let kept = tokens.borrow().get(&key, now);
     let token = match kept {
         Some(token) => token,
@@ -1944,7 +1944,12 @@ async fn peek_group_call(
     engine
         .send(crate::calls::actor::CallCommand::Peek { token, members, reply })
         .map_err(|_| "the call engine stopped; restart Hush to call".to_owned())?;
-    answer.await.map_err(|_| "the call engine stopped".to_owned())?
+    let peek = answer.await.map_err(|_| "the call engine stopped".to_owned())?;
+    if peek.is_err() {
+        // refused (a token the server no longer takes), or the server unreachable: fetched anew
+        tokens.borrow_mut().forget(&key);
+    }
+    peek
 }
 
 /// Links as a secondary device: emits `LinkUrl`, waits (bounded) for the phone to scan, then asks
