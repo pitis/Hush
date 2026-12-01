@@ -1124,8 +1124,8 @@ impl GroupUpdateHandler for Bridge {
                     .iter()
                     .map(|d| (d.user_id.as_slice(), d.heartbeat_state.audio_muted));
                 let others = group::others(seen, &self.us);
-                let ids = devices.iter().filter_map(|d| Some((d.demux_id, aci_of(&d.user_id)?)));
-                let ids = ids.collect();
+                let ids = devices.iter().map(|d| (d.demux_id, d.user_id.as_slice()));
+                let ids = group::demux_ids(ids, &self.us);
                 self.group_changed(client_id, |g| {
                     g.call.others = others;
                     g.devices = ids;
@@ -1154,6 +1154,8 @@ impl GroupUpdateHandler for Bridge {
                     g.call.ended = Some(group_ended(&reason));
                     g.call.join = GroupCallJoin::NotJoined;
                     g.call.connection = GroupCallConnection::NotConnected;
+                    // RingRTC stopped the audio levels: no one is heard now
+                    g.call.speaking.clear();
                 });
                 if let Some((conversation_id, era_id)) = left {
                     let _ = self.out_tx.send(CallOutput::GroupCallUpdate {
