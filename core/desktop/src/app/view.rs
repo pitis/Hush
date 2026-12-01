@@ -857,6 +857,7 @@ impl Hush {
                     .children(self.render_call_button(c, p, cx))
                     .child(self.render_options(c, p, cx)),
             )
+            .children(self.render_group_call_banner(c, p, cx))
             .child(
                 self.with_paging(
                     MessageScroller::new("timeline", self.timeline.clone(), move |ix, _, cx| {

@@ -91,7 +91,7 @@ pub(super) struct Compose {
     /// Styles toggled with nothing selected, for what's typed next at this offset.
     pending: Option<(usize, u8)>,
     /// The open group's members but us (ACIs); none in a direct chat.
-    members: Vec<String>,
+    pub(in crate::app) members: Vec<String>,
     /// The picker's choice, for the "@word" it was made in.
     chosen: (String, usize),
     /// Esc closed the picker for the "@word" starting here, until none is typed.
