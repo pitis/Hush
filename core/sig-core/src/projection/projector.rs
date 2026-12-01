@@ -88,6 +88,14 @@ pub enum Op {
         seconds: u32,
         at: i64,
     },
+    /// `author` joined or left a group's call (`GroupCallUpdate`) at `at`; `call` names it (the
+    /// ring id RingRTC makes of the call's era id, as its rings carry).
+    GroupCall {
+        conversation_id: String,
+        author: String,
+        call: i64,
+        at: i64,
+    },
     /// Privacy settings from our phone; `None` leaves a setting as it is.
     Settings {
         read_receipts: Option<bool>,
@@ -394,6 +402,17 @@ fn data_message(dm: &DataMessage, conv: &str, author: &str, received_at: i64, ou
     let Some(sent_at) = dm.timestamp.and_then(|t| i64::try_from(t).ok()) else {
         return vec![];
     };
+    if let Some(u) = &dm.group_call_update {
+        return match (&u.era_id, conv.starts_with("g:")) {
+            (Some(era), true) => vec![Op::GroupCall {
+                conversation_id: conv.to_string(),
+                author: author.to_string(),
+                call: ringrtc::core::group_call::RingId::from_era_id(era).into(),
+                at: sent_at,
+            }],
+            _ => vec![],
+        };
+    }
     // a reply or reaction to a story shows in the 1:1 chat, as in Signal's apps
     let story = match &dm.story_context {
         None => None,
@@ -2002,6 +2021,48 @@ mod tests {
                 seconds: 604_800,
                 at: 200
             }]
+        );
+    }
+
+    /// Someone joined or left a group's call (as Signal's apps say it to the group): the call,
+    /// named by its era, and who said it, ours from the phone too.
+    #[test]
+    fn a_group_call_update_names_the_call_and_who_is_in_it() {
+        let update = |era: Option<&str>| DataMessage {
+            timestamp: Some(200),
+            group_call_update: Some(data_message::GroupCallUpdate {
+                era_id: era.map(Into::into),
+            }),
+            ..Default::default()
+        };
+        let in_call = |author: &str| {
+            vec![Op::GroupCall {
+                conversation_id: group_id(&KEY),
+                author: author.into(),
+                // RingRTC's id of the era, which a ring of the call has too
+                call: 0x0123_4567_89ab_cdef,
+                at: 200,
+            }]
+        };
+        let era = Some("0123456789abcdef");
+        let theirs = ContentBody::DataMessage(in_group(update(era), KEY.to_vec()));
+        assert_eq!(project(&content(ALICE, 250, theirs), ME), in_call(ALICE));
+        let ours = sent_sync(BOB, in_group(update(era), KEY.to_vec()));
+        assert_eq!(project(&content(ME, 250, ours), ME), in_call(ME));
+        // no era names no call; and a call is a group's
+        let no_era = ContentBody::DataMessage(in_group(update(None), KEY.to_vec()));
+        assert_eq!(project(&content(ALICE, 250, no_era), ME), vec![]);
+        let direct = ContentBody::DataMessage(update(era));
+        assert_eq!(project(&content(ALICE, 250, direct), ME), vec![]);
+        let keyless = DataMessage {
+            group_v2: Some(GroupContextV2::default()),
+            ..update(era)
+        };
+        let keyless = ContentBody::DataMessage(keyless);
+        assert_eq!(
+            project(&content(ALICE, 250, keyless), ME),
+            vec![],
+            "a group's without its key"
         );
     }
 }

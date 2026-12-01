@@ -90,6 +90,11 @@ pub enum Command {
         conversation_id: String,
         need: crate::calls::actor::GroupNeed,
     },
+    /// A group call's ring stopped unanswered here (`Client::missed_group_ring`).
+    MissedGroupRing {
+        conversation_id: String,
+        sender_aci: String,
+    },
     /// Who's in a group chat's call (`Client::peek_group_call`).
     PeekGroupCall {
         conversation_id: String,
@@ -783,6 +788,22 @@ async fn run(
                             }
                         }
                     });
+                }
+            }
+            Command::MissedGroupRing {
+                conversation_id,
+                sender_aci,
+            } => {
+                let kind = ChatEventKind::MissedGroupCall;
+                let at = chrono::Utc::now().timestamp_millis();
+                match projection
+                    .add_chat_event(&conversation_id, at, kind, &sender_aci, None)
+                    .await
+                {
+                    Ok(()) => listener.on_event(CoreEvent::ChatEventAdded { conversation_id, kind }),
+                    Err(e) => listener.on_event(CoreEvent::Error {
+                        message: format!("recording a missed group call failed: {e}"),
+                    }),
                 }
             }
             Command::PeekGroupCall { conversation_id, done } => {
@@ -2013,6 +2034,25 @@ fn spawn_call_router(
                     } => {
                         use presage::proto::{data_message::GroupCallUpdate, DataMessage};
                         let at = chrono::Utc::now().timestamp_millis() as u64;
+                        // ours shows as the group's do (it isn't sent as a message is): a call
+                        // started here is ours
+                        let me = registration.borrow().as_ref().map(|d| d.service_ids.aci.to_string());
+                        if let Some(author) = me {
+                            let ours = Op::GroupCall {
+                                conversation_id: conversation_id.clone(),
+                                author,
+                                call: ringrtc::core::group_call::RingId::from_era_id(&era_id).into(),
+                                at: at as i64,
+                            };
+                            match db.apply(&ours).await {
+                                Ok(applied) => applied
+                                    .into_iter()
+                                    .for_each(|a| listener.on_event(crate::events::from_applied(a))),
+                                Err(e) => listener.on_event(CoreEvent::Error {
+                                    message: format!("recording a group call failed: {e}"),
+                                }),
+                            }
+                        }
                         let update = DataMessage {
                             group_call_update: Some(GroupCallUpdate { era_id: Some(era_id) }),
                             group_v2: crate::send::group_context(&conversation_id),
@@ -4442,7 +4482,8 @@ mod tests {
     }
 
     /// A group call's era goes to the group as a data message (as Signal's apps say "a call
-    /// started"), and RingRTC's asks for the group's token or members reach the core's own loop.
+    /// started"), and shows in its chat as ours; RingRTC's asks for the group's token or members
+    /// reach the core's own loop.
     #[tokio::test]
     async fn a_group_calls_update_and_needs_go_where_they_belong() {
         use crate::calls::actor::{CallOutput, GroupNeed};
@@ -4460,6 +4501,21 @@ mod tests {
         .unwrap();
         let db = ProjectionDb::open("sqlite::memory:", None).await.unwrap();
         let family = format!("g:{}", "07".repeat(32));
+        const ME: &str = "11111111-1111-1111-1111-111111111111";
+        // linked as ME (what the router reads of it)
+        let registration = serde_json::json!({
+            "signal_servers": "Production",
+            "device_name": null,
+            "phone_number": presage::libsignal_service::prelude::phonenumber::parse(None, "+40700000000").unwrap(),
+            "uuid": ME,
+            "pni": "44444444-4444-4444-4444-444444444444",
+            "password": "",
+            "device_id": 2,
+            "registration_id": 1,
+            "profile_key": "A".repeat(43) + "=",
+        });
+        // from text: the profile key's is read borrowed
+        let registration: presage::manager::RegistrationData = serde_json::from_str(&registration.to_string()).unwrap();
         let (send_tx, mut send_rx) = mpsc::unbounded_channel();
         let (call_out_tx, call_out_rx) = mpsc::unbounded_channel();
         let (_incoming_tx, incoming_rx) = mpsc::unbounded_channel();
@@ -4467,9 +4523,9 @@ mod tests {
         let (job, asked) = tokio::task::LocalSet::new()
             .run_until(async {
                 let _commands = super::spawn_call_router(
-                    Rc::new(RefCell::new(None)),
+                    Rc::new(RefCell::new(Some(registration))),
                     store,
-                    db,
+                    db.clone(),
                     Arc::new(Sink(Default::default())),
                     send_tx,
                     call_out_tx.clone(),
@@ -4519,6 +4575,16 @@ mod tests {
             }
             _ => panic!("not a call job"),
         }
+        // and the chat shows it as ours, a call started here being ours
+        let events = db.chat_events(&family, 0).await.unwrap();
+        let call = i64::from(ringrtc::core::group_call::RingId::from_era_id("e1"));
+        assert_eq!(
+            events
+                .iter()
+                .map(|e| (e.kind, e.author.as_str(), e.value))
+                .collect::<Vec<_>>(),
+            [(crate::projection::ChatEventKind::GroupCall, ME, Some(call))]
+        );
         assert!(matches!(
             asked,
             Some(Command::GroupCallNeeds {

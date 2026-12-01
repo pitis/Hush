@@ -198,6 +198,23 @@ pub fn timed_chat() -> (Vec<Message>, Vec<ChatEvent>) {
     (messages, events)
 }
 
+/// The Family group's call, going: Ana started it and rang us, and the ring was missed.
+pub fn group_call_events() -> Vec<ChatEvent> {
+    let now = chrono::Utc::now().timestamp_millis();
+    let event = |id: i64, ago_seconds: i64, kind| ChatEvent {
+        id,
+        conversation_id: "g:01".into(),
+        at: now - ago_seconds * 1000,
+        kind,
+        author: ANA.into(),
+        value: None,
+    };
+    vec![
+        event(1, 50, ChatEventKind::GroupCall),
+        event(2, 0, ChatEventKind::MissedGroupCall),
+    ]
+}
+
 /// A call's microphones and speakers, the built-in ones in use.
 pub fn audio_devices() -> sig_core::AudioDevices {
     let device = |id: &str, name: &str| sig_core::AudioDevice {

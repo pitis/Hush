@@ -171,6 +171,8 @@ struct ActiveGroup {
     /// The core is fetching the group's token: RingRTC asks on connecting and again on joining,
     /// one answer does for both.
     proof_asked: bool,
+    /// Each device's ACI, by the demux id RingRTC's audio levels name it by.
+    devices: std::collections::HashMap<u32, String>,
 }
 
 type Group = Arc<Mutex<Option<ActiveGroup>>>;
@@ -415,7 +417,8 @@ fn run(
                     group_id,
                     sfu_url: group::SFU_URL.to_owned(),
                     hkdf_extra_info: vec![],
-                    audio_levels_interval: None,
+                    // who's speaking: Signal-Desktop's AUDIO_LEVEL_INTERVAL_MS, RingRTC's tick
+                    audio_levels_interval: Some(std::time::Duration::from_millis(200)),
                     dred_duration: 0,
                     svc_config: None,
                     peer_connection_factory: Some(engine.pcf.clone()),
@@ -445,6 +448,7 @@ fn run(
                     era_id: None,
                     announced: false,
                     proof_asked: false,
+                    devices: Default::default(),
                 });
                 // before RingRTC's own updates, which come from its thread
                 listener.on_event(CoreEvent::GroupCallChanged { conversation_id, call });
@@ -1017,14 +1021,17 @@ impl Bridge {
         }
     }
 
-    /// The group call `client_id` changed: the app is told all of it, and the group that we
-    /// joined, once we have and the call's era is known.
+    /// The group call `client_id` changed: the app is told all of it if any of it changed (audio
+    /// levels come five times a second), and the group that we joined, once we have and the
+    /// call's era is known.
     fn group_changed(&self, client_id: u32, change: impl FnOnce(&mut ActiveGroup)) {
         let mut joined = lock(&self.group);
         let Some(active) = joined.as_mut().filter(|g| g.client_id == client_id) else {
             return;
         };
+        let before = active.call.clone();
         change(active);
+        let changed = active.call != before;
         let announce = active
             .era_id
             .clone()
@@ -1039,8 +1046,10 @@ impl Bridge {
                 era_id,
             });
         }
-        self.listener
-            .on_event(CoreEvent::GroupCallChanged { conversation_id, call });
+        if changed {
+            self.listener
+                .on_event(CoreEvent::GroupCallChanged { conversation_id, call });
+        }
     }
 
     fn send_opaque(
@@ -1115,7 +1124,18 @@ impl GroupUpdateHandler for Bridge {
                     .iter()
                     .map(|d| (d.user_id.as_slice(), d.heartbeat_state.audio_muted));
                 let others = group::others(seen, &self.us);
-                self.group_changed(client_id, |g| g.call.others = others);
+                let ids = devices.iter().map(|d| (d.demux_id, d.user_id.as_slice()));
+                let ids = group::demux_ids(ids, &self.us);
+                self.group_changed(client_id, |g| {
+                    g.call.others = others;
+                    g.devices = ids;
+                });
+            }
+            GroupUpdate::AudioLevels(client_id, captured, received) => {
+                let levels = received.iter().map(|r| (r.demux_id, r.level));
+                self.group_changed(client_id, |g| {
+                    g.call.speaking = group::speaking(captured, levels, &g.devices, &self.us);
+                });
             }
             GroupUpdate::PeekChanged { client_id, peek_info } => {
                 self.group_changed(client_id, |g| {
@@ -1134,6 +1154,8 @@ impl GroupUpdateHandler for Bridge {
                     g.call.ended = Some(group_ended(&reason));
                     g.call.join = GroupCallJoin::NotJoined;
                     g.call.connection = GroupCallConnection::NotConnected;
+                    // RingRTC stopped the audio levels: no one is heard now
+                    g.call.speaking.clear();
                 });
                 if let Some((conversation_id, era_id)) = left {
                     let _ = self.out_tx.send(CallOutput::GroupCallUpdate {
@@ -1715,6 +1737,7 @@ mod tests {
             era_id: None,
             announced: false,
             proof_asked: false,
+            devices: Default::default(),
         });
         let update = |h: &Harness, u: GroupUpdate| h.bridge.handle_group_update(u).unwrap();
         update(&h, GroupUpdate::RequestMembershipProof(7));
@@ -1770,6 +1793,42 @@ mod tests {
             _ => panic!("the group wasn't told we left"),
         }
         assert!(matches!(h.commands_rx.try_recv(), Ok(CallCommand::GroupEnded(7))));
+    }
+
+    /// RingRTC's audio levels come five times a second: the app hears who speaks only as that
+    /// changes.
+    #[test]
+    fn the_app_hears_who_speaks_as_it_changes() {
+        use ringrtc::native::GroupUpdate;
+        use ringrtc::webrtc::peer_connection::ReceivedAudioLevel;
+        let h = harness();
+        *h.bridge.group.lock().unwrap() = Some(ActiveGroup {
+            client_id: 7,
+            conversation_id: "g:07".into(),
+            call: GroupCall::default(),
+            era_id: None,
+            announced: false,
+            proof_asked: false,
+            devices: [(16, BOB.to_owned())].into(),
+        });
+        let levels = |captured, bob| {
+            let received = vec![ReceivedAudioLevel {
+                demux_id: 16,
+                level: bob,
+            }];
+            h.bridge
+                .handle_group_update(GroupUpdate::AudioLevels(7, captured, received))
+                .unwrap()
+        };
+        for (captured, bob) in [(0, 9_000), (0, 12_000), (9_000, 0), (12_000, 0), (0, 0), (0, 0)] {
+            levels(captured, bob);
+        }
+        let us = presage::libsignal_service::prelude::Uuid::nil().to_string();
+        let heard: Vec<Vec<String>> = group_calls(&h)
+            .into_iter()
+            .map(|c| c.speaking.into_iter().collect())
+            .collect();
+        assert_eq!(heard, [vec![BOB.to_owned()], vec![us], vec![]]);
     }
 
     #[test]

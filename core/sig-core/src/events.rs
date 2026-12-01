@@ -50,7 +50,8 @@ pub enum CoreEvent {
         reactor: String,
         emoji: String,
     },
-    /// Something was added to a chat's timeline that isn't a message (`Client::chat_events`).
+    /// Something was added to a chat's timeline that isn't a message (`Client::chat_events`);
+    /// a `GroupCall` comes with each word of its call (someone joined or left), shown once.
     ChatEventAdded {
         conversation_id: String,
         kind: ChatEventKind,

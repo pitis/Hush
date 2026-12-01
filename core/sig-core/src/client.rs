@@ -829,6 +829,20 @@ impl Client {
         }))
     }
 
+    /// A group call's ring stopped here unanswered (`GroupRingState::Missed` while it rang): its
+    /// chat shows a missed group call from `sender_aci`, now (`ChatEventAdded` follows).
+    pub fn missed_group_ring(&self, conversation_id: String, sender_aci: String) -> Result<(), CoreError> {
+        if ConversationKind::from_id(&conversation_id) != Some(ConversationKind::Group) {
+            return Err(CoreError::InvalidInput {
+                message: "only a group's call rings like this".into(),
+            });
+        }
+        self.send(Command::MissedGroupRing {
+            conversation_id,
+            sender_aci,
+        })
+    }
+
     /// Leaves the group call joined.
     pub fn leave_group_call(&self) -> Result<(), CoreError> {
         self.send(Command::Call(crate::calls::actor::CallCommand::LeaveGroup))
@@ -2142,6 +2156,33 @@ mod tests {
         let client = Client::open(dir.0.to_string_lossy().into(), "ab".repeat(32), sink).unwrap();
         let joined = client.join_group_call(format!("g:{}", "07".repeat(32)), true);
         assert!(matches!(joined, Err(CoreError::NotLinked)), "{joined:?}");
+    }
+
+    /// A group call's ring that stopped unanswered shows in its chat, from whoever rang.
+    #[test]
+    fn a_missed_group_ring_shows_in_its_chat() {
+        use crate::projection::ChatEventKind;
+        let dir = temp_dir("client-missed-ring");
+        let sink = Arc::new(Sink(Mutex::new(vec![])));
+        let client = Client::open(dir.0.to_string_lossy().into(), "ab".repeat(32), sink.clone()).unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let group = format!("g:{}", "07".repeat(32));
+        client.missed_group_ring(group.clone(), "ana".into()).unwrap();
+        let added = CoreEvent::ChatEventAdded {
+            conversation_id: group.clone(),
+            kind: ChatEventKind::MissedGroupCall,
+        };
+        assert!(wait_for(&sink, |e| *e == added));
+        let events = rt.block_on(client.chat_events(group, 0)).unwrap();
+        assert_eq!(
+            events.iter().map(|e| (e.kind, e.author.as_str())).collect::<Vec<_>>(),
+            [(ChatEventKind::MissedGroupCall, "ana")]
+        );
+        let direct = client.missed_group_ring("c:ana".into(), "ana".into());
+        assert!(matches!(direct, Err(CoreError::InvalidInput { .. })), "{direct:?}");
     }
 
     #[test]
