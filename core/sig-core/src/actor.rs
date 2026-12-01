@@ -83,6 +83,13 @@ pub enum Command {
     },
     /// A call action from the app, forwarded to the call engine (spawned on first use).
     Call(crate::calls::actor::CallCommand),
+    /// The call engine asks for a group's call token or members (`CallOutput::GroupNeeds`): only
+    /// this loop has presage's manager.
+    GroupCallNeeds {
+        client_id: u32,
+        conversation_id: String,
+        need: crate::calls::actor::GroupNeed,
+    },
     /// Who's in a group chat's call (`Client::peek_group_call`).
     PeekGroupCall {
         conversation_id: String,
@@ -476,6 +483,7 @@ async fn run(
         call_out_tx,
         call_out_rx,
         incoming_calls_rx,
+        commands.clone(),
     );
     spawn_storage_sync(
         registration.clone(),
@@ -737,6 +745,39 @@ async fn run(
                 let _ = done.send(Ok(()));
                 // everything on this thread (receiving, sending, downloads) ends with it
                 return;
+            }
+            Command::GroupCallNeeds {
+                client_id,
+                conversation_id,
+                need,
+            } => {
+                let key = crate::projection::ids::group_key(&conversation_id);
+                if let (Some(m), Some(engine), Some(key)) = (&manager, call_commands(), key) {
+                    let (mut m, db, tokens) = (m.clone(), projection.clone(), call_tokens.clone());
+                    tokio::task::spawn_local(async move {
+                        use crate::calls::actor::{CallCommand, GroupNeed};
+                        let answer = match need {
+                            GroupNeed::Proof => group_call_token(&mut m, &tokens, key)
+                                .await
+                                .map(|token| CallCommand::GroupProof { client_id, token }),
+                            GroupNeed::Members => db
+                                .group_members(&conversation_id)
+                                .await
+                                .map_err(|e| format!("the group's members didn't read: {e}"))
+                                .map(|acis| CallCommand::GroupMembers {
+                                    client_id,
+                                    members: crate::calls::group::members(&key, &acis),
+                                }),
+                        };
+                        match answer {
+                            Ok(answer) => {
+                                let _ = engine.send(answer);
+                            }
+                            // RingRTC asks again, and the call fails if it never gets them
+                            Err(e) => tracing::warn!(error = %e, "a group call's needs couldn't be had"),
+                        }
+                    });
+                }
             }
             Command::PeekGroupCall { conversation_id, done } => {
                 let key = crate::projection::ids::group_key(&conversation_id);
@@ -1722,6 +1763,8 @@ fn spawn_call_router(
     call_out_tx: mpsc::UnboundedSender<crate::calls::actor::CallOutput>,
     mut call_out_rx: mpsc::UnboundedReceiver<crate::calls::actor::CallOutput>,
     mut incoming_rx: mpsc::UnboundedReceiver<crate::calls::IncomingEnvelope>,
+    // the core's own commands (weak: the router mustn't keep the core's channel open)
+    commands: mpsc::WeakUnboundedSender<Command>,
 ) -> Rc<dyn Fn() -> Option<crate::calls::actor::CallThread>> {
     use crate::calls::actor::{CallCommand, CallOutput, CallThread};
     let engine: Rc<RefCell<Option<CallThread>>> = Rc::new(RefCell::new(None));
@@ -1946,6 +1989,40 @@ fn spawn_call_router(
                             });
                         }
                     }
+                    CallOutput::GroupNeeds {
+                        client_id,
+                        conversation_id,
+                        need,
+                    } => {
+                        if let Some(core) = commands.upgrade() {
+                            let _ = core.send(Command::GroupCallNeeds {
+                                client_id,
+                                conversation_id,
+                                need,
+                            });
+                        }
+                    }
+                    CallOutput::GroupCallUpdate {
+                        conversation_id,
+                        era_id,
+                    } => {
+                        use presage::proto::{data_message::GroupCallUpdate, DataMessage};
+                        let at = chrono::Utc::now().timestamp_millis() as u64;
+                        let update = DataMessage {
+                            group_call_update: Some(GroupCallUpdate { era_id: Some(era_id) }),
+                            group_v2: crate::send::group_context(&conversation_id),
+                            timestamp: Some(at),
+                            ..Default::default()
+                        };
+                        let (done, _) = tokio::sync::oneshot::channel();
+                        let _ = send_tx.send(Job::Call {
+                            conversation_id,
+                            body: Box::new(presage::libsignal_service::content::ContentBody::DataMessage(update)),
+                            at,
+                            done,
+                            quiet: true,
+                        });
+                    }
                     // shortcut: a group call's ring is only logged; #323 shows it and its notification
                     CallOutput::GroupRing {
                         group_id,
@@ -2002,6 +2079,25 @@ fn only_media_keys(data: &[u8]) -> bool {
         .is_ok_and(|m| m.group_call_message.is_some() && m.ring_intention.is_none() && m.ring_response.is_none())
 }
 
+/// The group's call token: kept a while (`group::Tokens`), else fetched. Never logged.
+async fn group_call_token(
+    m: &mut Manager<SqliteStore, Registered>,
+    tokens: &RefCell<crate::calls::group::Tokens>,
+    key: [u8; 32],
+) -> Result<String, String> {
+    let now = std::time::SystemTime::now();
+    let kept = tokens.borrow().get(&key, now);
+    if let Some(token) = kept {
+        return Ok(token);
+    }
+    let token = m
+        .group_call_token(&key)
+        .await
+        .map_err(|e| format!("the group's call token didn't come: {e}"))?;
+    tokens.borrow_mut().put(key, token.clone(), now);
+    Ok(token)
+}
+
 /// Who's in a group's call: the group's call token (reused for a while: `group::Tokens`), its
 /// members, and RingRTC's peek at the call server. The token is never logged.
 async fn peek_group_call(
@@ -2012,19 +2108,7 @@ async fn peek_group_call(
     conversation_id: &str,
     key: [u8; 32],
 ) -> Result<crate::calls::GroupCallPeek, String> {
-    let now = std::time::SystemTime::now();
-    let kept = tokens.borrow().get(&key, now);
-    let token = match kept {
-        Some(token) => token,
-        None => {
-            let token = m
-                .group_call_token(&key)
-                .await
-                .map_err(|e| format!("the group's call token didn't come: {e}"))?;
-            tokens.borrow_mut().put(key, token.clone(), now);
-            token
-        }
-    };
+    let token = group_call_token(m, tokens, key).await?;
     let acis = db
         .group_members(conversation_id)
         .await
@@ -4144,6 +4228,7 @@ mod tests {
                     call_out_tx.clone(),
                     call_out_rx,
                     incoming_rx,
+                    mpsc::unbounded_channel::<Command>().0.downgrade(),
                 );
                 for to in [
                     OpaqueTo::Group(identifier),
@@ -4176,6 +4261,95 @@ mod tests {
             }
             other => panic!("not a call message: {other:?}"),
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A group call's era goes to the group as a data message (as Signal's apps say "a call
+    /// started"), and RingRTC's asks for the group's token or members reach the core's own loop.
+    #[tokio::test]
+    async fn a_group_calls_update_and_needs_go_where_they_belong() {
+        use crate::calls::actor::{CallOutput, GroupNeed};
+        use presage::model::identity::OnNewIdentity;
+        use presage_store_sqlite::SqliteStore;
+        use std::{cell::RefCell, rc::Rc, sync::Arc};
+        let dir = std::env::temp_dir().join(format!("sig-core-call-group-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = SqliteStore::open_with_options(
+            super::sqlite_options(&dir.join("presage.db"), &"00".repeat(32)).unwrap(),
+            OnNewIdentity::Trust,
+        )
+        .await
+        .unwrap();
+        let db = ProjectionDb::open("sqlite::memory:", None).await.unwrap();
+        let family = format!("g:{}", "07".repeat(32));
+        let (send_tx, mut send_rx) = mpsc::unbounded_channel();
+        let (call_out_tx, call_out_rx) = mpsc::unbounded_channel();
+        let (_incoming_tx, incoming_rx) = mpsc::unbounded_channel();
+        let (core_tx, mut core_rx) = mpsc::unbounded_channel::<Command>();
+        let (job, asked) = tokio::task::LocalSet::new()
+            .run_until(async {
+                let _commands = super::spawn_call_router(
+                    Rc::new(RefCell::new(None)),
+                    store,
+                    db,
+                    Arc::new(Sink(Default::default())),
+                    send_tx,
+                    call_out_tx.clone(),
+                    call_out_rx,
+                    incoming_rx,
+                    core_tx.downgrade(),
+                );
+                let era_id = "e1".to_owned();
+                let conversation_id = family.clone();
+                call_out_tx
+                    .send(CallOutput::GroupCallUpdate {
+                        conversation_id,
+                        era_id,
+                    })
+                    .unwrap();
+                let need = GroupNeed::Members;
+                let (client_id, conversation_id) = (7, family.clone());
+                call_out_tx
+                    .send(CallOutput::GroupNeeds {
+                        client_id,
+                        conversation_id,
+                        need,
+                    })
+                    .unwrap();
+                let within = std::time::Duration::from_secs(5);
+                let job = tokio::time::timeout(within, send_rx.recv()).await.expect("a job in 5s");
+                let asked = tokio::time::timeout(within, core_rx.recv()).await.expect("asked in 5s");
+                (job, asked)
+            })
+            .await;
+        match job {
+            Some(crate::send::Job::Call {
+                conversation_id,
+                body,
+                quiet,
+                ..
+            }) => {
+                assert_eq!((conversation_id, quiet), (family.clone(), true));
+                match *body {
+                    presage::libsignal_service::content::ContentBody::DataMessage(m) => {
+                        let era = m.group_call_update.and_then(|u| u.era_id);
+                        assert_eq!(era.as_deref(), Some("e1"));
+                        assert!(m.group_v2.is_some(), "in the group");
+                    }
+                    other => panic!("not a data message: {other:?}"),
+                }
+            }
+            _ => panic!("not a call job"),
+        }
+        assert!(matches!(
+            asked,
+            Some(Command::GroupCallNeeds {
+                client_id: 7,
+                need: GroupNeed::Members,
+                ..
+            })
+        ));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -4227,6 +4401,7 @@ mod tests {
                     call_out_tx.clone(),
                     call_out_rx,
                     incoming_rx,
+                    mpsc::unbounded_channel::<Command>().0.downgrade(),
                 );
                 let offer = Message::Offer(Offer::new(CallMediaType::Audio, vec![]).unwrap());
                 incoming_tx

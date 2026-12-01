@@ -38,6 +38,57 @@ pub struct GroupCallPeek {
     pub era_id: Option<String>,
 }
 
+/// A group's call as the app shows it (`CoreEvent::GroupCallChanged`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GroupCall {
+    pub join: GroupCallJoin,
+    pub connection: GroupCallConnection,
+    /// The others in it, each once (whatever their devices), in the order they came.
+    pub others: Vec<GroupCallMember>,
+    /// Set once it's over: why.
+    pub ended: Option<GroupCallEnd>,
+}
+
+/// Where we are in a group's call.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GroupCallJoin {
+    #[default]
+    NotJoined,
+    Joining,
+    /// Waiting for an admin to let us in.
+    Pending,
+    Joined,
+}
+
+/// The call's connection to Signal's call server.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GroupCallConnection {
+    #[default]
+    NotConnected,
+    Connecting,
+    Connected,
+    Reconnecting,
+}
+
+/// Someone else in a group's call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupCallMember {
+    pub aci: String,
+    pub muted: bool,
+}
+
+/// Why a group's call ended for us.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GroupCallEnd {
+    /// We left.
+    Left,
+    /// The call server or an admin put us out, or didn't let us in.
+    Removed,
+    /// Another call was up.
+    Busy,
+    Failed,
+}
+
 /// A received `CallMessage`, as the receive loop hands it to the call router.
 pub(crate) struct IncomingEnvelope {
     pub sender: ServiceId,

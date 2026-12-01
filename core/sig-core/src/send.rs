@@ -153,7 +153,7 @@ pub enum Job {
 }
 
 /// Every message in a group carries the group's master key, or members get it as a 1:1 message.
-fn group_context(conversation_id: &str) -> Option<GroupContextV2> {
+pub(crate) fn group_context(conversation_id: &str) -> Option<GroupContextV2> {
     match recipient(conversation_id)? {
         Recipient::Group(key) => Some(GroupContextV2 {
             master_key: Some(key.to_vec()),

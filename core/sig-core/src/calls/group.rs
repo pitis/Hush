@@ -13,7 +13,7 @@ use presage::libsignal_service::zkgroup;
 use presage::libsignal_service::zkgroup::groups::{GroupMasterKey, GroupSecretParams};
 use ringrtc::lite::{http, sfu};
 
-use super::GroupCallPeek;
+use super::{GroupCallMember, GroupCallPeek};
 
 /// Signal's call server (Signal-Desktop's production config).
 pub(crate) const SFU_URL: &str = "https://sfu.voip.signal.org/";
@@ -74,6 +74,28 @@ pub(crate) fn peeked(info: &sfu::PeekInfo) -> GroupCallPeek {
         creator: info.creator.as_deref().and_then(aci),
         era_id: info.era_id.clone(),
     }
+}
+
+/// The others in a call, from RingRTC's devices (each device's user and whether it's muted): each
+/// person once, in the order they came, us (`own`, our other devices) left out. Muted when any of
+/// their devices says so; one that hasn't said yet isn't.
+pub(crate) fn others<'a>(
+    devices: impl IntoIterator<Item = (&'a [u8], Option<bool>)>,
+    own: &[u8],
+) -> Vec<GroupCallMember> {
+    let mut others: Vec<GroupCallMember> = Vec::new();
+    for (user, muted) in devices {
+        let Some(aci) = (user != own).then(|| Uuid::from_slice(user).ok()).flatten() else {
+            continue;
+        };
+        let aci = aci.to_string();
+        let muted = muted.unwrap_or(false);
+        match others.iter_mut().find(|m| m.aci == aci) {
+            Some(known) => known.muted |= muted,
+            None => others.push(GroupCallMember { aci, muted }),
+        }
+    }
+    others
 }
 
 /// RingRTC's request to the call server, over libsignal-service's connection: the server's
@@ -161,6 +183,20 @@ mod tests {
         let ciphertext: UuidCiphertext = zkgroup::deserialize(&members[1].member_id).unwrap();
         let bo = ServiceId::from(Aci::from(Uuid::parse_str(BO).unwrap()));
         assert_eq!(params.decrypt_service_id(ciphertext).unwrap(), bo);
+    }
+
+    #[test]
+    fn the_others_in_a_call_are_each_once_without_us() {
+        let (ana, bo, me) = (bytes(ANA), bytes(BO), bytes("11111111-1111-1111-1111-111111111111"));
+        let devices = [
+            (ana.as_slice(), Some(false)),
+            (me.as_slice(), Some(true)),
+            (bo.as_slice(), None),
+            (ana.as_slice(), Some(true)),
+            (&[1, 2][..], Some(true)),
+        ];
+        let member = |aci: &str, muted| GroupCallMember { aci: aci.into(), muted };
+        assert_eq!(others(devices, &me), [member(ANA, true), member(BO, false)]);
     }
 
     #[test]

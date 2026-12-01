@@ -797,6 +797,29 @@ impl Client {
             .map_err(|message| CoreError::Network { message })
     }
 
+    /// Joins a group chat's call, starting it if none is going; `ring`: the group's phones ring
+    /// (Signal's apps ring groups under 16 members). `GroupCallChanged` events follow.
+    pub fn join_group_call(&self, conversation_id: String, ring: bool) -> Result<(), CoreError> {
+        if !self.is_linked() {
+            return Err(CoreError::NotLinked);
+        }
+        let Some(group_id) = crate::projection::ids::group_identifier(&conversation_id) else {
+            return Err(CoreError::InvalidInput {
+                message: "only a group's call can be joined".into(),
+            });
+        };
+        self.send(Command::Call(crate::calls::actor::CallCommand::JoinGroup {
+            conversation_id,
+            group_id,
+            ring,
+        }))
+    }
+
+    /// Leaves the group call joined.
+    pub fn leave_group_call(&self) -> Result<(), CoreError> {
+        self.send(Command::Call(crate::calls::actor::CallCommand::LeaveGroup))
+    }
+
     /// Accepts the ringing incoming call.
     pub fn accept_call(&self) -> Result<(), CoreError> {
         self.send(Command::Call(crate::calls::actor::CallCommand::Accept))
@@ -2096,6 +2119,15 @@ mod tests {
             .unwrap();
         rt.block_on(client.stop());
         assert!(!wal.exists(), "a presage connection was still open when stop returned");
+    }
+
+    #[test]
+    fn a_group_call_isnt_joined_while_unlinked() {
+        let dir = temp_dir("client-join");
+        let sink = Arc::new(Sink(Mutex::new(vec![])));
+        let client = Client::open(dir.0.to_string_lossy().into(), "ab".repeat(32), sink).unwrap();
+        let joined = client.join_group_call(format!("g:{}", "07".repeat(32)), true);
+        assert!(matches!(joined, Err(CoreError::NotLinked)), "{joined:?}");
     }
 
     #[test]

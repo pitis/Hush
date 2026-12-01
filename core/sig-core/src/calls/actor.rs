@@ -17,7 +17,7 @@ use ringrtc::webrtc::peer_connection_observer::NetworkRoute;
 
 use crate::calls::state::{map_state, ActiveCall};
 use crate::calls::{group, wire};
-use crate::calls::{CallEnd, CallPhase, GroupCallPeek};
+use crate::calls::{CallEnd, CallPhase, GroupCall, GroupCallConnection, GroupCallEnd, GroupCallJoin, GroupCallPeek};
 use crate::events::{CoreEvent, EventListener};
 use crate::projection::ChatEventKind;
 
@@ -81,6 +81,26 @@ pub(crate) enum CallCommand {
         members: Vec<ringrtc::lite::sfu::GroupMember>,
         reply: PeekReply,
     },
+    /// Join a group's call (`group_id`: the group's identifier), and ring the group if `ring`.
+    JoinGroup {
+        conversation_id: String,
+        group_id: Vec<u8>,
+        ring: bool,
+    },
+    /// Leave the group's call joined.
+    LeaveGroup,
+    /// The group's call token, as RingRTC asked (`CallOutput::GroupNeeds`).
+    GroupProof {
+        client_id: u32,
+        token: String,
+    },
+    /// The group's members, as RingRTC asked (`CallOutput::GroupNeeds`).
+    GroupMembers {
+        client_id: u32,
+        members: Vec<ringrtc::lite::sfu::GroupMember>,
+    },
+    /// RingRTC said the group call `client_id` ended: its client goes.
+    GroupEnded(u32),
     /// The last `CallThread` was dropped: end any call and close the engine.
     Close,
 }
@@ -113,6 +133,15 @@ pub(crate) enum CallOutput {
     /// Send RingRTC's group-call message; `urgent` tells the receiver to handle it at once (the
     /// others it may drop). The envelope can't say it: libsignal-service sends every one urgent.
     SendOpaque { to: OpaqueTo, data: Vec<u8>, urgent: bool },
+    /// RingRTC asks for the group's call token or its members, for its call `client_id`: answered
+    /// with `GroupProof` or `GroupMembers`.
+    GroupNeeds {
+        client_id: u32,
+        conversation_id: String,
+        need: GroupNeed,
+    },
+    /// Tell the group a call's era, as Signal's apps do when they join a call and leave it.
+    GroupCallUpdate { conversation_id: String, era_id: String },
     /// A group's call rings us, or stops ringing (`update`), from `sender_aci`.
     GroupRing {
         group_id: Vec<u8>,
@@ -121,6 +150,26 @@ pub(crate) enum CallOutput {
         update: ringrtc::core::group_call::RingUpdate,
     },
 }
+
+/// What RingRTC needs for a group call.
+#[derive(Debug, PartialEq)]
+pub(crate) enum GroupNeed {
+    Proof,
+    Members,
+}
+
+/// The group call joined (one at a time), shared with RingRTC's callbacks.
+struct ActiveGroup {
+    client_id: u32,
+    conversation_id: String,
+    call: GroupCall,
+    /// The call's era, from the call server's peeks.
+    era_id: Option<String>,
+    /// The group was told we joined (`GroupCallUpdate`).
+    announced: bool,
+}
+
+type Group = Arc<Mutex<Option<ActiveGroup>>>;
 
 /// Who a group-call message goes to.
 #[derive(Debug, PartialEq)]
@@ -222,6 +271,11 @@ pub(crate) fn spawn(
     CallThread(Arc::new(Closer(tx)))
 }
 
+/// After a group call ends, RingRTC's own thread for it still closes its peer connection and
+/// lets go of it: the engine (its connection factory) outlives that by this much on closing, or
+/// the thread finishes on freed memory.
+const GROUP_WOUND_DOWN: std::time::Duration = std::time::Duration::from_millis(300);
+
 /// Closing: a call up gets this long to be torn down before the engine closes.
 const CONCLUDING: std::time::Duration = std::time::Duration::from_secs(2);
 
@@ -243,6 +297,8 @@ fn run(
 ) {
     let shared = Arc::new(Mutex::new(Shared::default()));
     let peeks = Peeks::default();
+    let group = Group::default();
+    let mut group_used = false;
     let mut peeked = 0u32;
     let mut engine: Option<Engine> = None;
     while let Ok(cmd) = rx.recv() {
@@ -259,10 +315,11 @@ fn run(
                     | CallCommand::SetAudioInput(_)
                     | CallCommand::SetAudioOutput(_)
                     | CallCommand::Peek { .. }
+                    | CallCommand::JoinGroup { .. }
                     | CallCommand::Opaque { .. }
             )
         {
-            match init_engine(&shared, &peeks, &our_aci, &listener, &out_tx, &commands) {
+            match init_engine(&shared, &peeks, &group, &our_aci, &listener, &out_tx, &commands) {
                 Ok(e) => engine = Some(e),
                 Err(e) => {
                     let message = format!("the call engine couldn't start: {e}");
@@ -270,6 +327,10 @@ fn run(
                         CallCommand::Start { peer_aci } => refused(&*listener, &peer_aci, message),
                         CallCommand::Peek { reply, .. } => {
                             let _ = reply.send(Err(message));
+                        }
+                        CallCommand::JoinGroup { conversation_id, .. } => {
+                            listener.on_event(CoreEvent::Error { message });
+                            group_failed(&*listener, conversation_id, GroupCallEnd::Failed);
                         }
                         _ => listener.on_event(CoreEvent::Error { message }),
                     }
@@ -311,8 +372,107 @@ fn run(
                 }
             }
             CallCommand::SetMuted(muted) => {
-                lock(&shared).muted = muted;
-                engine.audio_track.set_enabled(!muted);
+                let joined = lock(&group).as_ref().map(|g| g.client_id);
+                match joined {
+                    Some(client_id) => engine.call_manager.set_outgoing_audio_muted(client_id, muted),
+                    None => {
+                        lock(&shared).muted = muted;
+                        engine.audio_track.set_enabled(!muted);
+                    }
+                }
+            }
+            CallCommand::JoinGroup {
+                conversation_id,
+                group_id,
+                ring,
+            } => {
+                if lock(&shared).holds_a_call() || lock(&group).is_some() {
+                    listener.on_event(CoreEvent::Error {
+                        message: "already in a call".into(),
+                    });
+                    group_failed(&*listener, conversation_id, GroupCallEnd::Busy);
+                    continue;
+                }
+                let params = ringrtc::core::call_manager::CreateGroupCallParams {
+                    group_id,
+                    sfu_url: group::SFU_URL.to_owned(),
+                    hkdf_extra_info: vec![],
+                    audio_levels_interval: None,
+                    dred_duration: 0,
+                    svc_config: None,
+                    peer_connection_factory: Some(engine.pcf.clone()),
+                    outgoing_audio_track: engine.audio_track.clone(),
+                    outgoing_video_track: engine.video_track.clone(),
+                    incoming_video_sink: Some(Box::new(NoVideo)),
+                };
+                let client_id = match engine.call_manager.create_group_call_client(params) {
+                    Ok(client_id) => client_id,
+                    Err(e) => {
+                        listener.on_event(CoreEvent::Error {
+                            message: format!("the group call couldn't start: {e}"),
+                        });
+                        group_failed(&*listener, conversation_id, GroupCallEnd::Failed);
+                        continue;
+                    }
+                };
+                group_used = true;
+                let call = GroupCall {
+                    join: GroupCallJoin::Joining,
+                    ..GroupCall::default()
+                };
+                *lock(&group) = Some(ActiveGroup {
+                    client_id,
+                    conversation_id: conversation_id.clone(),
+                    call: call.clone(),
+                    era_id: None,
+                    announced: false,
+                });
+                // voice only, and a call never starts muted
+                engine.audio_track.set_enabled(true);
+                let cm = &mut engine.call_manager;
+                cm.set_outgoing_video_muted(client_id, true);
+                cm.set_outgoing_audio_muted(client_id, false);
+                cm.connect(client_id);
+                cm.join(client_id);
+                if ring {
+                    // RingRTC rings only a call we start (no one else in it yet)
+                    cm.group_ring(client_id, None);
+                }
+                listener.on_event(CoreEvent::GroupCallChanged { conversation_id, call });
+            }
+            CallCommand::LeaveGroup => {
+                let joined = lock(&group).as_ref().map(|g| {
+                    (
+                        g.client_id,
+                        g.conversation_id.clone(),
+                        g.era_id.clone().filter(|_| g.announced),
+                    )
+                });
+                if let Some((client_id, conversation_id, era_id)) = joined {
+                    // the group hears we left, as it heard we joined
+                    if let Some(era_id) = era_id {
+                        let _ = out_tx.send(CallOutput::GroupCallUpdate {
+                            conversation_id,
+                            era_id,
+                        });
+                    }
+                    engine.call_manager.leave(client_id);
+                    engine.call_manager.disconnect(client_id);
+                }
+            }
+            CallCommand::GroupProof { client_id, token } => {
+                engine.call_manager.set_membership_proof(client_id, token.into_bytes());
+            }
+            CallCommand::GroupMembers { client_id, members } => {
+                engine.call_manager.set_group_members(client_id, members);
+            }
+            CallCommand::GroupEnded(client_id) => {
+                let mut joined = lock(&group);
+                if joined.as_ref().is_some_and(|g| g.client_id == client_id) {
+                    *joined = None;
+                }
+                drop(joined);
+                engine.call_manager.delete_group_call_client(client_id);
             }
             CallCommand::Incoming {
                 sender_aci,
@@ -453,6 +613,24 @@ fn run(
     }
     // the core is going away (unlink, relink): end whatever call is up with it
     if let Some(mut engine) = engine {
+        // a group call joined: left, and over (RingRTC says so) before its client goes
+        let joined = lock(&group).as_ref().map(|g| g.client_id);
+        if let Some(client_id) = joined {
+            engine.call_manager.leave(client_id);
+            engine.call_manager.disconnect(client_id);
+            let deadline = std::time::Instant::now() + CONCLUDING;
+            let over = || lock(&group).as_ref().is_none_or(|g| g.call.ended.is_some());
+            while !over() && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            if !over() {
+                tracing::warn!("a group call wasn't over before the call engine closed");
+            }
+            engine.call_manager.delete_group_call_client(client_id);
+        }
+        if group_used {
+            std::thread::sleep(GROUP_WOUND_DOWN);
+        }
         // RingRTC's close stops its worker without running the reset it queues first: a call it
         // holds would outlive it, keeping the engine and the microphone. So: torn down first
         // (`Concluded`); one that already ended is torn down already (a second teardown fails).
@@ -477,9 +655,11 @@ fn run(
     tracing::info!("the call thread ended");
 }
 
+#[allow(clippy::too_many_arguments)]
 fn init_engine(
     shared: &Arc<Mutex<Shared>>,
     peeks: &Peeks,
+    group: &Group,
     our_aci: &[u8],
     listener: &Arc<dyn EventListener>,
     out_tx: &tokio::sync::mpsc::UnboundedSender<CallOutput>,
@@ -496,6 +676,8 @@ fn init_engine(
     let bridge = Bridge {
         shared: shared.clone(),
         peeks: peeks.clone(),
+        group: group.clone(),
+        us: our_aci.to_vec(),
         listener: listener.clone(),
         out_tx: out_tx.clone(),
         commands: commands.clone(),
@@ -518,6 +700,47 @@ fn init_engine(
         audio_track,
         video_track,
     })
+}
+
+/// A group's call we didn't get into: the app shows it over, and why.
+fn group_failed(listener: &dyn EventListener, conversation_id: String, why: GroupCallEnd) {
+    let call = GroupCall {
+        ended: Some(why),
+        ..GroupCall::default()
+    };
+    listener.on_event(CoreEvent::GroupCallChanged { conversation_id, call });
+}
+
+fn group_connection(state: &ringrtc::core::group_call::ConnectionState) -> GroupCallConnection {
+    use ringrtc::core::group_call::ConnectionState;
+    match state {
+        ConnectionState::NotConnected => GroupCallConnection::NotConnected,
+        ConnectionState::Connecting => GroupCallConnection::Connecting,
+        ConnectionState::Connected => GroupCallConnection::Connected,
+        ConnectionState::Reconnecting => GroupCallConnection::Reconnecting,
+    }
+}
+
+fn group_join(state: &ringrtc::core::group_call::JoinState) -> GroupCallJoin {
+    use ringrtc::core::group_call::JoinState;
+    match state {
+        JoinState::NotJoined(_) => GroupCallJoin::NotJoined,
+        JoinState::Joining => GroupCallJoin::Joining,
+        JoinState::Pending(_) => GroupCallJoin::Pending,
+        JoinState::Joined(_) => GroupCallJoin::Joined,
+    }
+}
+
+fn group_ended(reason: &ringrtc::common::CallEndReason) -> GroupCallEnd {
+    use ringrtc::common::CallEndReason;
+    match reason {
+        CallEndReason::DeviceExplicitlyDisconnected => GroupCallEnd::Left,
+        CallEndReason::ServerExplicitlyDisconnected
+        | CallEndReason::DeniedRequestToJoinCall
+        | CallEndReason::RemovedFromCall => GroupCallEnd::Removed,
+        CallEndReason::CallManagerIsBusy => GroupCallEnd::Busy,
+        _ => GroupCallEnd::Failed,
+    }
 }
 
 /// A call to `peer_aci` didn't start: why, and its end, so the app's "Calling…" doesn't stay.
@@ -564,6 +787,9 @@ fn list_devices(pcf: &mut PeerConnectionFactory) -> AudioDevices {
 struct Bridge {
     shared: Arc<Mutex<Shared>>,
     peeks: Peeks,
+    group: Group,
+    /// Our ACI's bytes: how group calls name us.
+    us: Vec<u8>,
     listener: Arc<dyn EventListener>,
     out_tx: tokio::sync::mpsc::UnboundedSender<CallOutput>,
     commands: std::sync::mpsc::Sender<CallCommand>,
@@ -740,6 +966,47 @@ impl SignalingSender for Bridge {
 }
 
 impl Bridge {
+    /// RingRTC needs the group's token or members for its call `client_id`: the core has them.
+    fn group_needs(&self, client_id: u32, need: GroupNeed) {
+        let conversation_id = lock(&self.group)
+            .as_ref()
+            .filter(|g| g.client_id == client_id)
+            .map(|g| g.conversation_id.clone());
+        if let Some(conversation_id) = conversation_id {
+            let _ = self.out_tx.send(CallOutput::GroupNeeds {
+                client_id,
+                conversation_id,
+                need,
+            });
+        }
+    }
+
+    /// The group call `client_id` changed: the app is told all of it, and the group that we
+    /// joined, once we have and the call's era is known.
+    fn group_changed(&self, client_id: u32, change: impl FnOnce(&mut ActiveGroup)) {
+        let mut joined = lock(&self.group);
+        let Some(active) = joined.as_mut().filter(|g| g.client_id == client_id) else {
+            return;
+        };
+        change(active);
+        let announce = active
+            .era_id
+            .clone()
+            .filter(|_| active.call.join == GroupCallJoin::Joined && !active.announced);
+        active.announced |= announce.is_some();
+        let (conversation_id, call) = (active.conversation_id.clone(), active.call.clone());
+        drop(joined);
+        if let Some(era_id) = announce {
+            let conversation_id = conversation_id.clone();
+            let _ = self.out_tx.send(CallOutput::GroupCallUpdate {
+                conversation_id,
+                era_id,
+            });
+        }
+        self.listener
+            .on_event(CoreEvent::GroupCallChanged { conversation_id, call });
+    }
+
     fn send_opaque(
         &self,
         to: OpaqueTo,
@@ -797,6 +1064,7 @@ impl CallStateHandler for Bridge {
 
 impl GroupUpdateHandler for Bridge {
     fn handle_group_update(&self, update: ringrtc::native::GroupUpdate) -> ringrtc::common::Result<()> {
+        use ringrtc::native::GroupUpdate;
         match update {
             ringrtc::native::GroupUpdate::PeekResult {
                 request_id,
@@ -816,6 +1084,36 @@ impl GroupUpdateHandler for Bridge {
                 if let Some(reply) = reply {
                     let _ = reply.send(peek);
                 }
+            }
+            GroupUpdate::RequestMembershipProof(client_id) => self.group_needs(client_id, GroupNeed::Proof),
+            GroupUpdate::RequestGroupMembers(client_id) => self.group_needs(client_id, GroupNeed::Members),
+            GroupUpdate::ConnectionStateChanged(client_id, state) => {
+                self.group_changed(client_id, |g| g.call.connection = group_connection(&state));
+            }
+            GroupUpdate::JoinStateChanged(client_id, state) => {
+                self.group_changed(client_id, |g| g.call.join = group_join(&state));
+            }
+            GroupUpdate::RemoteDeviceStatesChanged(client_id, devices) => {
+                let seen = devices
+                    .iter()
+                    .map(|d| (d.user_id.as_slice(), d.heartbeat_state.audio_muted));
+                let others = group::others(seen, &self.us);
+                self.group_changed(client_id, |g| g.call.others = others);
+            }
+            GroupUpdate::PeekChanged { client_id, peek_info } => {
+                self.group_changed(client_id, |g| {
+                    if peek_info.era_id.is_some() {
+                        g.era_id = peek_info.era_id.clone();
+                    }
+                });
+            }
+            GroupUpdate::Ended(client_id, reason, _) => {
+                self.group_changed(client_id, |g| {
+                    g.call.ended = Some(group_ended(&reason));
+                    g.call.join = GroupCallJoin::NotJoined;
+                    g.call.connection = GroupCallConnection::NotConnected;
+                });
+                let _ = self.commands.send(CallCommand::GroupEnded(client_id));
             }
             ringrtc::native::GroupUpdate::Ring {
                 group_id,
@@ -1008,6 +1306,124 @@ mod tests {
         assert_eq!(peek(500, ""), Err("the call server answered 500".into()));
     }
 
+    /// Through the engine, a group call is joined as Signal's apps join one: RingRTC asks for the
+    /// group's token and members (the core answers), then asks the call server to let us in. The
+    /// server refusing ends the call, which the app hears.
+    #[test]
+    fn joining_a_group_call_asks_the_core_then_the_call_server() {
+        let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel();
+        let events = Arc::new(Recorder(Mutex::new(vec![])));
+        let tx = spawn(1, vec![0; 16], events.clone(), out_tx);
+        let family = format!("g:{}", "07".repeat(32));
+        tx.send(CallCommand::JoinGroup {
+            conversation_id: family.clone(),
+            group_id: vec![9; 32],
+            ring: false,
+        })
+        .unwrap();
+        let ended = || {
+            let events = events.0.lock().unwrap();
+            events.iter().find_map(|e| match e {
+                CoreEvent::GroupCallChanged { call, .. } => call.ended,
+                _ => None,
+            })
+        };
+        let (mut asked, mut joined) = (vec![], vec![]);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while ended().is_none() {
+            assert!(std::time::Instant::now() < deadline, "not over in 10s; asked {asked:?}");
+            match out_rx.try_recv() {
+                Ok(CallOutput::GroupNeeds { client_id, need, .. }) => {
+                    let answer = match need {
+                        GroupNeed::Proof => CallCommand::GroupProof {
+                            client_id,
+                            token: "bob:token".into(),
+                        },
+                        GroupNeed::Members => CallCommand::GroupMembers {
+                            client_id,
+                            members: group::members(&[7; 32], &[BOB.into()]),
+                        },
+                    };
+                    asked.push(need);
+                    tx.send(answer).unwrap();
+                }
+                Ok(CallOutput::Http { request_id, request }) => {
+                    // a look first (no call going), then the join, which the server refuses
+                    let status = if request.method == http::Method::Get { 404 } else { 500 };
+                    joined.push((request.method, request.url));
+                    let response = http::Response {
+                        status: status.into(),
+                        body: vec![],
+                    };
+                    let response = Some(response);
+                    tx.send(CallCommand::HttpAnswer { request_id, response }).unwrap();
+                }
+                Ok(_) | Err(_) => std::thread::sleep(std::time::Duration::from_millis(10)),
+            }
+        }
+        assert!(
+            asked.contains(&GroupNeed::Proof) && asked.contains(&GroupNeed::Members),
+            "{asked:?}"
+        );
+        let participants = "https://sfu.voip.signal.org/v2/conference/participants".to_owned();
+        assert!(joined.contains(&(http::Method::Put, participants)), "{joined:?}");
+        assert_eq!(ended(), Some(GroupCallEnd::Failed));
+    }
+
+    /// Leaving a group call before it's joined ends it as left, and the engine can join again.
+    #[test]
+    fn leaving_a_group_call_ends_it_as_left() {
+        let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel();
+        let events = Arc::new(Recorder(Mutex::new(vec![])));
+        let tx = spawn(1, vec![0; 16], events.clone(), out_tx);
+        let join = || CallCommand::JoinGroup {
+            conversation_id: format!("g:{}", "07".repeat(32)),
+            group_id: vec![9; 32],
+            ring: false,
+        };
+        tx.send(join()).unwrap();
+        tx.send(CallCommand::LeaveGroup).unwrap();
+        let ends = || {
+            let events = events.0.lock().unwrap();
+            let ends = events.iter().filter_map(|e| match e {
+                CoreEvent::GroupCallChanged { call, .. } => call.ended,
+                _ => None,
+            });
+            ends.collect::<Vec<_>>()
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while ends().is_empty() {
+            assert!(std::time::Instant::now() < deadline, "not over in 10s");
+            while out_rx.try_recv().is_ok() {} // nothing answered: left before it got anywhere
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(ends(), [GroupCallEnd::Left]);
+        // its client gone: a new join isn't refused as busy
+        tx.send(join()).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let joining = events
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(
+                    |e| matches!(e, CoreEvent::GroupCallChanged { call, .. } if call.join == GroupCallJoin::Joining),
+                )
+                .count();
+            if joining >= 2 {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "not joined again in 5s: {:?}",
+                ends()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(ends(), [GroupCallEnd::Left], "not busy");
+    }
+
     /// Through the engine: an offer delivered a day late is missed when it was sent.
     #[test]
     fn an_offer_delivered_late_is_missed_when_it_was_sent() {
@@ -1070,6 +1486,8 @@ mod tests {
         let bridge = Bridge {
             shared: Arc::new(Mutex::new(Shared::default())),
             peeks: Peeks::default(),
+            group: Group::default(),
+            us: vec![0; 16],
             listener: events.clone(),
             out_tx,
             commands,
@@ -1201,6 +1619,81 @@ mod tests {
             h.bridge.send_call_message(vec![1, 2], vec![4], Droppable).is_err(),
             "not an ACI"
         );
+    }
+
+    fn group_calls(h: &Harness) -> Vec<GroupCall> {
+        let events = h.events.0.lock().unwrap();
+        let calls = events.iter().filter_map(|e| match e {
+            CoreEvent::GroupCallChanged { call, .. } => Some(call.clone()),
+            _ => None,
+        });
+        calls.collect()
+    }
+
+    /// RingRTC's word on a group call: its needs go to the core; the app hears each change; the
+    /// group hears we joined once, when the call's era is known; the end clears the call. Another
+    /// call's updates are ignored.
+    #[test]
+    fn a_group_call_tells_the_app_and_the_group() {
+        use ringrtc::core::group_call::JoinState;
+        use ringrtc::native::GroupUpdate;
+        let mut h = harness();
+        let family = format!("g:{}", "07".repeat(32));
+        *h.bridge.group.lock().unwrap() = Some(ActiveGroup {
+            client_id: 7,
+            conversation_id: family.clone(),
+            call: GroupCall::default(),
+            era_id: None,
+            announced: false,
+        });
+        let update = |h: &Harness, u: GroupUpdate| h.bridge.handle_group_update(u).unwrap();
+        update(&h, GroupUpdate::RequestMembershipProof(7));
+        match h.out_rx.try_recv() {
+            Ok(CallOutput::GroupNeeds {
+                client_id: 7,
+                conversation_id,
+                need,
+            }) => {
+                assert_eq!((conversation_id, need), (family.clone(), GroupNeed::Proof))
+            }
+            _ => panic!("the token wasn't asked for"),
+        }
+        update(&h, GroupUpdate::RequestMembershipProof(8));
+        assert!(h.out_rx.try_recv().is_err(), "another call's");
+
+        update(&h, GroupUpdate::JoinStateChanged(7, JoinState::Joined(16)));
+        assert_eq!(group_calls(&h).last().unwrap().join, GroupCallJoin::Joined);
+        assert!(h.out_rx.try_recv().is_err(), "no era yet: the group isn't told");
+        let era = |e: &str| GroupUpdate::PeekChanged {
+            client_id: 7,
+            peek_info: ringrtc::lite::sfu::PeekInfo {
+                era_id: Some(e.into()),
+                ..Default::default()
+            },
+        };
+        update(&h, era("e1"));
+        match h.out_rx.try_recv() {
+            Ok(CallOutput::GroupCallUpdate {
+                conversation_id,
+                era_id,
+            }) => {
+                assert_eq!((conversation_id, era_id.as_str()), (family.clone(), "e1"))
+            }
+            _ => panic!("the group wasn't told"),
+        }
+        update(&h, era("e1"));
+        assert!(h.out_rx.try_recv().is_err(), "once");
+
+        update(
+            &h,
+            GroupUpdate::Ended(7, CallEndReason::DeviceExplicitlyDisconnected, CallSummary::default()),
+        );
+        let last = group_calls(&h).last().unwrap().clone();
+        assert_eq!(
+            (last.ended, last.join),
+            (Some(GroupCallEnd::Left), GroupCallJoin::NotJoined)
+        );
+        assert!(matches!(h.commands_rx.try_recv(), Ok(CallCommand::GroupEnded(7))));
     }
 
     #[test]
