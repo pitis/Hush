@@ -45,6 +45,8 @@ pub struct GroupCall {
     pub connection: GroupCallConnection,
     /// The others in it, each once (whatever their devices), in the order they came.
     pub others: Vec<GroupCallMember>,
+    /// Who's heard speaking now, by ACI, us included.
+    pub speaking: std::collections::BTreeSet<String>,
     /// Set once it's over: why.
     pub ended: Option<GroupCallEnd>,
 }
