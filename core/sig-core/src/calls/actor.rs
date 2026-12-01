@@ -110,8 +110,8 @@ pub(crate) enum CallOutput {
     },
     /// Send RingRTC's request to the call server, and answer with `CallCommand::HttpAnswer`.
     Http { request_id: u32, request: http::Request },
-    /// Send RingRTC's group-call message; `urgent` ones are handled at once, the others may be
-    /// dropped.
+    /// Send RingRTC's group-call message; `urgent` tells the receiver to handle it at once (the
+    /// others it may drop). The envelope can't say it: libsignal-service sends every one urgent.
     SendOpaque { to: OpaqueTo, data: Vec<u8>, urgent: bool },
     /// A group's call rings us, or stops ringing (`update`), from `sender_aci`.
     GroupRing {

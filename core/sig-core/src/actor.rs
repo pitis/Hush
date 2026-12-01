@@ -1745,6 +1745,7 @@ fn spawn_call_router(
     // Incoming envelopes: attach identity keys (RingRTC's call fingerprint) and hand them in.
     {
         let ensure_engine = ensure_engine.clone();
+        let engine_up = engine.clone();
         let (store, listener, registration) = (store.clone(), listener.clone(), registration.clone());
         let db = db.clone();
         tokio::task::spawn_local(async move {
@@ -1756,6 +1757,11 @@ fn spawn_call_router(
                 };
                 // a group call's (rings, their answers, media keys): RingRTC reads it, no fingerprint
                 if let Some(data) = envelope.message.opaque.as_ref().and_then(|o| o.data.clone()) {
+                    // media keys only matter to a call joined, which has the engine up already:
+                    // others' calls don't start it (it opens the audio stack)
+                    if engine_up.borrow().is_none() && only_media_keys(&data) {
+                        continue;
+                    }
                     let Some(engine) = ensure_engine() else {
                         tracing::warn!("a group call message arrived while unlinked");
                         continue;
@@ -1846,6 +1852,7 @@ fn spawn_call_router(
                             body: Box::new(presage::libsignal_service::content::ContentBody::CallMessage(proto)),
                             at: chrono::Utc::now().timestamp_millis() as u64,
                             done,
+                            quiet: false,
                         };
                         if send_tx.send(job).is_err() {
                             if let Some(tx) = engine.borrow().clone() {
@@ -1905,8 +1912,13 @@ fn spawn_call_router(
                     }
                     CallOutput::SendOpaque { to, data, urgent } => {
                         use crate::calls::actor::OpaqueTo;
+                        // shortcut: ring answers to our other devices (RingRTC sends them to our own
+                        // ACI) aren't sent: libsignal-service sends ourselves only a sent message's
+                        // transcript. Until it can, the phone keeps ringing after Hush answers
+                        // (#334; #323 needs it).
+                        let own = registration.borrow().as_ref().map(|d| d.service_ids.aci.to_string());
                         let chats = match to {
-                            OpaqueTo::Members(acis) => acis.iter().map(|aci| format!("c:{aci}")).collect(),
+                            OpaqueTo::Members(acis) => members_but_us(&acis, own.as_deref()),
                             OpaqueTo::Group(identifier) => match db.group_by_identifier(&identifier).await {
                                 Ok(Some(chat)) => vec![chat],
                                 Ok(None) => {
@@ -1930,6 +1942,7 @@ fn spawn_call_router(
                                 )),
                                 at: chrono::Utc::now().timestamp_millis() as u64,
                                 done,
+                                quiet: true,
                             });
                         }
                     }
@@ -1972,6 +1985,21 @@ fn spawn_call_router(
     }
     // Commands from the app reach the engine through this: it spawns it on first use.
     Rc::new(ensure_engine)
+}
+
+/// The 1:1 chats of the members a group-call message goes to, ours left out (`SendOpaque`).
+fn members_but_us(acis: &[String], own: Option<&str>) -> Vec<String> {
+    acis.iter()
+        .filter(|aci| Some(aci.as_str()) != own)
+        .map(|aci| format!("c:{aci}"))
+        .collect()
+}
+
+/// A group-call message with only media keys in it (no ring, no ring answer).
+fn only_media_keys(data: &[u8]) -> bool {
+    use presage::libsignal_service::prelude::ProtobufMessage as _;
+    ringrtc::protobuf::signaling::CallMessage::decode(data)
+        .is_ok_and(|m| m.group_call_message.is_some() && m.ring_intention.is_none() && m.ring_response.is_none())
 }
 
 /// Who's in a group's call: the group's call token (reused for a while: `group::Tokens`), its
@@ -4049,6 +4077,35 @@ mod tests {
             .map(|c| (c.id, c.last_message_at))
             .collect();
         assert_eq!(listed, [(bob.to_owned(), now - 3_600_000), (chat, offered)]);
+    }
+
+    /// Others' group calls send us media keys whenever our phone is in one: those alone don't
+    /// start the engine; a ring does. Our ring answers can't be sent to ourselves yet.
+    #[test]
+    fn media_keys_alone_dont_start_the_engine_and_our_answers_stay() {
+        use presage::libsignal_service::prelude::ProtobufMessage as _;
+        use ringrtc::protobuf::signaling::{call_message::RingIntention, CallMessage};
+        let keys = CallMessage {
+            group_call_message: Some(Default::default()),
+            ..Default::default()
+        };
+        let ring = CallMessage {
+            ring_intention: Some(RingIntention::default()),
+            ..Default::default()
+        };
+        assert!(super::only_media_keys(&keys.encode_to_vec()));
+        assert!(!super::only_media_keys(&ring.encode_to_vec()));
+        assert!(
+            !super::only_media_keys(&[0xff, 0xff]),
+            "junk goes to RingRTC, which says so"
+        );
+        let (me, bob) = (
+            "11111111-1111-1111-1111-111111111111",
+            "33333333-3333-3333-3333-333333333333",
+        );
+        let to = [me.to_owned(), bob.to_owned()];
+        assert_eq!(super::members_but_us(&to, Some(me)), [format!("c:{bob}")]);
+        assert_eq!(super::members_but_us(&to, None).len(), 2);
     }
 
     /// RingRTC's group-call messages become call jobs: to the group's own chat (found by its

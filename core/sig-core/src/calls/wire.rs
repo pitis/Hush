@@ -6,8 +6,6 @@ use presage::proto::CallMessage;
 use ringrtc::common::{CallId, CallMediaType, DeviceId};
 use ringrtc::core::signaling;
 
-/// An envelope for the wire. `destination_device_id` filters receiver-side; the message still
-/// goes to every device.
 /// RingRTC's group-call message, as a `CallMessage`.
 pub(crate) fn opaque(data: Vec<u8>, urgent: bool) -> CallMessage {
     use presage::proto::call_message::opaque::Urgency;
@@ -25,6 +23,8 @@ pub(crate) fn opaque(data: Vec<u8>, urgent: bool) -> CallMessage {
     }
 }
 
+/// An envelope for the wire. `destination_device_id` filters receiver-side; the message still
+/// goes to every device.
 pub(crate) fn to_proto(
     call_id: CallId,
     receiver_device_id: Option<DeviceId>,
@@ -167,6 +167,9 @@ pub(crate) fn from_proto(proto: &CallMessage, our_device_id: u32) -> Vec<Incomin
 
 #[cfg(test)]
 mod tests {
+
+    use super::*;
+
     #[test]
     fn a_group_call_message_carries_ringrtcs_bytes_and_urgency() {
         use presage::proto::call_message::opaque::Urgency;
@@ -176,8 +179,6 @@ mod tests {
         let droppable = super::opaque(vec![3], false).opaque.unwrap();
         assert_eq!(droppable.urgency, Some(Urgency::Droppable as i32));
     }
-
-    use super::*;
 
     /// RingRTC requires opaque bodies to decode; an empty buffer decodes to an all-None proto.
     fn opaque_offer() -> Vec<u8> {

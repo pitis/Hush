@@ -118,6 +118,9 @@ pub enum Job {
         body: Box<ContentBody>,
         at: u64,
         done: tokio::sync::oneshot::Sender<bool>,
+        /// A failed send is only logged: a group call's message, which RingRTC doesn't wait on
+        /// (a 1:1 call's failure ends the call, so the app is told).
+        quiet: bool,
     },
     /// Send the unsent read receipts (`ProjectionDb::unsent_receipts`) and the read state to our
     /// phone. Queued by mark-read and when the phone's settings arrive.
@@ -592,17 +595,20 @@ pub async fn sender(
                 body,
                 at,
                 done,
+                quiet,
             } => {
                 let sent = send_to(&mut m, &conversation_id, *body, at).await;
                 if let Err(e) = &sent {
                     // opaque ids only; the call engine ends the call, this says why
                     tracing::warn!(chat = %db.opaque_id(&conversation_id), error = %e, "a call message wasn't sent");
-                    l.on_event(CoreEvent::Error {
-                        message: format!(
-                            "a call message in chat {} wasn't sent: {e}",
-                            db.opaque_id(&conversation_id)
-                        ),
-                    });
+                    if !quiet {
+                        l.on_event(CoreEvent::Error {
+                            message: format!(
+                                "a call message in chat {} wasn't sent: {e}",
+                                db.opaque_id(&conversation_id)
+                            ),
+                        });
+                    }
                 }
                 let _ = done.send(sent.is_ok());
             }
@@ -1063,6 +1069,7 @@ mod tests {
             body: Box::new(ContentBody::DataMessage(Default::default())),
             at: 10,
             done: tokio::sync::oneshot::channel().0,
+            quiet: false,
         };
         assert_eq!(call.sent_to(), Some((chat.clone(), 10)));
         let before = now_ms() as i64;
