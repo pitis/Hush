@@ -5,7 +5,10 @@ edition = "2021"
 license = "AGPL-3.0-only"
 
 [dependencies]
-# pitis/presage's hush/call-to-own-devices: hush/group-call-token plus ours sending a message (a
+# pitis/presage's hush/contact-sync-no-panic: hush/call-to-own-devices plus ours catching
+# libsignal-service's panic on a contacts sync it can't read (whisperfish/libsignal-service-rs#504
+# fixes it there; drop ours once the pin has it).
+# hush/call-to-own-devices: hush/group-call-token plus ours sending a message (a
 # call message) to our own other devices as it is, not as a sent message's transcript.
 # hush/group-call-token: hush/store-close plus ours fetching a group's call token
 # (the membership proof RingRTC's group calls take). hush/store-close: hush/retry-receipt-fields
@@ -23,8 +26,8 @@ license = "AGPL-3.0-only"
 # /v2/groups, and invite-link joins leave joinFromInviteLink unset.
 # Back to whisperfish/presage once #448, #461, our two decryption error fixes, the store's close,
 # the group call token and the sends to our own devices land there.
-presage = { git = "https://github.com/pitis/presage", rev = "e409d5994a49dffea892f22e071f31f9cdec4a33" }
-presage-store-sqlite = { git = "https://github.com/pitis/presage", rev = "e409d5994a49dffea892f22e071f31f9cdec4a33" }
+presage = { git = "https://github.com/pitis/presage", rev = "5d124010075475ba3db87428767134dd962b3e0f" }
+presage-store-sqlite = { git = "https://github.com/pitis/presage", rev = "5d124010075475ba3db87428767134dd962b3e0f" }
 # Reads the link-and-sync history archive. Same libsignal tag as libsignal-service's pins, so
 # the checkouts unify. `test-util` makes its `proto` (backup.proto types) and `export` (archive
 # writing, for tests) modules public.
