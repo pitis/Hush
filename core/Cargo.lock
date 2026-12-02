@@ -6905,7 +6905,7 @@ checksum = "925383efa346730478fb4838dbe9137d2a47675ad789c546d150a6e1dd4ab31c"
 [[package]]
 name = "presage"
 version = "0.8.0-dev"
-source = "git+https://github.com/pitis/presage?rev=e409d5994a49dffea892f22e071f31f9cdec4a33#e409d5994a49dffea892f22e071f31f9cdec4a33"
+source = "git+https://github.com/pitis/presage?rev=6b9f0bf60dbb7daad76df7f278b2dd99f8823c0a#6b9f0bf60dbb7daad76df7f278b2dd99f8823c0a"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -6928,7 +6928,7 @@ dependencies = [
 [[package]]
 name = "presage-store-sqlite"
 version = "0.8.0-dev"
-source = "git+https://github.com/pitis/presage?rev=e409d5994a49dffea892f22e071f31f9cdec4a33#e409d5994a49dffea892f22e071f31f9cdec4a33"
+source = "git+https://github.com/pitis/presage?rev=6b9f0bf60dbb7daad76df7f278b2dd99f8823c0a#6b9f0bf60dbb7daad76df7f278b2dd99f8823c0a"
 dependencies = [
  "async-trait",
  "bytes",
