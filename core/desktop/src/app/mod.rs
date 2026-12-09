@@ -68,8 +68,8 @@ const DEVICE_NAME: &str = "Hush";
 /// shown; merge pages read with `Client::messages(id, before, limit)` (`AppStore.merge`) if a long
 /// scroll back gets slow.
 const PAGE: u32 = 100;
-/// How long the chat list waits to be read again while changes keep coming: catching up on a
-/// backlog announces one per message, receipt or sync stored, thousands a minute.
+/// How long the chat list waits after each read before another: catching up on a backlog announces
+/// a change per message, receipt or sync stored, thousands a minute.
 const CHATS_GAP: Duration = Duration::from_millis(250);
 
 enum Screen {
@@ -135,8 +135,12 @@ pub struct Hush {
     history: Option<(HistoryStage, u64, u64)>,
     /// Every chat, archived ones too: the sidebar lists those in its archive.
     chats: Vec<Conversation>,
+    /// The list is read, or waits out `CHATS_GAP` after a read; a call meanwhile sets `chats_again`
+    /// for one more read.
     chats_loading: bool,
     chats_again: bool,
+    /// Those reads; dropped with this state when it starts over, so an old core's never show.
+    chats_reading: Task<()>,
     selected: Option<String>,
     /// The open chat's newest messages, oldest first.
     messages: Vec<Message>,
@@ -522,6 +526,7 @@ impl Hush {
             chats: vec![],
             chats_loading: false,
             chats_again: false,
+            chats_reading: Task::ready(()),
             selected: None,
             messages: vec![],
             generation: 0,
@@ -934,8 +939,8 @@ impl Hush {
         cx.notify();
     }
 
-    /// Reloads the chat list; calls while one runs or waits are folded into one more, `CHATS_GAP`
-    /// after it ends.
+    /// Reloads the chat list at once, then waits `CHATS_GAP`: calls during the read or the wait are
+    /// folded into one more read after it.
     fn refresh_chats(&mut self, cx: &mut Context<Self>) {
         let Some(client) = self.client.clone() else { return };
         if self.chats_loading {
@@ -943,13 +948,9 @@ impl Hush {
             return;
         }
         self.chats_loading = true;
-        cx.spawn(async move |this, cx| loop {
+        self.chats_reading = cx.spawn(async move |this, cx| loop {
             let found = Compat::new(client.conversations()).await;
-            let again = this.update(cx, |app, cx| {
-                // started over meanwhile (relink, unlink, restore): the list and flags are the new core's
-                if !app.client.as_ref().is_some_and(|c| Arc::ptr_eq(c, &client)) {
-                    return false;
-                }
+            let shown = this.update(cx, |app, cx| {
                 match found {
                     Ok(found) => {
                         // a count only; `make perf`'s cold launch ends at this line
@@ -958,16 +959,20 @@ impl Hush {
                     }
                     Err(e) => app.error = Some(format!("Couldn't load the chats: {e}")),
                 }
-                app.chats_loading = std::mem::take(&mut app.chats_again);
                 cx.notify();
+            });
+            if shown.is_err() {
+                break;
+            }
+            cx.background_executor().timer(CHATS_GAP).await;
+            let again = this.update(cx, |app, _| {
+                app.chats_loading = std::mem::take(&mut app.chats_again);
                 app.chats_loading
             });
             if !again.unwrap_or(false) {
                 break;
             }
-            cx.background_executor().timer(CHATS_GAP).await;
-        })
-        .detach();
+        });
     }
 
     fn set_chats(&mut self, all: Vec<Conversation>, cx: &mut Context<Self>) {

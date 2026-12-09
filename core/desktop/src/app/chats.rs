@@ -648,11 +648,13 @@ mod tests {
 #[cfg(all(test, feature = "snapshot"))]
 mod window_tests {
     use std::path::PathBuf;
+    use std::sync::Arc;
     use std::time::Duration;
 
     use gpui_kit::{gpui, AnyWindowHandle, AppContext as _, Context, Entity, TestAppContext, Window, WindowOptions};
 
     use super::super::attach::window_tests::with_core;
+    use super::super::tests::chat;
     use super::super::view::window_tests::{said, until};
     use super::super::{Hush, CHATS_GAP};
     use super::{Answer, Item};
@@ -891,16 +893,23 @@ mod window_tests {
         std::fs::remove_dir_all(&data).unwrap();
     }
 
+    /// (a read runs or waits out the gap after one, one more is due)
     fn reading(hush: &Entity<Hush>, cx: &mut TestAppContext) -> (bool, bool) {
         hush.read_with(cx, |app, _| (app.chats_loading, app.chats_again))
     }
 
-    /// The chats were read from the core (it has none) since the demo's were put back.
+    /// The list was read from the core (it has none) since the demo's chats or `stale`'s were listed.
     fn read(hush: &Entity<Hush>, cx: &mut TestAppContext) -> bool {
         hush.read_with(cx, |app, _| app.chats.is_empty())
     }
 
-    /// Real time for the core to answer a read sent at once: the gap's timer runs on the test's clock.
+    /// Lists a chat the core doesn't have: gone once the list is read again.
+    fn stale(hush: &Entity<Hush>, cx: &mut TestAppContext) {
+        hush.update(cx, |app, _| app.chats = vec![chat("c:stale", "Stale")]);
+    }
+
+    /// About half a second of real time for the core to answer a read already sent: the gap's timer
+    /// runs on the test's clock, so it doesn't fire meanwhile.
     fn let_the_core_answer(cx: &mut TestAppContext) {
         for _ in 0..50 {
             cx.run_until_parked();
@@ -908,55 +917,60 @@ mod window_tests {
         }
     }
 
-    /// A burst of changes: its first read done, the demo's chats put back, the next read waiting out
-    /// the gap.
-    fn burst(name: &str, cx: &mut TestAppContext) -> (Entity<Hush>, PathBuf) {
-        let (_, hush, data) = open_with_core(name, cx);
-        let demo = hush.read_with(cx, |app, _| app.chats.clone());
+    /// A change, read at once; then more, once that read is done: they wait out the gap after it.
+    fn burst(name: &str, cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Hush>, PathBuf) {
+        let (window, hush, data) = open_with_core(name, cx);
         let change = |cx: &mut TestAppContext| hush.update(cx, |app, cx| app.refresh_chats(cx));
         change(cx);
-        assert_eq!(reading(&hush, cx), (true, false), "a lone change: read at once");
+        // the clock not moved: a lone change doesn't wait
+        until("the first read", cx, |cx| read(&hush, cx));
+        stale(&hush, cx);
         change(cx);
         change(cx);
-        assert_eq!(reading(&hush, cx), (true, true), "more meanwhile: one more read");
-        // the clock not moved: the first read doesn't wait
-        until("the first read", cx, |cx| !reading(&hush, cx).1);
-        assert!(read(&hush, cx), "the first read");
-        hush.update(cx, |app, _| app.chats = demo);
         let_the_core_answer(cx);
-        assert_eq!(reading(&hush, cx), (true, false), "the next waits out the gap");
-        assert!(!read(&hush, cx), "not read meanwhile");
-        (hush, data)
+        assert!(!read(&hush, cx), "the next waits out the gap");
+        (window, hush, data)
     }
 
-    /// Catching up on a backlog announces a change per message, receipt or sync stored: while they
-    /// keep coming the list is read again at most once per `CHATS_GAP`; a lone change at once.
+    /// While changes keep coming the list is read at most once per `CHATS_GAP`; once they stop, a
+    /// change is read at once again.
     #[gpui::test]
     fn a_burst_of_chat_changes_reads_the_list_at_most_once_per_gap(cx: &mut TestAppContext) {
-        let (hush, data) = burst("burst", cx);
+        let (_, hush, data) = burst("burst", cx);
+        let ms = Duration::from_millis(1);
+        cx.executor().advance_clock(CHATS_GAP - ms);
+        let_the_core_answer(cx);
+        assert!(!read(&hush, cx), "not before the gap ends");
+        cx.executor().advance_clock(ms);
+        until("the read after the gap", cx, |cx| read(&hush, cx));
+        // both changes in that one read: nothing more is read after the next gap
+        stale(&hush, cx);
         cx.executor().advance_clock(CHATS_GAP);
-        until("the second read", cx, |cx| !reading(&hush, cx).0);
-        assert!(read(&hush, cx), "read again once the gap passed");
+        let_the_core_answer(cx);
+        assert!(!read(&hush, cx), "nothing more to read");
+        hush.update(cx, |app, cx| app.refresh_chats(cx));
+        until("a lone change once they stopped", cx, |cx| read(&hush, cx));
         std::fs::remove_dir_all(&data).unwrap();
     }
 
-    /// The app started over with no core meanwhile (relink, unlink, restore): what the old one
-    /// answers (its chats, or an error once closed) isn't shown, nor does it touch the new flags.
+    /// Starting over (relink, unlink, restore) ends the old core's reads: they show nothing and
+    /// leave the flags alone, even with a new core's read under way.
     #[gpui::test]
-    fn a_read_waiting_out_the_gap_is_dropped_once_the_app_starts_over(cx: &mut TestAppContext) {
-        let (hush, data) = burst("burst-restart", cx);
-        // as `restart` leaves it until the new core opens
+    fn starting_over_ends_the_old_cores_chat_list_reads(cx: &mut TestAppContext) {
+        let (window, hush, data) = burst("burst-restart", cx);
+        let old = hush.read_with(cx, |app, _| app.client.clone().expect("a core"));
+        act(window, &hush, cx, |app, window, cx| app.restart(false, window, cx));
+        // a new core's read under way, one more due
         hush.update(cx, |app, _| {
-            app.client = None;
-            app.chats_loading = false;
+            app.chats_loading = true;
+            app.chats_again = true;
         });
+        stale(&hush, cx);
         cx.executor().advance_clock(CHATS_GAP);
         let_the_core_answer(cx);
-        hush.read_with(cx, |app, _| {
-            assert!(!app.chats.is_empty(), "the old core's chats aren't shown");
-            assert_eq!(app.error, None);
-            assert_eq!((app.chats_loading, app.chats_again), (false, false));
-        });
+        assert!(!read(&hush, cx), "the old core's chats aren't shown");
+        assert_eq!(reading(&hush, cx), (true, true), "the new core's flags");
+        assert_eq!(Arc::strong_count(&old), 1, "the old core's reads ended");
         std::fs::remove_dir_all(&data).unwrap();
     }
 }
