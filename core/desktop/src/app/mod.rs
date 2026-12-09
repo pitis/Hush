@@ -69,7 +69,7 @@ const DEVICE_NAME: &str = "Hush";
 /// scroll back gets slow.
 const PAGE: u32 = 100;
 /// How long the chat list waits to be read again while changes keep coming: catching up on a
-/// backlog announces one per message stored, thousands a minute.
+/// backlog announces one per message, receipt or sync stored, thousands a minute.
 const CHATS_GAP: Duration = Duration::from_millis(250);
 
 enum Screen {
@@ -934,7 +934,8 @@ impl Hush {
         cx.notify();
     }
 
-    /// Reloads the chat list; calls while a load runs are folded into one more, `CHATS_GAP` later.
+    /// Reloads the chat list; calls while one runs or waits are folded into one more, `CHATS_GAP`
+    /// after it ends.
     fn refresh_chats(&mut self, cx: &mut Context<Self>) {
         let Some(client) = self.client.clone() else { return };
         if self.chats_loading {
@@ -945,6 +946,10 @@ impl Hush {
         cx.spawn(async move |this, cx| loop {
             let found = Compat::new(client.conversations()).await;
             let again = this.update(cx, |app, cx| {
+                // started over meanwhile (relink, unlink, restore): the list and flags are the new core's
+                if !app.client.as_ref().is_some_and(|c| Arc::ptr_eq(c, &client)) {
+                    return false;
+                }
                 match found {
                     Ok(found) => {
                         // a count only; `make perf`'s cold launch ends at this line
