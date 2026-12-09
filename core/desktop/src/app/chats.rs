@@ -648,12 +648,13 @@ mod tests {
 #[cfg(all(test, feature = "snapshot"))]
 mod window_tests {
     use std::path::PathBuf;
+    use std::time::Duration;
 
     use gpui_kit::{gpui, AnyWindowHandle, AppContext as _, Context, Entity, TestAppContext, Window, WindowOptions};
 
     use super::super::attach::window_tests::with_core;
     use super::super::view::window_tests::{said, until};
-    use super::super::Hush;
+    use super::super::{Hush, CHATS_GAP};
     use super::{Answer, Item};
     use crate::demo::{ANA, STRANGER};
     use crate::Demo;
@@ -887,6 +888,30 @@ mod window_tests {
             app.load_pictures(cx);
             assert!(app.pictures.contains_key(&missing), "asked for again");
         });
+        std::fs::remove_dir_all(&data).unwrap();
+    }
+
+    /// Catching up on a backlog announces a change per message stored: while they keep coming the
+    /// list is read again once per `CHATS_GAP`, not after each; a lone change is read at once.
+    #[gpui::test]
+    fn a_burst_of_chat_changes_reads_the_list_once_per_gap(cx: &mut TestAppContext) {
+        let (_, hush, data) = open_with_core("burst", cx);
+        let change = |cx: &mut TestAppContext| hush.update(cx, |app, cx| app.refresh_chats(cx));
+        let reading = |cx: &mut TestAppContext| hush.read_with(cx, |app, _| (app.chats_loading, app.chats_again));
+        change(cx);
+        assert_eq!(reading(cx), (true, false), "a lone change: read at once");
+        change(cx);
+        change(cx);
+        assert_eq!(reading(cx), (true, true), "more meanwhile: one more read");
+        until("the first read", cx, |cx| !reading(cx).1);
+        // however long the core is given to answer it
+        for _ in 0..50 {
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(reading(cx), (true, false), "the next waits out the gap");
+        cx.executor().advance_clock(CHATS_GAP);
+        until("the second read", cx, |cx| !reading(cx).0);
         std::fs::remove_dir_all(&data).unwrap();
     }
 }

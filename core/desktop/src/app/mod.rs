@@ -68,6 +68,9 @@ const DEVICE_NAME: &str = "Hush";
 /// shown; merge pages read with `Client::messages(id, before, limit)` (`AppStore.merge`) if a long
 /// scroll back gets slow.
 const PAGE: u32 = 100;
+/// How long the chat list waits to be read again while changes keep coming: catching up on a
+/// backlog announces one per message stored, thousands a minute.
+const CHATS_GAP: Duration = Duration::from_millis(250);
 
 enum Screen {
     Opening,
@@ -931,7 +934,7 @@ impl Hush {
         cx.notify();
     }
 
-    /// Reloads the chat list; calls while a load runs are folded into one more.
+    /// Reloads the chat list; calls while a load runs are folded into one more, `CHATS_GAP` later.
     fn refresh_chats(&mut self, cx: &mut Context<Self>) {
         let Some(client) = self.client.clone() else { return };
         if self.chats_loading {
@@ -957,6 +960,7 @@ impl Hush {
             if !again.unwrap_or(false) {
                 break;
             }
+            cx.background_executor().timer(CHATS_GAP).await;
         })
         .detach();
     }
